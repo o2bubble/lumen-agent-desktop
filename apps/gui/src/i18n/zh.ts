@@ -340,6 +340,8 @@ const zh = {
     renamePlaceholder: "输入新名称...",
     copyName: "复制名称",
     copyNameDone: "已复制会话名称",
+    copyId: "复制会话 ID",
+    copyIdDone: "已复制会话 ID",
     fork: "分叉会话",
     forkDone: "已创建分叉会话",
     more: "更多操作",

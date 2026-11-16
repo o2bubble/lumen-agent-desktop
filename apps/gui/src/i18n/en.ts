@@ -340,6 +340,8 @@ const en: Locale = {
     renamePlaceholder: "Enter new name...",
     copyName: "Copy Name",
     copyNameDone: "Session name copied",
+    copyId: "Copy Session ID",
+    copyIdDone: "Session ID copied",
     fork: "Fork Session",
     forkDone: "Forked session created",
     more: "More Actions",

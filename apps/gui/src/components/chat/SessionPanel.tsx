@@ -518,6 +518,15 @@ function SessionPanelImpl() {
         },
       },
       {
+        // s.id 就是 transcript 的文件名（`<uuid>.jsonl`，见后端 ideMode 的
+        // `file.replace('.jsonl','')`）—— 用户要按会话找文件时，复制它就能直接搜索。
+        label: t("sessions.copyId"),
+        action: () => {
+          navigator.clipboard.writeText(s.id).catch(() => {});
+          addStatusMessage(t("sessions.copyIdDone"), "info");
+        },
+      },
+      {
         // 分叉 = 以该会话为源复制一份新会话，**不切换**当前会话（新会话出现在列表里）。
         // 若源会话正在流式写入，复制到的是「此刻已落盘的内容」—— 与复制文件语义一致。
         label: t("sessions.fork"),
