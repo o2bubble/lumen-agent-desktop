@@ -140,14 +140,24 @@ test("默认不带数据：包里只有说明，没有自定义项的文件", as
     .flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.relative(EX, path.join(d, e.name))]);
   const files = walk(EX).map((p) => p.split(path.sep).join("/"));
 
-  // 自定义项的原始文件不应在包里
-  assert.ok(!files.some((f) => f.includes("run.bat")), "未要求带数据时，方案的文件不该进包");
-  assert.ok(!files.some((f) => f.includes("custom/")), "不该有 custom/ 目录");
+  // 自定义项的**数据**不该在包里
+  assert.ok(!files.some((f) => f.includes("run.bat")), "未要求带数据时，方案的数据文件不该进包");
+
+  // 🔴 但**入口文档必须进包**（2026-11-17 修的）：
+  // 旧实现是 `includeData ? 拷全部 : 拷 0 个`，于是包里 `custom/<id>/` 是空目录，
+  // 而指南又让 AI 去读旧机器的绝对路径 —— 到新机器上等于什么都没带。
+  // 「只记说明」就该真的带上那份说明。
+  assert.ok(
+    files.some((f) => f.includes("custom/") && f.endsWith("00_迁移总览.md")),
+    "入口文档应进包，实际：" + files.filter((f) => f.includes("custom/")).join(", "),
+  );
 
   const mf = JSON.parse(execFileSync("tar", ["--force-local", "-xzf", out, "-O", "./manifest.json"], { encoding: "utf8" }));
   const c = mf.customItems[0];
   assert.strictEqual(c.dataIncluded, false);
-  assert.strictEqual(c.bundledPath, null, "没有打包就不该给包内路径");
+  assert.ok(c.bundledPath && c.bundledPath.endsWith("00_迁移总览.md"),
+    "bundledPath 应指向包内那份说明，实际：" + c.bundledPath);
+  assert.strictEqual(c.entryDocInPackage, true);
   assert.ok(c.sourceAbsPath, "必须留下原路径作为唯一线索");
   assert.ok(c.fileCount > 0, "仍应统计规模（告诉用户多大）");
 });
@@ -164,4 +174,89 @@ test("数据不在包里时，GUIDE 要告诉 AI 去哪找 / 问用户", async (
   assert.ok(g.includes("不要**因为包里没有就跳过"), "应防止 AI 直接跳过");
   assert.ok(g.includes("问用户"), "应引导去问用户");
   assert.ok(g.includes("把数据也打进包"), "应提示下次可以勾选带数据");
+});
+
+// ── 三态 + 入口文档进包（2026-11-17）──
+//
+// 🔴 修的是两个真问题：
+//   ① 用户选「不带数据」时，包里 `custom/<id>/` 是**空目录** ——
+//      连入口文档都没打进去，指南却让他去旧机器的绝对路径读。
+//   ② 「已备份在别处」和「还没备份」在包里长得一样，恢复端分不出来。
+const tw = require("./tar-writer.cjs");
+const W = String.raw; // 模板标签：反斜杠按字面保留，写 Windows 路径用
+
+async function entriesOf(out) {
+  return (await tw.listArchive(out));
+}
+
+test("不带数据时，入口文档仍然打进包", async () => {
+  const out = path.join(HOME, "doc-only.tar.gz");
+  await m.doExport({
+    categories: ["__none__"],   // 只测自定义项
+    outputPath: out,
+    customItems: [{
+      path: CUSTOM,
+      dataStatus: "external",
+      backupLocation: W`X:\bk`,
+      label: "只有说明",
+      entryDoc: "00_迁移总览.md",
+    }],
+  });
+
+  const names = await entriesOf(out);
+  assert.ok(
+    names.some((n) => n.endsWith("00_迁移总览.md")),
+    "入口文档必须进包，实际条目：" + names.join(", "),
+  );
+  // 数据本身不该进去
+  assert.ok(
+    !names.some((n) => n.endsWith("run.bat")),
+    "不带数据时 run.bat 不该进包",
+  );
+
+  const mf = JSON.parse(await tw.readEntry(out, "manifest.json"));
+  const c = mf.customItems[0];
+  assert.strictEqual(c.dataStatus, "external");
+  assert.strictEqual(c.backupLocation, W`X:\bk`);
+  assert.strictEqual(c.entryDocInPackage, true);
+  assert.ok(c.bundledPath && c.bundledPath.endsWith("00_迁移总览.md"),
+    "bundledPath 要指向包内那份说明，实际：" + c.bundledPath);
+});
+
+test("not-backed-up 在导入指南里是大字警告，且带备份位置的话术不同", async () => {
+  const out = path.join(HOME, "nobk.tar.gz");
+  await m.doExport({
+    categories: ["__none__"],
+    outputPath: out,
+    customItems: [{
+      path: CUSTOM,
+      dataStatus: "not-backed-up",
+      label: "还没备份的",
+      entryDoc: "00_迁移总览.md",
+    }],
+  });
+  const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
+  assert.ok(g.includes("数据从未备份过 —— 无法恢复"), "必须有明确结论");
+  assert.ok(g.includes("第一件事就告诉用户"), "必须要求先说，不能放末尾");
+  assert.ok(g.includes("旧机器还在吗"), "必须追问旧机器状态");
+  assert.ok(g.includes("不要**假装能靠这份文档恢复出数据"), "禁止假装能恢复");
+});
+
+test("external + 备份位置：指南把位置写出来让 AI 直接去找", async () => {
+  const out = path.join(HOME, "ext.tar.gz");
+  await m.doExport({
+    categories: ["__none__"],
+    outputPath: out,
+    customItems: [{
+      path: CUSTOM,
+      dataStatus: "external",
+      backupLocation: "移动硬盘 X:\backup\2026-11",
+      label: "别处有备份",
+      entryDoc: "00_迁移总览.md",
+    }],
+  });
+  const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
+  assert.ok(g.includes("用户给的位置：**移动硬盘 X:\backup\2026-11**"),
+    "位置要显式写出来");
+  assert.ok(!g.includes("数据从未备份过"), "别误标成没备份");
 });

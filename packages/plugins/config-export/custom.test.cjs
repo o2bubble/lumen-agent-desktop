@@ -108,3 +108,30 @@ test("normalizeCustomItem: 单文件的 id 从文件名派生（不含扩展名�
   assert.ok(!/[^a-zA-Z0-9_-]/.test(c.id), `id 含非法字符: ${c.id}`);
   assert.ok(c.id.length > 0);
 });
+
+// ── 数据三态（2026-11-17）──
+//
+// 旧版只有 includeData 一个布尔：「我备份到 X 盘了」和「我还没备份」
+// 在包里长得一样 → 到新机器才发现没数据，那时旧机器可能已经格了。
+test("normalizeCustomItem: dataStatus 三态解析", () => {
+  const p = W`C:\tmp\plan`;
+
+  // 显式给 not-backed-up → 保留，且 includeData 强制 false
+  const a = m.normalizeCustomItem({ path: p, dataStatus: "not-backed-up", includeData: true });
+  assert.strictEqual(a.dataStatus, "not-backed-up");
+  assert.strictEqual(a.includeData, false, "没备份就不能带数据");
+
+  // 显式 external + 位置
+  const b = m.normalizeCustomItem({ path: p, dataStatus: "external", backupLocation: W`X:\bk\2026-11` });
+  assert.strictEqual(b.dataStatus, "external");
+  assert.strictEqual(b.backupLocation, W`X:\bk\2026-11`);
+
+  // 只给 includeData（老调用方）→ 推导
+  assert.strictEqual(m.normalizeCustomItem({ path: p, includeData: true }).dataStatus, "bundled");
+  assert.strictEqual(m.normalizeCustomItem({ path: p, includeData: false }).dataStatus, "external");
+  assert.strictEqual(m.normalizeCustomItem({ path: p }).dataStatus, "external");
+
+  // 非法值 → 按 includeData 兜底
+  const c = m.normalizeCustomItem({ path: p, dataStatus: "随便写的", includeData: false });
+  assert.strictEqual(c.dataStatus, "external");
+});

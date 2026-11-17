@@ -78,10 +78,18 @@ test("单文件 + 不带数据：只记说明，文件本身不进包", async ()
   });
 
   const files = listFiles(out, "ex-b");
-  assert.ok(!files.some((f) => f.includes("方案说明")), "未要求带数据时不该进包");
+
+  // 🔴 单文件本身就是**说明文档**，所以它必须进包（2026-11-17 修）。
+  // 旧行为是"不带数据 = 什么都不带"，结果包里连说明都没有，
+  // 换台机器等于这一项根本不存在。
+  assert.ok(
+    files.some((f) => f.includes("方案说明")),
+    "作为入口文档的单文件应进包，实际：" + files.join(", "),
+  );
 
   const mf = JSON.parse(extract(out, "manifest.json"));
-  assert.strictEqual(mf.customItems[0].dataIncluded, false);
+  assert.strictEqual(mf.customItems[0].dataIncluded, false, "数据（这里就是说明本身）不算 bundled");
+  assert.strictEqual(mf.customItems[0].entryDocInPackage, true);
   assert.ok(mf.customItems[0].sourceAbsPath, "仍要留下原路径作为线索");
   assert.strictEqual(mf.customItems[0].fileCount, 1, "仍应统计规模");
 });

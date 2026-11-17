@@ -889,19 +889,74 @@ async function doExport({ categories, outputPath, customItems } = {}) {
         } else {
           bytes += st.size; taken = 1;
         }
+
+        // 🔴 **入口文档必须进包**（2026-11-17 修的 bug）。
+        //
+        // 文件头写着"我们的包只带说明，数据由用户方案负责"，
+        // 但旧实现是 `includeData ? 拷全部 : 拷 0 个` —— **连说明也没拷**。
+        // 实测：选「不带数据」后包里 `custom/<id>/` 是个空目录，
+        // 而指南还写着"去方案目录里读入口文档"（那是旧机器的绝对路径）。
+        // 到新机器上 = 既没数据也没说明，这一项等于不存在。
+        //
+        // 只拷 entryDoc 这一个文件：确定性、不猜、体积可忽略。
+        if (cu.entryDoc) {
+          const docAbs = st.isDirectory()
+            ? path.join(cu.path, cu.entryDoc)
+            : cu.path;
+          const ds = await statSafe(docAbs);
+          if (ds && ds.isFile()) {
+            const dest = path.join(destRoot, path.basename(docAbs));
+            await fsp.mkdir(path.dirname(dest), { recursive: true });
+            await fsp.copyFile(docAbs, dest);
+          } else {
+            log("entryDoc 不在磁盘上，无法打包:", docAbs);
+          }
+        }
       }
 
       if (cu.includeData) customPathSets.push({ id: cu.id, paths });
+
+      // 入口文档在不带数据时也会被拷进包（见上面），所以 bundledPath
+      // 要指向它 —— 否则恢复端拿到 null，不知道包里有那份说明。
+      //
+      // 两种情况下文档在包内的位置不同：
+      //   · 带数据：整个目录都拷进去了 → `<relRoot>/<entryDoc>`（保留子路径）
+      //   · 只带说明：只拷了 entryDoc 一个文件 → `<relRoot>/<basename>`
+      const relRootFwd = relRoot.replace(/\\/g, "/");
+      let bundledPath = null;
+      let entryDocPath = null;
+      if (cu.includeData) {
+        bundledPath = relRootFwd + "/";
+        if (cu.entryDoc) {
+          entryDocPath = st.isDirectory()
+            ? `${relRootFwd}/${cu.entryDoc.replace(/\\/g, "/")}`
+            : `${relRootFwd}/${path.basename(cu.path)}`;
+        }
+      } else if (cu.entryDoc) {
+        const docAbs = st.isDirectory() ? path.join(cu.path, cu.entryDoc) : cu.path;
+        const ds = await statSafe(docAbs);
+        if (ds && ds.isFile()) {
+          entryDocPath = `${relRootFwd}/${path.basename(docAbs)}`;
+          bundledPath = entryDocPath; // 包里就这一个文件
+        }
+      }
+      const docInPkg = entryDocPath !== null;
+
       customMeta.push({
         id: cu.id,
         label: cu.label,
         kind: "custom",
         sourceAbsPath: cu.path.replace(/\\/g, "/"),
-        bundledPath: cu.includeData ? relRoot + "/" : null,
+        bundledPath,
         dataIncluded: cu.includeData,
-        // 数据没进包时，这个路径是**唯一线索** —— 导入端 AI 据此去找
-        // （或问用户"你那套方案把数据放哪了"）。
+        // 三态：bundled / external / not-backed-up
+        dataStatus: cu.dataStatus,
+        // 仅 external 时有意义：用户填的备份位置（可能是盘符、云盘名、备注）
+        backupLocation: cu.backupLocation || null,
+        // 入口文档：docInPkg 时它**就在包里**，entryDocPath 是它的包内路径
         entryDoc: cu.entryDoc || null,
+        entryDocInPackage: docInPkg,
+        entryDocPath,
         notes: cu.notes || null,
         importPrompt: cu.importPrompt || null,
         verifyPrompt: cu.verifyPrompt || null,
@@ -1449,20 +1504,46 @@ function buildImportGuide(manifest) {
     for (const c of customs) {
       L.push(`### 自定义项：${c.label}`);
       L.push("");
-      if (c.dataIncluded) {
+
+      const status = c.dataStatus || (c.dataIncluded ? "bundled" : "external");
+
+      if (status === "bundled") {
         L.push(`- **数据在包里**：\`${c.bundledPath}\`（${c.fileCount} 个文件，${(c.size / 1024).toFixed(0)} KB）`);
+      } else if (status === "not-backed-up") {
+        // 🔴 三态里唯一"不可恢复"的那种。写成大字，别让 AI 轻描淡写地带过。
+        L.push("> 🔴🔴 **这一项的数据从未备份过 —— 无法恢复。**");
+        L.push(">");
+        L.push("> 用户在导出时**明确确认**：他只有这份说明文档，数据本身没有备份到任何地方。");
+        L.push("> 也就是说数据**只存在于旧机器上**，如果旧机器已重装/已丢失，这部分内容永久没了。");
+        L.push(">");
+        L.push("> **你要做的：**");
+        L.push("> 1. **第一件事就告诉用户这件事** —— 不要放在报告末尾、不要轻描淡写");
+        L.push("> 2. 问清楚：旧机器还在吗？数据还在吗？");
+        L.push("> 3. 如果旧机器还在 → 让用户**先回旧机器**按下面的入口文档把数据备份出来，");
+        L.push(">    再回到这台机器继续；如果旧机器已不可用 → 如实说这部分无法恢复");
+        L.push("> 4. **不要**假装能靠这份文档恢复出数据，也不要自己编一套替代方案");
+        L.push("");
+        L.push(`- 方案目录（导出时在旧机器上的位置，新机器上多半不存在）：\`${c.sourceAbsPath}\``);
+        L.push(`- 该方案涉及约 ${c.fileCount} 个文件 / ${(c.size / 1024 / 1024).toFixed(1)} MB（**从未备份**）`);
       } else {
-        L.push("> ⚠️ **这份方案的数据不在本包内。**");
-        L.push("> 用户自己的方案负责它的备份（可能已经存到移动硬盘 / 云盘 / 别处）。");
-        L.push("> **不要**因为包里没有就跳过它 —— 先按下面的方向去找，或直接问用户。");
+        L.push("> ⚠️ **这份方案的数据不在本包内，但用户确认它在别处有备份。**");
+        if (c.backupLocation) {
+          L.push(`> 用户给的位置：**${c.backupLocation}**`);
+        } else {
+          L.push("> 用户没填具体位置 —— 直接问他备份放在哪。");
+        }
+        L.push("> **不要**因为包里没有就跳过它 —— 先按上面的位置去找，找不到就问用户。");
         L.push("");
         L.push(`- 方案目录（导出时所在位置）：\`${c.sourceAbsPath}\``);
         L.push(`- 该方案涉及约 ${c.fileCount} 个文件 / ${(c.size / 1024 / 1024).toFixed(1)} MB（未打包）`);
       }
+
       if (c.entryDoc) {
-        const base = c.dataIncluded ? c.bundledPath : "";
-        L.push(`- **入口文档**：\`${base}${c.entryDoc}\`` +
-          (c.dataIncluded ? " ← 从这里读起" : " ← 在方案自己的目录里（见上面的路径）"));
+        if (c.entryDocInPackage && c.entryDocPath) {
+          L.push(`- **入口文档**：\`${c.entryDocPath}\` ← 在包里，从这里读起`);
+        } else {
+          L.push(`- **入口文档**：\`${c.entryDoc}\` ← 在方案自己的目录里（见上面的路径）`);
+        }
       } else {
         L.push("- ⚠️ 未指定入口文档 —— 需要用户告诉你从哪个文件读起");
       }
@@ -1913,6 +1994,10 @@ async function inspectPackage(pkgPath) {
         label: c.label,
         entryDoc: c.entryDoc,
         dataIncluded: !!c.dataIncluded,
+        // 恢复入口也要能看出"这项根本没备份" —— 别等展开指南才知道
+        dataStatus: c.dataStatus || (c.dataIncluded ? "bundled" : "external"),
+        backupLocation: c.backupLocation || null,
+        entryDocInPackage: !!c.entryDocInPackage,
         fileCount: c.fileCount,
       })),
       redactions: (mf.redactions || []).length,
@@ -2091,12 +2176,28 @@ async function auditCustomItems(customs) {
         message: "没有给验证方式（verifyPrompt）—— 恢复后无法确认是否成功",
       });
     }
-    // ⑤ 数据不在包里
-    if (!cu.includeData) {
+    // ⑤ 数据状态（三态，2026-11-17）
+    //
+    // 「数据不在包里」本身不是问题 —— 用户方案可能早就备份好了。
+    // 真正的问题是**用户根本没备份**：那种包换机器后这一项永久丢失，
+    // 而恢复端要等到新机器上才会发现，那时旧机器可能都没了。
+    // 所以按状态分三档，`not-backed-up` 直接升到 high（导出前必须让用户看见）。
+    const st5 = cu.dataStatus || (cu.includeData ? "bundled" : "external");
+    if (st5 === "not-backed-up") {
       issues.push({
-        severity: "info",
+        severity: "high",
+        kind: "data-not-backed-up",
+        message:
+          "数据**从未备份**（用户确认过）—— 换机器后这一项无法恢复。" +
+          "建议现在就在旧机器上把数据备份出来，或勾「带数据」重新导出",
+      });
+    } else if (st5 === "external") {
+      issues.push({
+        severity: cu.backupLocation ? "info" : "medium",
         kind: "data-not-included",
-        message: "数据不在包内（只记说明）—— 恢复时需另找；确认这是有意的",
+        message: cu.backupLocation
+          ? `数据不在包内，用户说备份在：${cu.backupLocation}`
+          : "数据不在包内，且没填备份位置 —— 恢复时只能靠用户回忆",
       });
     }
 
@@ -2270,6 +2371,30 @@ function normalizeCustomItem(raw) {
     ? r.label.trim().slice(0, 200)
     : path.basename(absPath);
   const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : "");
+  // ── 数据在哪（三态，2026-11-17）──
+  //
+  // 旧版只有 `includeData` 一个布尔，于是「我已经备份到 X 盘了」和
+  // 「我还没备份」在包里长得一模一样 —— 恢复端只能到新机器上才发现没数据，
+  // 那时旧机器可能已经格了，不可挽回。
+  //
+  // 现在显式区分：
+  //   bundled          数据就在包里
+  //   external         数据在别处（可记位置，恢复端据此去找）
+  //   not-backed-up    用户确认还没备份 → 包里大字警告"这一项恢复不了"
+  //
+  // `includeData` 保留（打包逻辑还用它），由 dataStatus 推导，
+  // 兼容只传 includeData 的老调用方。
+  const includeData = r.includeData === true;
+  let dataStatus = str(r.dataStatus, 40);
+  if (!["bundled", "external", "not-backed-up"].includes(dataStatus)) {
+    // 没给（老数据 / 老调用方）→ 按 includeData 推：带数据=bundled，
+    // 不带=external（沿用旧语义"用户方案自己备份"）
+    dataStatus = includeData ? "bundled" : "external";
+  }
+  // ⚠️ 显式的 dataStatus 优先于 includeData：两个都给且矛盾时（比如
+  // dataStatus=not-backed-up 但 includeData=true），以"没备份"为准 ——
+  // 宁可少打包一份数据，也不要让包声称带数据却没有。
+
   return {
     id,
     label,
@@ -2279,7 +2404,11 @@ function normalizeCustomItem(raw) {
     importPrompt: str(r.importPrompt, 4000),
     verifyPrompt: str(r.verifyPrompt, 4000),
     // 默认**不带数据** —— 用户方案通常自己备份；我们不重复、也不越权。
-    includeData: r.includeData === true,
+    includeData: dataStatus === "bundled",
+    dataStatus,
+    // 数据在别处时，用户能填一个位置（"X:\backup\2026-11" / 云盘名等）。
+    // 恢复端据此直接去找，而不是干问"数据在哪"。
+    backupLocation: str(r.backupLocation, 500),
   };
 }
 

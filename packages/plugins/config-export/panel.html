@@ -116,6 +116,12 @@
     background: rgba(234,179,8,.10); border-left: 2px solid var(--warn);
     padding: 3px 7px; border-radius: 0 3px 3px 0;
   }
+  /* 数据从未备份 —— 换机器后永久丢失，比"数据在别处"严重一档 */
+  .citem .warnbox.danger {
+    color: var(--danger);
+    background: rgba(240,102,110,.12);
+    border-left-color: var(--danger);
+  }
   .citem .x {
     background: none; border: none; color: var(--fg-muted); cursor: pointer;
     font-size: 14px; line-height: 1; padding: 0 2px; flex-shrink: 0;
@@ -168,6 +174,9 @@
     display: flex; gap: 8px; justify-content: flex-end;
     padding: 10px 16px; border-top: 1px solid var(--border);
   }
+  /* 多选一：竖排按钮，每个占满一行（选项文字较长，横排会挤） */
+  .dlg-choices { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+  .dlg-choices .btn { text-align: left; padding: 8px 12px; line-height: 1.5; }
 
   .progress {
     height: 3px; background: var(--bg3); overflow: hidden; flex-shrink: 0;
@@ -236,7 +245,8 @@
   <div class="dlg">
     <div class="dlg-body" id="dlgBody"></div>
     <input class="dlg-input" id="dlgInput" style="display:none" />
-    <div class="dlg-foot">
+    <div class="dlg-foot" id="dlgFoot">
+      <div class="dlg-choices" id="dlgChoices" style="display:none"></div>
       <button class="btn" id="dlgCancel">取消</button>
       <button class="btn primary" id="dlgOk">确定</button>
     </div>
@@ -261,6 +271,7 @@ var $dlgBody = document.getElementById("dlgBody");
 var $dlgInput = document.getElementById("dlgInput");
 var $dlgOk = document.getElementById("dlgOk");
 var $dlgCancel = document.getElementById("dlgCancel");
+var $dlgChoices = document.getElementById("dlgChoices");
 var _dlgResolve = null;
 
 /** @param {{text:string, withInput?:boolean, defaultValue?:string, cancelText?:string, okText?:string}} opt */
@@ -270,8 +281,30 @@ function showDialog(opt) {
     if (_dlgResolve) { _dlgResolve(null); _dlgResolve = null; }
 
     $dlgBody.textContent = opt.text || "";
-    $dlgCancel.textContent = opt.cancelText || "取消";
-    $dlgOk.textContent = opt.okText || "确定";
+
+    // 多选一模式（如"数据在哪"的三态）：渲染成一列按钮，隐藏默认的取消/确定
+    if (opt.choices) {
+      $dlgCancel.style.display = "none";
+      $dlgOk.style.display = "none";
+      $dlgChoices.innerHTML = "";
+      opt.choices.forEach(function (ch) {
+        var b = document.createElement("button");
+        b.className = "btn" + (ch.primary ? " primary" : "");
+        b.textContent = ch.text;
+        b.setAttribute("data-value", ch.value);
+        b.addEventListener("click", function () { closeDialog(ch.value); });
+        $dlgChoices.appendChild(b);
+      });
+      $dlgChoices.style.display = "flex";
+    } else {
+      $dlgChoices.style.display = "none";
+      $dlgChoices.innerHTML = "";
+      $dlgCancel.style.display = "";
+      $dlgOk.style.display = "";
+      $dlgCancel.textContent = opt.cancelText || "取消";
+      $dlgOk.textContent = opt.okText || "确定";
+    }
+
     if (opt.withInput) {
       $dlgInput.style.display = "";
       $dlgInput.value = opt.defaultValue || "";
@@ -324,6 +357,14 @@ function guiConfirm(text) {
 /** 文本输入。取消返回 null（调用方据此判断"用户放弃"）。 */
 function guiPrompt(text, defaultValue) {
   return showDialog({ text: text, withInput: true, defaultValue: defaultValue || "" });
+}
+
+/**
+ * 多选一。返回选中项的 value；按 Esc / 点遮罩返回 null。
+ * @param {{text:string, choices:Array<{text:string,value:any,primary?:boolean}>}} opt
+ */
+function guiChoose(opt) {
+  return showDialog({ text: opt.text, choices: opt.choices });
 }
 
 var params = new URLSearchParams(location.search);
@@ -473,16 +514,31 @@ function renderCustom() {
     var kindTag = c.kind === "file"
       ? '<span class="tag">文件</span>'
       : (c.kind === "directory" ? '<span class="tag">目录</span>' : "");
+
+    // 三态各自的说法（2026-11-17）。`not-backed-up` 用红框，因为它意味着
+    // 换机器后这一项永久丢失 —— 不能让用户以为"跟其它两项差不多"。
+    var status = c.dataStatus || (c.includeData ? "bundled" : "external");
+    var boxCls = "warnbox";
+    var boxText;
+    if (status === "bundled") {
+      boxText = "✓ 数据已打进包。";
+    } else if (status === "not-backed-up") {
+      boxCls = "warnbox danger";
+      boxText =
+        "🔴 **数据从未备份** —— 换机器后这一项无法恢复。" +
+        "旧机器还在的话，先把数据备份出来再重新导出。";
+    } else {
+      boxText = "⚠️ 数据不在包内" +
+        (c.backupLocation ? "，备份在：" + escapeHtml(c.backupLocation) : "（未填位置）") +
+        "。恢复时 AI 会按这个位置去找。";
+    }
+
     return '<div class="citem">' +
       '<div class="body">' +
         '<div class="nm">' + kindTag + escapeHtml(c.label) + "</div>" +
         '<div class="pth">' + escapeHtml(c.path) + "</div>" +
-        (c.entryDoc ? '<div class="pth">入口：' + escapeHtml(c.entryDoc) + "</div>" : "") +
-        '<div class="warnbox">⚠️ ' +
-          (c.includeData
-            ? "数据已打进包。"
-            : "**只记说明，数据不进包** —— 由你自己的方案负责备份。") +
-          "导入时由 AI 读入口文档执行；若与内置项重叠，包内 IMPORT_GUIDE.md 会提示它先问你。</div>" +
+        (c.entryDoc ? '<div class="pth">入口：' + escapeHtml(c.entryDoc) + "（已随包）</div>" : "") +
+        '<div class="' + boxCls + '">' + boxText + "</div>" +
       "</div>" +
       '<button class="x" data-i="' + i + '" title="移除">×</button>' +
     "</div>";
@@ -537,16 +593,54 @@ async function addCustomItem(kind) {
       entry = /\.(md|txt|ya?ml|json)$/i.test(base) ? base : "";
     }
 
-    // ── 是否把数据打进包 ──
-    // 默认不带；单文件通常是"说明文档"，也不带。
-    var withData = await guiConfirm(
-      (kind === "directory"
-        ? "要把这个目录里的**文件**也打进包吗？"
-        : "要把这个**文件**本身也打进包吗？") + "\n\n" +
-      "· 确定 = 带上（包会变大，但换机时它一定在）\n" +
-      "· 取消 = 只记说明（数据由你自己的方案负责，换机时 AI 会按说明去找）\n\n" +
-      "如果你的方案已经把数据备份到别处（如移动硬盘），选「取消」即可。"
-    );
+    // ── 数据在哪（三态，2026-11-17）──
+    //
+    // 旧版是个二选一（带 / 不带），于是「我已经备份到 X 盘」和
+    // 「我还没备份」在包里长得一样。后者换机器后这一项永久丢失，
+    // 而且要到新机器上才发现 —— 那时旧机器可能已经格了。
+    // 所以让用户在添加时**明确表态**，答案会写进 manifest 和导入指南。
+    var dataStatus = await guiChoose({
+      text:
+        (kind === "directory"
+          ? "这个目录里的**数据**怎么处理？"
+          : "这个**文件**怎么处理？") + "\n\n" +
+        "入口文档无论如何都会打进包（它是恢复时的说明书）。\n" +
+        "这一项问的是**数据本身**。",
+      choices: [
+        {
+          text: "① 数据也打进包\n（包会变大，但换机器时它一定在）",
+          value: "bundled",
+          primary: true,
+        },
+        {
+          text: "② 数据已经备份在别处\n（下一步填它在哪，恢复时 AI 直接去找）",
+          value: "external",
+        },
+        {
+          text: "③ 还没备份 —— 我知道这样换机器后恢复不了",
+          value: "not-backed-up",
+        },
+      ],
+    });
+    if (dataStatus === null) return; // 用户放弃
+
+    var backupLocation = "";
+    if (dataStatus === "external") {
+      backupLocation = (await guiPrompt(
+        "数据备份在哪？（可写盘符、目录、云盘名或说明）\n\n" +
+        "恢复时 AI 会按这个位置去找。留空也行，但只能干问你。",
+        ""
+      )) || "";
+    } else if (dataStatus === "not-backed-up") {
+      // 再确认一次 —— 这个选择意味着这项数据可能永久丢
+      var sure = await guiConfirm(
+        "确认数据还没备份？\n\n" +
+        "如果旧机器重装或丢失，这一项的内容就**永久没了**。\n\n" +
+        "· 确定 = 我知道，就这样导出（包和恢复指南里会醒目标出来）\n" +
+        "· 取消 = 先去备份，我重新加"
+      );
+      if (!sure) return;
+    }
 
     customItems.push({
       id: label.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "-").slice(0, 64) || "custom",
@@ -554,7 +648,9 @@ async function addCustomItem(kind) {
       path: picked,
       kind: kind,          // 给渲染用，区分显示
       entryDoc: (entry || "").trim(),
-      includeData: withData,
+      dataStatus: dataStatus,
+      backupLocation: backupLocation,
+      includeData: dataStatus === "bundled",
     });
     renderCustom();
     updateSummary();
@@ -842,6 +938,9 @@ function doExportInner() {
           return {
             id: c.id, label: c.label, path: c.path,
             includeData: !!c.includeData,
+            // 三态 + 备份位置都要传 —— 后端据此写 manifest / 导入指南
+            dataStatus: c.dataStatus,
+            backupLocation: c.backupLocation || undefined,
             entryDoc: c.entryDoc || undefined,
             notes: c.notes || undefined,
             importPrompt: c.importPrompt || undefined,
