@@ -69,3 +69,39 @@ test("所有按钮 id 都有对应的 getElementById 引用", () => {
   const unused = ids.filter((id) => !read.has(id));
   assert.deepStrictEqual(unused, [], `按钮存在但脚本没取引用：${unused.join(", ")}`);
 });
+
+// ── 不许用原生 alert/confirm/prompt（2026-11-16）──
+//
+// 🔴 真实故障：用户点「添加文件」→ 选完文件 → 界面**毫无反应**。
+//
+// 根因：Windows WebView2 下 wry 不处理 ScriptDialogOpening，
+// 三个同步对话框 API **静默失效** —— confirm 恒 false、prompt 恒 null、
+// alert 什么都不显示。而代码里 `if (label === null) return;` 就静静返回了。
+//
+// 这类 bug 和上面那条一样：没报错、没提示、就是不动。
+test("panel 不许调用原生 alert/confirm/prompt", () => {
+  const code = fs.readFileSync(path.join(__dirname, "panel.html"), "utf8");
+
+  // 去掉注释，避免注释里提到这些词就误报
+  const stripped = code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+  const offenders = [];
+  for (const name of ["alert", "confirm", "prompt"]) {
+    // 排除 guiAlert / guiConfirm / guiPrompt 以及 xxx.alert( 这类成员调用
+    const re = new RegExp("(^|[^.\\w])" + name + "\\s*\\(", "gm");
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      const line = stripped.slice(0, m.index).split("\n").length;
+      offenders.push(`${name}() 第 ${line} 行`);
+    }
+  }
+
+  assert.deepStrictEqual(
+    offenders,
+    [],
+    "WebView2 下这些 API 静默失效（confirm 恒 false / prompt 恒 null），" +
+      "改用 guiAlert/guiConfirm/guiPrompt：\n  " + offenders.join("\n  "),
+  );
+});

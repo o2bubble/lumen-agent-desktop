@@ -107,7 +107,9 @@ test("自定义项：文档可能在新机器上跑不了（硬编码路径/依�
 
 test("会话冲突：给出按 uuid 合并的具体做法", async () => {
   const out = path.join(HOME, "g.tar.gz");
-  await m.doExport({ categories: ["claude-sessions"], outputPath: out });
+  const ids = (await m.scanAll()).categories
+    .filter((c) => c.group === "sessions").map((c) => c.id);
+  await m.doExport({ categories: ids, outputPath: out });
   const g = guideOf(out);
 
   assert.ok(g.includes("会话（`.jsonl`）冲突怎么合并"), "应有会话合并专章");
@@ -119,7 +121,9 @@ test("会话冲突：给出按 uuid 合并的具体做法", async () => {
 
 test("会话冲突：明确禁止的错误做法", async () => {
   const out = path.join(HOME, "h.tar.gz");
-  await m.doExport({ categories: ["claude-sessions"], outputPath: out });
+  const ids = (await m.scanAll()).categories
+    .filter((c) => c.group === "sessions").map((c) => c.id);
+  await m.doExport({ categories: ids, outputPath: out });
   const g = guideOf(out);
 
   assert.ok(g.includes("❌ 直接覆盖（丢进度）"), "禁止直接覆盖");

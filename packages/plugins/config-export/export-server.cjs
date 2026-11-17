@@ -214,6 +214,74 @@ function tsStamp(d = new Date()) {
  *
  * `rel` 是**包内逻辑路径**（data/ 下），不含本机绝对路径 —— 换机后用户名/盘符不同。
  */
+/**
+ * 从一个会话目录里读出项目的**真实路径**。
+ *
+ * 目录名是 sanitizePath 的产物（`C:\Users\SZH\x` → `C--Users-SZH-x`），
+ * 所有非字母数字都变成 `-`，**不可逆** —— 没法从 slug 反推路径。
+ * 但每个 jsonl 的头部就带 `cwd` 字段，读首行即可。
+ *
+ * 只读前几行（不同版本写入顺序可能不同）；读不到就返回 null，调用方回退到 slug。
+ */
+async function readProjectCwd(dir, jsonls) {
+  const stream = (file) =>
+    new Promise((resolve) => {
+      let buf = "";
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        try { rs.destroy(); } catch { /* 已关 */ }
+        resolve(v);
+      };
+      let rs;
+      try {
+        rs = require("fs").createReadStream(path.join(dir, file), { encoding: "utf8" });
+      } catch {
+        return resolve(null);
+      }
+      rs.on("data", (chunk) => {
+        buf += chunk;
+        // 前 4 行里找 cwd（首行没有时后面几行通常有）
+        const lines = buf.split("\n");
+        if (lines.length >= 4 || buf.length > 256 * 1024) {
+          for (const line of lines.slice(0, 4)) {
+            const v = cwdFromJsonLine(line);
+            if (v) return finish(v);
+          }
+          finish(null);
+        }
+      });
+      rs.on("error", () => finish(null));
+      rs.on("end", () => {
+        for (const line of buf.split("\n").slice(0, 4)) {
+          const v = cwdFromJsonLine(line);
+          if (v) return finish(v);
+        }
+        finish(null);
+      });
+    });
+
+  const cwdFromJsonLine = (line) => {
+    const t = String(line || "").trim();
+    if (!t.startsWith("{")) return null;
+    try {
+      const d = JSON.parse(t);
+      return typeof d.cwd === "string" && d.cwd ? d.cwd : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // 按大小升序试前几个 —— 小文件读起来快，且新会话通常在任意一个里
+  const ordered = jsonls.slice(0, 5);
+  for (const f of ordered) {
+    const v = await stream(f);
+    if (v) return v;
+  }
+  return null;
+}
+
 function categoryDefs(workspaces) {
   const defs = [];
   const add = (d) => defs.push(d);
@@ -355,32 +423,51 @@ function categoryDefs(workspaces) {
     },
   });
 
-  add({
-    id: "claude-sessions",
-    label: "会话历史（体积大，含全部对话内容）",
-    group: "claude",
-    sensitive: true,
-    defaultOn: false, // 默认不勾：几百 MB，且是全部对话明文
-    async collect() {
-      const projectsRoot = path.join(CLAUDE_DIR, "projects");
-      let slugs = [];
+  // 会话历史 —— **按项目分组**（2026-11-16 用户反馈）
+  //
+  // 原来是一个整包：勾上就把它所有项目的会话全打进包里，用户没法只备份
+  // 自己关心的那几个项目。现在每个 slug 一个独立条目，归到 `sessions`
+  // 这个 group 下，面板里可逐个勾。
+  //
+  // 标签用**真实路径**而不是 slug：slug 是 sanitizePath 的产物
+  // （所有非字母数字变 `-`），不可逆；而每个 jsonl 的头部就带 cwd。
+  //
+  // 注意：本函数是**同步**的（有测试直接调用），所以真实路径通过
+  // `resolveLabel()` 延迟到 scanAll 里取，不在这里 await。
+  {
+    const projectsRoot = path.join(CLAUDE_DIR, "projects");
+    let slugs = [];
+    try {
+      slugs = require("fs").readdirSync(projectsRoot, { withFileTypes: true })
+        .filter((e) => e.isDirectory()).map((e) => e.name).sort();
+    } catch { /* 没有 projects 目录 */ }
+
+    for (const slug of slugs) {
+      const dir = path.join(projectsRoot, slug);
+      let jsonls = [];
       try {
-        slugs = (await fsp.readdir(projectsRoot, { withFileTypes: true }))
-          .filter((e) => e.isDirectory()).map((e) => e.name);
-      } catch { /* empty */ }
-      const files = [];
-      for (const slug of slugs) {
-        const dir = path.join(projectsRoot, slug);
-        let names = [];
-        try { names = await fsp.readdir(dir); } catch { continue; }
-        for (const n of names) {
-          if (!n.endsWith(".jsonl")) continue;
-          files.push({ abs: path.join(dir, n), rel: `claude/projects/${slug}/${n}` });
-        }
-      }
-      return { files };
-    },
-  });
+        jsonls = require("fs").readdirSync(dir).filter((n) => n.endsWith(".jsonl"));
+      } catch { continue; }
+      if (!jsonls.length) continue; // 空目录不占一行
+
+      add({
+        id: `claude-sessions::${slug}`,
+        label: slug, // 占位；scanAll 用 resolveLabel 覆盖成真实路径
+        group: "sessions",
+        sensitive: true,
+        defaultOn: false, // 默认不勾：几百 MB，且是全部对话明文
+        resolveLabel: () => readProjectCwd(dir, jsonls),
+        async collect() {
+          return {
+            files: jsonls.map((n) => ({
+              abs: path.join(dir, n),
+              rel: `claude/projects/${slug}/${n}`,
+            })),
+          };
+        },
+      });
+    }
+  }
 
   add({
     id: "claude-plugins-data",
@@ -533,9 +620,18 @@ async function scanAll() {
     } catch (e) {
       log("collect failed", d.id, e && e.message);
     }
+    // 有些分类的真实标签要异步取（会话历史读 jsonl 头部的 cwd）。
+    // 取不到就回退到 d.label。
+    let label = d.label;
+    if (typeof d.resolveLabel === "function") {
+      try {
+        label = (await d.resolveLabel()) || d.label;
+      } catch { /* 保持占位标签 */ }
+    }
+
     result.push({
       id: d.id,
-      label: d.label,
+      label,
       group: d.group,
       sensitive: !!d.sensitive,
       defaultOn: !!d.defaultOn,
@@ -1559,7 +1655,12 @@ function buildImportGuide(manifest) {
   L.push("");
 
   // ── 会话合并的专项指引（用户特别提到的场景）──
-  const hasSessions = items.some((i) => i.category === "claude-sessions");
+  //
+  // 会话条目 2026-11-16 起按项目拆分（id 形如 `claude-sessions::<slug>`），
+  // 所以用前缀匹配而不是等号 —— 否则分包后这一章会永远不出现。
+  const hasSessions = items.some(
+    (i) => i.category === "claude-sessions" || String(i.category).startsWith("claude-sessions::"),
+  );
   if (hasSessions) {
     L.push("## 附录：会话（`.jsonl`）冲突怎么合并");
     L.push("");

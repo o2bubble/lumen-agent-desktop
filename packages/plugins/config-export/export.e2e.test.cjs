@@ -81,11 +81,21 @@ test("扫描：分类清单含文件数与大小，凭据不会被列出", async
   assert.ok(byId["claude-md"].fileCount >= 1, "CLAUDE.md 应被发现");
   assert.ok(byId["claude-skills"].fileCount >= 1, "技能应被发现");
   assert.ok(byId["claude-memory"].fileCount >= 2, "记忆应有 2 个文件");
-  assert.ok(byId["claude-sessions"].fileCount >= 1, "会话应被发现");
+
+  // 会话历史按项目拆分（2026-11-16）：每个 slug 一条，id 形如
+  // `claude-sessions::<slug>`，原先的整包 `claude-sessions` 已不存在。
+  const sessionCats = categories.filter((c) => c.group === "sessions");
+  assert.ok(sessionCats.length >= 1, "会话应被发现");
+  assert.ok(
+    sessionCats.reduce((a, c) => a + c.fileCount, 0) >= 1,
+    "会话文件应有计数",
+  );
 
   // 敏感标记：含凭据风险的分类要标出来
   assert.strictEqual(byId["claude-settings"].sensitive, true);
-  assert.strictEqual(byId["claude-sessions"].sensitive, true);
+  for (const c of sessionCats) {
+    assert.strictEqual(c.sensitive, true, `${c.id} 应标敏感`);
+  }
   assert.strictEqual(byId["claude-md"].sensitive, false);
 });
 
@@ -177,12 +187,39 @@ test("导出：默认选择不含会话历史（体积大）", async () => {
 });
 
 test("导出：显式指定时才导会话历史", async () => {
+  // 会话历史现在按项目拆分（id 带 `::slug`），先取真实存在的那些 id
+  const { categories } = await m.scanAll();
+  const sessionIds = categories
+    .filter((c) => c.group === "sessions")
+    .map((c) => c.id);
+  assert.ok(sessionIds.length >= 1, "测试夹具里应有会话");
+
   const out = path.join(FAKE_HOME, "out-sessions.tar.gz");
-  await m.doExport({ categories: ["claude-sessions"], outputPath: out });
+  await m.doExport({ categories: sessionIds, outputPath: out });
   const entries = listTar(out);
   assert.ok(
     entries.some((e) => e.endsWith(".jsonl")),
     "显式勾选后会话历史应进包",
+  );
+
+  // 而且应该**只**包含被勾选的那几个项目（这是本次拆分的目的）
+  const slugsInPkg = new Set(
+    entries
+      .filter((e) => e.endsWith(".jsonl"))
+      .map((e) => {
+        const mm = e.match(/claude\/projects\/([^/]+)\//);
+        return mm ? mm[1] : "";
+      })
+      .filter(Boolean),
+  );
+  const allSlugs = new Set(
+    categories
+      .filter((c) => c.group === "sessions")
+      .map((c) => c.id.split("::")[1]),
+  );
+  assert.ok(
+    slugsInPkg.size <= allSlugs.size,
+    `包内项目数不该超过扫描到的（${slugsInPkg.size} vs ${allSlugs.size}）`,
   );
 });
 

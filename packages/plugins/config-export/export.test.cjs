@@ -183,11 +183,27 @@ test("categoryDefs: 每个分类 id 唯一，且有 collect()", () => {
   }
 });
 
-test("categoryDefs: 会话历史默认关闭且标记敏感", () => {
+test("categoryDefs: 会话历史按项目拆分，且每项都默认关闭 + 敏感", () => {
   const defs = m.categoryDefs([]);
-  const sess = defs.find((d) => d.id === "claude-sessions");
-  assert.strictEqual(sess.defaultOn, false, "几百 MB + 全部对话明文，默认不勾");
-  assert.strictEqual(sess.sensitive, true);
+  const sess = defs.filter((d) => d.group === "sessions");
+
+  // 2026-11-16：原来是一个整包（勾上就把所有项目的会话全打进去），
+  // 现在每个项目一条，用户能只备份自己要的。
+  for (const d of sess) {
+    assert.ok(
+      d.id.startsWith("claude-sessions::"),
+      `会话条目 id 应带项目后缀，实际 ${d.id}`,
+    );
+    assert.strictEqual(d.defaultOn, false, "几百 MB + 全部对话明文，默认不勾");
+    assert.strictEqual(d.sensitive, true);
+    assert.strictEqual(typeof d.resolveLabel, "function", "真实路径靠 resolveLabel 异步取");
+  }
+
+  // 老的整包条目不该再存在（否则 UI 上会出现"全选"和"整包"两个入口）
+  assert.ok(
+    !defs.some((d) => d.id === "claude-sessions"),
+    "整包条目应已移除",
+  );
 });
 
 test("categoryDefs: 工作区分类按传入的 workspace 生成，slug 用同类算法", () => {
