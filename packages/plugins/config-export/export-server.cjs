@@ -949,10 +949,8 @@ async function doExport({ categories, outputPath, customItems } = {}) {
         sourceAbsPath: cu.path.replace(/\\/g, "/"),
         bundledPath,
         dataIncluded: cu.includeData,
-        // 三态：bundled / external / not-backed-up
+        // bundled = 数据在包里；unknown = 不在包里，数据在哪由恢复端 AI 读文档判断
         dataStatus: cu.dataStatus,
-        // 仅 external 时有意义：用户填的备份位置（可能是盘符、云盘名、备注）
-        backupLocation: cu.backupLocation || null,
         // 入口文档：docInPkg 时它**就在包里**，entryDocPath 是它的包内路径
         entryDoc: cu.entryDoc || null,
         entryDocInPackage: docInPkg,
@@ -1468,6 +1466,24 @@ function buildImportGuide(manifest) {
     L.push("1. **读 entryDoc**（用户自己的手册）—— 那是唯一权威。");
     L.push("   读完你要能回答：这套方案会改哪些目录？有没有前提条件？有顺序要求吗？");
     L.push("");
+    L.push("   真跑之前**先判断这份文档是哪种**：");
+    L.push("   · **恢复步骤**（怎么把数据装回新机器）→ 可以照着做");
+    L.push("   · **备份步骤**（怎么把旧机器的数据存出去）→ 🔴 **绝对不要执行！**");
+    L.push("     在新机器上执行备份步骤，会把**新机器的空目录覆盖掉真正的备份**，");
+    L.push("     等于亲手毁掉用户的退路。正确做法是**停下来告诉用户**：");
+    L.push("     「这份文档写的是备份步骤，不是恢复步骤。你手上还有没有一份恢复说明？」");
+    L.push("   · **两者混在一起**（「先备份现状，再从 X 盘恢复」）→ 逐条拆开，");
+    L.push("     只执行「恢复」那部分，备份那部分单独问用户要不要做");
+    L.push("   · **看不出来** → 直接问用户，别猜");
+    L.push("");
+    L.push("   同时判断**数据现在在哪**（这是本次恢复的核心未知数）：");
+    L.push("   · 文档里写了具体位置（X 盘 / 云盘 / 另一台机器）→ 去确认那个位置现在还在不在");
+    L.push("   · 文档暗示「之前备份过」但没写位置 → 问用户");
+    L.push("   · 文档完全没提数据 → 数据可能**从来没备份过**。");
+    L.push("     那就**第一件事就告诉用户**（别放报告末尾）：这部分内容可能只剩旧机器上那一份，");
+    L.push("     旧机器还在就赶紧先备份；已经没了就如实说这部分恢复不了。**不要假装能恢复，");
+    L.push("     也不要自己编一套替代方案。**");
+    L.push("");
     L.push("2. **评估新机器现状**（同第 0 步）：这些目录现在是什么状态？");
     L.push("   已经做过一半？还是全新？有没有冲突？");
     L.push("");
@@ -1505,36 +1521,15 @@ function buildImportGuide(manifest) {
       L.push(`### 自定义项：${c.label}`);
       L.push("");
 
-      const status = c.dataStatus || (c.dataIncluded ? "bundled" : "external");
-
-      if (status === "bundled") {
+      if (c.dataIncluded) {
         L.push(`- **数据在包里**：\`${c.bundledPath}\`（${c.fileCount} 个文件，${(c.size / 1024).toFixed(0)} KB）`);
-      } else if (status === "not-backed-up") {
-        // 🔴 三态里唯一"不可恢复"的那种。写成大字，别让 AI 轻描淡写地带过。
-        L.push("> 🔴🔴 **这一项的数据从未备份过 —— 无法恢复。**");
-        L.push(">");
-        L.push("> 用户在导出时**明确确认**：他只有这份说明文档，数据本身没有备份到任何地方。");
-        L.push("> 也就是说数据**只存在于旧机器上**，如果旧机器已重装/已丢失，这部分内容永久没了。");
-        L.push(">");
-        L.push("> **你要做的：**");
-        L.push("> 1. **第一件事就告诉用户这件事** —— 不要放在报告末尾、不要轻描淡写");
-        L.push("> 2. 问清楚：旧机器还在吗？数据还在吗？");
-        L.push("> 3. 如果旧机器还在 → 让用户**先回旧机器**按下面的入口文档把数据备份出来，");
-        L.push(">    再回到这台机器继续；如果旧机器已不可用 → 如实说这部分无法恢复");
-        L.push("> 4. **不要**假装能靠这份文档恢复出数据，也不要自己编一套替代方案");
-        L.push("");
-        L.push(`- 方案目录（导出时在旧机器上的位置，新机器上多半不存在）：\`${c.sourceAbsPath}\``);
-        L.push(`- 该方案涉及约 ${c.fileCount} 个文件 / ${(c.size / 1024 / 1024).toFixed(1)} MB（**从未备份**）`);
       } else {
-        L.push("> ⚠️ **这份方案的数据不在本包内，但用户确认它在别处有备份。**");
-        if (c.backupLocation) {
-          L.push(`> 用户给的位置：**${c.backupLocation}**`);
-        } else {
-          L.push("> 用户没填具体位置 —— 直接问他备份放在哪。");
-        }
-        L.push("> **不要**因为包里没有就跳过它 —— 先按上面的位置去找，找不到就问用户。");
+        // 不预设"用户备份过没有" —— 那是要你读完文档才能回答的问题。
+        L.push("> ⚠️ **这份方案的数据不在本包内。**");
+        L.push("> 数据在哪、**有没有备份过**，都写在用户的文档里 —— 读它，别猜。");
+        L.push("> 如果文档没提 → 数据可能从来没备份过，见上面第 1 步的「数据现在在哪」。");
         L.push("");
-        L.push(`- 方案目录（导出时所在位置）：\`${c.sourceAbsPath}\``);
+        L.push(`- 方案目录（**导出时在旧机器上的位置**，新机器上多半不存在）：\`${c.sourceAbsPath}\``);
         L.push(`- 该方案涉及约 ${c.fileCount} 个文件 / ${(c.size / 1024 / 1024).toFixed(1)} MB（未打包）`);
       }
 
@@ -1994,9 +1989,6 @@ async function inspectPackage(pkgPath) {
         label: c.label,
         entryDoc: c.entryDoc,
         dataIncluded: !!c.dataIncluded,
-        // 恢复入口也要能看出"这项根本没备份" —— 别等展开指南才知道
-        dataStatus: c.dataStatus || (c.dataIncluded ? "bundled" : "external"),
-        backupLocation: c.backupLocation || null,
         entryDocInPackage: !!c.entryDocInPackage,
         fileCount: c.fileCount,
       })),
@@ -2176,28 +2168,18 @@ async function auditCustomItems(customs) {
         message: "没有给验证方式（verifyPrompt）—— 恢复后无法确认是否成功",
       });
     }
-    // ⑤ 数据状态（三态，2026-11-17）
+    // ⑤ 数据不在包里
     //
-    // 「数据不在包里」本身不是问题 —— 用户方案可能早就备份好了。
-    // 真正的问题是**用户根本没备份**：那种包换机器后这一项永久丢失，
-    // 而恢复端要等到新机器上才会发现，那时旧机器可能都没了。
-    // 所以按状态分三档，`not-backed-up` 直接升到 high（导出前必须让用户看见）。
-    const st5 = cu.dataStatus || (cu.includeData ? "bundled" : "external");
-    if (st5 === "not-backed-up") {
+    // 只陈述事实，**不推断"用户备份过没有"** —— 那要读文档才知道，
+    // 恢复端 AI 会做（见 IMPORT_GUIDE 第 2 步）。这里乱下结论反而会误导：
+    // 用户可能写的是"数据在 X 盘"，我们却标成"从未备份"。
+    if (!cu.includeData) {
       issues.push({
-        severity: "high",
-        kind: "data-not-backed-up",
-        message:
-          "数据**从未备份**（用户确认过）—— 换机器后这一项无法恢复。" +
-          "建议现在就在旧机器上把数据备份出来，或勾「带数据」重新导出",
-      });
-    } else if (st5 === "external") {
-      issues.push({
-        severity: cu.backupLocation ? "info" : "medium",
+        severity: "info",
         kind: "data-not-included",
-        message: cu.backupLocation
-          ? `数据不在包内，用户说备份在：${cu.backupLocation}`
-          : "数据不在包内，且没填备份位置 —— 恢复时只能靠用户回忆",
+        message:
+          "数据不在包内（只有说明文档）—— 恢复时由 AI 读文档判断数据在哪、" +
+          "有没有备份过。若文档没写清楚，到时候只能问用户",
       });
     }
 
@@ -2371,29 +2353,16 @@ function normalizeCustomItem(raw) {
     ? r.label.trim().slice(0, 200)
     : path.basename(absPath);
   const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : "");
-  // ── 数据在哪（三态，2026-11-17）──
+  // ── 数据在不在包里（2 态，2026-11-17 第二版）──
   //
-  // 旧版只有 `includeData` 一个布尔，于是「我已经备份到 X 盘了」和
-  // 「我还没备份」在包里长得一模一样 —— 恢复端只能到新机器上才发现没数据，
-  // 那时旧机器可能已经格了，不可挽回。
+  // 只记**物理事实**，不猜"用户备份过没有"：
+  //   bundled  目录内容打进了包
+  //   unknown  没打进来 —— 数据在哪、有没有备份过、文档讲的是备份还是恢复，
+  //            全部**交给恢复端 AI 读文档判断**
   //
-  // 现在显式区分：
-  //   bundled          数据就在包里
-  //   external         数据在别处（可记位置，恢复端据此去找）
-  //   not-backed-up    用户确认还没备份 → 包里大字警告"这一项恢复不了"
-  //
-  // `includeData` 保留（打包逻辑还用它），由 dataStatus 推导，
-  // 兼容只传 includeData 的老调用方。
+  // 为什么不做三态：那是让用户回答机器的问题。文档内容里本来就写着
+  // "数据在 X 盘" / "先备份再恢复"，AI 读完就知道，没必要在添加时拦一道。
   const includeData = r.includeData === true;
-  let dataStatus = str(r.dataStatus, 40);
-  if (!["bundled", "external", "not-backed-up"].includes(dataStatus)) {
-    // 没给（老数据 / 老调用方）→ 按 includeData 推：带数据=bundled，
-    // 不带=external（沿用旧语义"用户方案自己备份"）
-    dataStatus = includeData ? "bundled" : "external";
-  }
-  // ⚠️ 显式的 dataStatus 优先于 includeData：两个都给且矛盾时（比如
-  // dataStatus=not-backed-up 但 includeData=true），以"没备份"为准 ——
-  // 宁可少打包一份数据，也不要让包声称带数据却没有。
 
   return {
     id,
@@ -2404,11 +2373,8 @@ function normalizeCustomItem(raw) {
     importPrompt: str(r.importPrompt, 4000),
     verifyPrompt: str(r.verifyPrompt, 4000),
     // 默认**不带数据** —— 用户方案通常自己备份；我们不重复、也不越权。
-    includeData: dataStatus === "bundled",
-    dataStatus,
-    // 数据在别处时，用户能填一个位置（"X:\backup\2026-11" / 云盘名等）。
-    // 恢复端据此直接去找，而不是干问"数据在哪"。
-    backupLocation: str(r.backupLocation, 500),
+    includeData,
+    dataStatus: includeData ? "bundled" : "unknown",
   };
 }
 

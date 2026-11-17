@@ -109,29 +109,26 @@ test("normalizeCustomItem: 单文件的 id 从文件名派生（不含扩展名�
   assert.ok(c.id.length > 0);
 });
 
-// ── 数据三态（2026-11-17）──
+// ── 数据在不在包里（2 态，2026-11-17）──
 //
-// 旧版只有 includeData 一个布尔：「我备份到 X 盘了」和「我还没备份」
-// 在包里长得一样 → 到新机器才发现没数据，那时旧机器可能已经格了。
-test("normalizeCustomItem: dataStatus 三态解析", () => {
+// 只记**物理事实**。曾经试过三态（bundled/external/not-backed-up），
+// 但「有没有备份过」要读文档才知道 —— 那是恢复端 AI 的活，
+// 不该在添加时让用户回答机器的问题。
+test("normalizeCustomItem: dataStatus 只分 bundled / unknown", () => {
   const p = W`C:\tmp\plan`;
 
-  // 显式给 not-backed-up → 保留，且 includeData 强制 false
-  const a = m.normalizeCustomItem({ path: p, dataStatus: "not-backed-up", includeData: true });
-  assert.strictEqual(a.dataStatus, "not-backed-up");
-  assert.strictEqual(a.includeData, false, "没备份就不能带数据");
+  const withData = m.normalizeCustomItem({ path: p, includeData: true });
+  assert.strictEqual(withData.dataStatus, "bundled");
+  assert.strictEqual(withData.includeData, true);
 
-  // 显式 external + 位置
-  const b = m.normalizeCustomItem({ path: p, dataStatus: "external", backupLocation: W`X:\bk\2026-11` });
-  assert.strictEqual(b.dataStatus, "external");
-  assert.strictEqual(b.backupLocation, W`X:\bk\2026-11`);
+  const withoutData = m.normalizeCustomItem({ path: p, includeData: false });
+  assert.strictEqual(withoutData.dataStatus, "unknown");
+  assert.strictEqual(withoutData.includeData, false);
 
-  // 只给 includeData（老调用方）→ 推导
-  assert.strictEqual(m.normalizeCustomItem({ path: p, includeData: true }).dataStatus, "bundled");
-  assert.strictEqual(m.normalizeCustomItem({ path: p, includeData: false }).dataStatus, "external");
-  assert.strictEqual(m.normalizeCustomItem({ path: p }).dataStatus, "external");
+  // 不传 → 默认不带数据
+  assert.strictEqual(m.normalizeCustomItem({ path: p }).dataStatus, "unknown");
 
-  // 非法值 → 按 includeData 兜底
-  const c = m.normalizeCustomItem({ path: p, dataStatus: "随便写的", includeData: false });
-  assert.strictEqual(c.dataStatus, "external");
+  // 老调用方传的 dataStatus 一律忽略（这个概念已经不用了）
+  const legacy = m.normalizeCustomItem({ path: p, dataStatus: "not-backed-up", includeData: false });
+  assert.strictEqual(legacy.dataStatus, "unknown", "旧参数不该影响结果");
 });

@@ -162,7 +162,7 @@ test("默认不带数据：包里只有说明，没有自定义项的文件", as
   assert.ok(c.fileCount > 0, "仍应统计规模（告诉用户多大）");
 });
 
-test("数据不在包里时，GUIDE 要告诉 AI 去哪找 / 问用户", async () => {
+test("数据不在包里时，GUIDE 让 AI 读文档判断，而不是套固定结论", async () => {
   const out = path.join(HOME, "nodata2.tar.gz");
   await m.doExport({
     categories: ["claude-md"], outputPath: out,
@@ -171,9 +171,7 @@ test("数据不在包里时，GUIDE 要告诉 AI 去哪找 / 问用户", async (
   const g = execFileSync("tar", ["--force-local", "-xzf", out, "-O", "./IMPORT_GUIDE.md"], { encoding: "utf8" });
 
   assert.ok(g.includes("数据不在本包内"), "应明确告知数据不在包里");
-  assert.ok(g.includes("不要**因为包里没有就跳过"), "应防止 AI 直接跳过");
-  assert.ok(g.includes("问用户"), "应引导去问用户");
-  assert.ok(g.includes("把数据也打进包"), "应提示下次可以勾选带数据");
+  assert.ok(g.includes("读它，别猜"), "应要求 AI 去读文档判断，而不是套模板");
 });
 
 // ── 三态 + 入口文档进包（2026-11-17）──
@@ -196,8 +194,6 @@ test("不带数据时，入口文档仍然打进包", async () => {
     outputPath: out,
     customItems: [{
       path: CUSTOM,
-      dataStatus: "external",
-      backupLocation: W`X:\bk`,
       label: "只有说明",
       entryDoc: "00_迁移总览.md",
     }],
@@ -216,47 +212,45 @@ test("不带数据时，入口文档仍然打进包", async () => {
 
   const mf = JSON.parse(await tw.readEntry(out, "manifest.json"));
   const c = mf.customItems[0];
-  assert.strictEqual(c.dataStatus, "external");
-  assert.strictEqual(c.backupLocation, W`X:\bk`);
+  assert.strictEqual(c.dataIncluded, false);
   assert.strictEqual(c.entryDocInPackage, true);
   assert.ok(c.bundledPath && c.bundledPath.endsWith("00_迁移总览.md"),
     "bundledPath 要指向包内那份说明，实际：" + c.bundledPath);
 });
 
-test("not-backed-up 在导入指南里是大字警告，且带备份位置的话术不同", async () => {
-  const out = path.join(HOME, "nobk.tar.gz");
+test("GUIDE 明确要求先判断文档是备份步骤还是恢复步骤（防误执行）", async () => {
+  // 🔴 这是本次最重要的一条：用户可能只写了「怎么备份」，AI 若照做，
+  // 会把新机器的空目录覆盖掉真正的备份 —— 亲手毁掉退路。
+  const out = path.join(HOME, "kind.tar.gz");
   await m.doExport({
     categories: ["__none__"],
     outputPath: out,
     customItems: [{
       path: CUSTOM,
-      dataStatus: "not-backed-up",
-      label: "还没备份的",
+      label: "只有备份步骤的文档",
       entryDoc: "00_迁移总览.md",
     }],
   });
   const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
-  assert.ok(g.includes("数据从未备份过 —— 无法恢复"), "必须有明确结论");
-  assert.ok(g.includes("第一件事就告诉用户"), "必须要求先说，不能放末尾");
-  assert.ok(g.includes("旧机器还在吗"), "必须追问旧机器状态");
-  assert.ok(g.includes("不要**假装能靠这份文档恢复出数据"), "禁止假装能恢复");
+
+  assert.ok(g.includes("**备份步骤**"), "必须点出这类文档存在");
+  assert.ok(g.includes("绝对不要执行"), "必须明确禁止执行备份步骤");
+  assert.ok(g.includes("覆盖掉真正的备份"), "要说明误执行的后果");
+  assert.ok(g.includes("停下来告诉用户"), "要求停下来问，而不是自作主张");
+  assert.ok(g.includes("怎么把数据装回新机器"), "要给出正向定义（恢复步骤）");
 });
 
-test("external + 备份位置：指南把位置写出来让 AI 直接去找", async () => {
-  const out = path.join(HOME, "ext.tar.gz");
+test("GUIDE 要求 AI 自己判断数据在哪，而不是套固定结论", async () => {
+  const out = path.join(HOME, "where.tar.gz");
   await m.doExport({
     categories: ["__none__"],
     outputPath: out,
-    customItems: [{
-      path: CUSTOM,
-      dataStatus: "external",
-      backupLocation: "移动硬盘 X:\backup\2026-11",
-      label: "别处有备份",
-      entryDoc: "00_迁移总览.md",
-    }],
+    customItems: [{ path: CUSTOM, label: "方案", entryDoc: "00_迁移总览.md" }],
   });
   const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
-  assert.ok(g.includes("用户给的位置：**移动硬盘 X:\backup\2026-11**"),
-    "位置要显式写出来");
-  assert.ok(!g.includes("数据从未备份过"), "别误标成没备份");
+
+  assert.ok(g.includes("同时判断**数据现在在哪**"), "要主动去查数据位置");
+  assert.ok(g.includes("文档里写了具体位置"), "要按文档里写的位置去找");
+  assert.ok(g.includes("从来没备份过"), "要考虑「根本没备份」这种情况");
+  assert.ok(g.includes("第一件事就告诉用户"), "这种情况必须优先告知");
 });
