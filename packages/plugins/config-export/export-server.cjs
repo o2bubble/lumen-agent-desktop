@@ -814,6 +814,35 @@ async function doExport({ categories, outputPath, customItems } = {}) {
     }
 
     for (const cu of customs) {
+      // ── 纯说明项（没有路径，只有一句话，2026-11-17）──
+      //
+      // 临时起意的小备份项，用户不想专门建文档。没有文件可收集，
+      // 但**必须记进 manifest 和指南** —— 那句话就是恢复/导出时的依据。
+      if (cu.kind === "prompt") {
+        customMeta.push({
+          id: cu.id,
+          label: cu.label,
+          kind: "prompt",
+          sourceAbsPath: null,
+          bundledPath: null,
+          dataIncluded: false,
+          dataStatus: "unknown",
+          // 用户的原始说明 —— AI 侧的唯一依据
+          prompt: cu.prompt,
+          entryDoc: null,
+          entryDocInPackage: false,
+          entryDocPath: null,
+          notes: cu.notes || null,
+          backupResult: cu.backupResult || null,
+          importPrompt: cu.importPrompt || null,
+          verifyPrompt: cu.verifyPrompt || null,
+          fileCount: 0,
+          size: 0,
+          overlaps: [],
+        });
+        continue;
+      }
+
       const st = await statSafe(cu.path);
       if (!st) { log("custom item missing:", cu.path); continue; }
 
@@ -951,6 +980,8 @@ async function doExport({ categories, outputPath, customItems } = {}) {
         dataIncluded: cu.includeData,
         // bundled = 数据在包里；unknown = 不在包里，数据在哪由恢复端 AI 读文档判断
         dataStatus: cu.dataStatus,
+        // 有路径的项没有"一句话说明"（那种是 kind: "prompt" 的独立分支）
+        prompt: null,
         // 入口文档：docInPkg 时它**就在包里**，entryDocPath 是它的包内路径
         entryDoc: cu.entryDoc || null,
         entryDocInPackage: docInPkg,
@@ -1520,7 +1551,16 @@ function buildImportGuide(manifest) {
       L.push(`### 自定义项：${c.label}`);
       L.push("");
 
-      if (c.dataIncluded) {
+      // 纯说明项（没绑文件/目录，用户只写了一句需求）
+      if (c.kind === "prompt") {
+        L.push("**用户直接写的说明（没有文档、没有指定路径）：**");
+        L.push("");
+        L.push("> " + String(c.prompt || "").split("\n").join("\n> "));
+        L.push("");
+        L.push("> 这就是这一项的全部依据。数据有没有备份、备份在哪，");
+        L.push("> 取决于导出时 AI 有没有照这段执行 —— 见下面的 `backupResult`（若有）。");
+        L.push("");
+      } else if (c.dataIncluded) {
         L.push(`- **数据在包里**：\`${c.bundledPath}\`（${c.fileCount} 个文件，${(c.size / 1024).toFixed(0)} KB）`);
       } else {
         // 不预设"用户备份过没有" —— 那是要你读完文档才能回答的问题。
@@ -2088,6 +2128,29 @@ async function auditCustomItems(customs) {
   for (const cu of customs) {
     const issues = [];
 
+    // 纯说明项：没文档、没路径。唯一能查的就是"那句话够不够清楚"。
+    if (cu.kind === "prompt") {
+      const t = String(cu.prompt || "").trim();
+      if (t.length < 4) {
+        issues.push({
+          severity: "high",
+          kind: "prompt-too-vague",
+          message: "说明太短了 —— AI 不知道要备份什么，请写清楚对象或路径",
+        });
+      }
+      reports.push({
+        id: cu.id,
+        label: cu.label,
+        path: "",
+        kind: "prompt",
+        prompt: t,
+        crossCheck: null,
+        issues,
+        ok: !issues.some((i) => i.severity === "high"),
+      });
+      continue;
+    }
+
     // ① 入口文档是否存在
     let docText = null;
     if (!cu.entryDoc) {
@@ -2256,6 +2319,8 @@ function runAutoChecks(manifest, stagingDir, redactions) {
   // ④ 自定义项的入口文档是否真的存在（最常见的一类"备份了但恢复不了"）
   const badEntry = [];
   for (const c of customs) {
+    // 纯说明项本来就没有文档 —— 那句话就是依据，不算缺
+    if (c.kind === "prompt") continue;
     if (!c.entryDoc) {
       badEntry.push(`${c.label}（未指定入口文档）`);
       continue;
@@ -2349,34 +2414,49 @@ function runAutoChecks(manifest, stagingDir, redactions) {
 function normalizeCustomItem(raw) {
   if (!raw || typeof raw !== "object") return null;
   const r = raw;
+  const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : "");
+
   const p = typeof r.path === "string" ? r.path.trim() : "";
-  if (!p) return null;
-  const absPath = path.resolve(p);
-  // id：优先用给的；否则**从目录名**派生（不是从 label —— 中文 label 经
-  // sanitizePath 会变成一串横杠 `X--------`，在包内路径里毫无辨识度）。
-  // 包内目录名必须安全（只含字母数字与 `-_.`）。
-  const rawId = typeof r.id === "string" && r.id.trim()
-    ? r.id.trim()
-    : sanitizePath(path.basename(absPath));
-  // 目录名本身若全是横杠（纯中文目录名），退回一个稳定短名
-  let id = rawId.replace(/^-+|-+$/g, "").slice(0, 64);
-  if (!id) id = `custom-${simpleHash(absPath).slice(0, 6)}`;
+  const promptText = str(r.prompt, 2000);
+  // 允许**纯说明项**：没有路径，只有一句话（2026-11-17）。
+  // 用途是临时起意的小备份项 —— 用户不想为一个文件专门建一份文档。
+  // 两项都空 = 没有任何信息，才算无效。
+  if (!p && !promptText) return null;
+
+  const kind = !p && promptText ? "prompt" : "path";
+  const absPath = p ? path.resolve(p) : "";
+
   const label = typeof r.label === "string" && r.label.trim()
     ? r.label.trim().slice(0, 200)
-    : path.basename(absPath);
-  const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : "");
+    : (p ? path.basename(absPath) : "未命名说明");
+
+  // id：优先用给的；否则**从目录名**派生（不是从 label —— 中文 label 经
+  // sanitizePath 会变成一串横杠 `X--------`，在包内路径里毫无辨识度）。
+  // 纯说明项没有目录名，退回 label 的哈希，保证稳定且包内安全。
+  const rawId = typeof r.id === "string" && r.id.trim()
+    ? r.id.trim()
+    : (p ? sanitizePath(path.basename(absPath)) : `prompt-${simpleHash(label + promptText)}`);
+  // 目录名本身若全是横杠（纯中文目录名），退回一个稳定短名
+  let id = rawId.replace(/^-+|-+$/g, "").slice(0, 64);
+  if (!id) id = `custom-${simpleHash(absPath || label).slice(0, 6)}`;
+
   // ── 数据在不在包里（2 态，2026-11-17）──
   //
   // 只记**物理事实**，不猜"用户备份过没有"：
   //   bundled  目录内容打进了包
   //   unknown  没打进来 —— 数据在哪、有没有备份过、文档讲的是备份还是恢复，
   //            全部交给 AI 在**导出时**处理（读文档 → 执行备份 → 写结果说明）
-  const includeData = r.includeData === true;
+  //
+  // 纯说明项没有文件可打包，恒为 unknown。
+  const includeData = kind === "path" && r.includeData === true;
 
   return {
     id,
     label,
+    kind,
     path: absPath,
+    // 纯说明项的唯一依据（用户现场写的那句话）
+    prompt: kind === "prompt" ? promptText : "",
     entryDoc: str(r.entryDoc, 300),
     notes: str(r.notes, 1000),
     // AI 在导出时执行完备份步骤后写的**结果说明**：数据最终存到哪、怎么验证、

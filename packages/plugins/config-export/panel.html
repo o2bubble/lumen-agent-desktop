@@ -226,6 +226,7 @@
       <span>自定义项（你自己的备份方案）</span>
       <button class="btn" id="addCustomBtn">+ 添加文件</button>
       <button class="btn" id="addCustomDirBtn">+ 添加目录</button>
+      <button class="btn" id="addCustomPromptBtn" title="临时起意的小备份项，不想专门写文档时用这个">+ 输入说明</button>
     </div>
     <div id="customList"></div>
   </div>
@@ -242,6 +243,7 @@
   <div class="dlg">
     <div class="dlg-body" id="dlgBody"></div>
     <input class="dlg-input" id="dlgInput" style="display:none" />
+    <textarea class="dlg-input" id="dlgTextarea" rows="6" style="display:none;resize:vertical;line-height:1.6"></textarea>
     <div class="dlg-foot" id="dlgFoot">
       <button class="btn" id="dlgCancel">取消</button>
       <button class="btn primary" id="dlgOk">确定</button>
@@ -265,11 +267,17 @@
 var $dlgMask = document.getElementById("dlgMask");
 var $dlgBody = document.getElementById("dlgBody");
 var $dlgInput = document.getElementById("dlgInput");
+var $dlgTextarea = document.getElementById("dlgTextarea");
 var $dlgOk = document.getElementById("dlgOk");
 var $dlgCancel = document.getElementById("dlgCancel");
 var _dlgResolve = null;
+// "none" | "input"（单行）| "textarea"（多行，用于输入说明）
+var _dlgMode = "none";
 
-/** @param {{text:string, withInput?:boolean, defaultValue?:string, cancelText?:string, okText?:string}} opt */
+/**
+ * @param {{text:string, withInput?:boolean, multiline?:boolean,
+ *          defaultValue?:string, cancelText?:string, okText?:string}} opt
+ */
 function showDialog(opt) {
   return new Promise(function (resolve) {
     // 上一次没关就当作取消，避免叠加
@@ -279,18 +287,31 @@ function showDialog(opt) {
     $dlgCancel.textContent = opt.cancelText || "取消";
     $dlgOk.textContent = opt.okText || "确定";
 
-    if (opt.withInput) {
-      $dlgInput.style.display = "";
-      $dlgInput.value = opt.defaultValue || "";
-    } else {
-      $dlgInput.style.display = "none";
-      $dlgInput.value = "";
-    }
+    _dlgMode = opt.multiline ? "textarea" : (opt.withInput ? "input" : "none");
+
+    $dlgInput.style.display = _dlgMode === "input" ? "" : "none";
+    $dlgTextarea.style.display = _dlgMode === "textarea" ? "" : "none";
+    $dlgInput.value = _dlgMode === "input" ? (opt.defaultValue || "") : "";
+    $dlgTextarea.value = _dlgMode === "textarea" ? (opt.defaultValue || "") : "";
+
     $dlgMask.classList.add("on");
-    if (opt.withInput) setTimeout(function () { $dlgInput.focus(); $dlgInput.select(); }, 0);
+    if (_dlgMode !== "none") {
+      setTimeout(function () {
+        var el = _dlgMode === "textarea" ? $dlgTextarea : $dlgInput;
+        el.focus();
+        if (_dlgMode === "input") el.select();
+      }, 0);
+    }
 
     _dlgResolve = resolve;
   });
+}
+
+/** 当前输入值；无输入模式下返回 null（调用方据此区分"没说"和"说了空")。 */
+function dlgValue() {
+  if (_dlgMode === "input") return $dlgInput.value;
+  if (_dlgMode === "textarea") return $dlgTextarea.value;
+  return null;
 }
 
 function closeDialog(result) {
@@ -301,17 +322,23 @@ function closeDialog(result) {
 }
 
 $dlgOk.addEventListener("click", function () {
-  closeDialog($dlgInput.style.display === "none" ? true : $dlgInput.value);
+  var v = dlgValue();
+  closeDialog(v === null ? true : v);
 });
 $dlgCancel.addEventListener("click", function () {
-  closeDialog($dlgInput.style.display === "none" ? false : null);
+  closeDialog(_dlgMode === "none" ? false : null);
 });
 $dlgMask.addEventListener("mousedown", function (e) {
   // 点遮罩 = 取消（点对话框内部不算）
-  if (e.target === $dlgMask) closeDialog($dlgInput.style.display === "none" ? false : null);
+  if (e.target === $dlgMask) closeDialog(_dlgMode === "none" ? false : null);
 });
 $dlgInput.addEventListener("keydown", function (e) {
   if (e.key === "Enter") { e.preventDefault(); $dlgOk.click(); }
+  else if (e.key === "Escape") { e.preventDefault(); $dlgCancel.click(); }
+});
+// 多行框里 Enter 是换行，只有 Ctrl/Cmd+Enter 才提交
+$dlgTextarea.addEventListener("keydown", function (e) {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $dlgOk.click(); }
   else if (e.key === "Escape") { e.preventDefault(); $dlgCancel.click(); }
 });
 document.addEventListener("keydown", function (e) {
@@ -331,6 +358,11 @@ function guiConfirm(text) {
 /** 文本输入。取消返回 null（调用方据此判断"用户放弃"）。 */
 function guiPrompt(text, defaultValue) {
   return showDialog({ text: text, withInput: true, defaultValue: defaultValue || "" });
+}
+
+/** 多行文本输入（用于让用户直接写备份说明）。Ctrl/Cmd+Enter 提交。 */
+function guiPromptLong(text, defaultValue) {
+  return showDialog({ text: text, multiline: true, defaultValue: defaultValue || "" });
 }
 
 
@@ -467,13 +499,15 @@ function updateSummary() {
 var $customList = document.getElementById("customList");
 var $addCustomBtn = document.getElementById("addCustomBtn");
 var $addCustomDirBtn = document.getElementById("addCustomDirBtn");
+var $addCustomPromptBtn = document.getElementById("addCustomPromptBtn");
 
 function renderCustom() {
   if (!customItems.length) {
     $customList.innerHTML = '<div class="citem-empty">' +
       "没有自定义项。如果你有自己的一套备份方案（手册 / 脚本 / 私有数据），" +
       "用上面两个按钮把它加进来 —— <b>单个文件或整个目录都行</b>。" +
-      "插件不会解析内容，只在包里记一笔，导入时交给 AI 按你的文档执行。" +
+      "临时起意的小东西（「把桌面上那个 xxx 一起带走」）用「<b>+ 输入说明</b>」，" +
+      "一句话就行，不用专门建文档。" +
       "</div>";
     return;
   }
@@ -481,6 +515,18 @@ function renderCustom() {
     var kindTag = c.kind === "file"
       ? '<span class="tag">文件</span>'
       : (c.kind === "directory" ? '<span class="tag">目录</span>' : "");
+
+    // 纯说明项：没路径，展示用户写的那句话
+    if (c.kind === "prompt") {
+      return '<div class="citem">' +
+        '<div class="body">' +
+          '<div class="nm"><span class="tag">说明</span>' + escapeHtml(c.label) + "</div>" +
+          '<div class="pth" style="white-space:pre-wrap">' + escapeHtml(c.prompt) + "</div>" +
+          '<div class="warnbox">导出时交给 AI 按这段说明去备份。</div>' +
+        "</div>" +
+        '<button class="x" data-i="' + i + '" title="移除">×</button>' +
+      "</div>";
+    }
 
     // 只陈述**事实**（数据在不在包里），不做状态推断 ——
     // 文档是备份步骤还是恢复步骤、数据到底有没有备份，交给恢复端 AI
@@ -579,8 +625,58 @@ async function addCustomItem(kind) {
     updateSummary();
 }
 
+/**
+ * 添加一个「纯说明」自定义项 —— 不绑任何文件/目录，只有一句或一段提示。
+ *
+ * 用途：临时起意的小备份项（"把桌面上那个 xxx.txt 一起带上"），
+ * 不值得专门建一份文档。导出的活还是交给 AI（见 handOffToAi）：
+ * 它读这段说明 → 判断要备份什么 → 执行 → 写备份结果说明。
+ */
+async function addPromptItem() {
+  var label = await guiPrompt(
+    "给这一项起个名字（一句话就行）：\n\n" +
+    "比如「桌面上的 2026 报销单」「D 盘那个旧工程」",
+    "",
+  );
+  if (label === null) return;
+  label = (label || "").trim();
+  if (!label) return;
+
+  var prompt = await guiPromptLong(
+    "你想备份什么？用大白话说清楚就行 —— AI 会照着做。\n\n" +
+    "比如：\n" +
+    "  · 把 D:\\old-project 整个打包，跟我一起走\n" +
+    "  · 桌面上所有 .xlsx 文件\n" +
+    "  · C:\\Users\\我\\Documents\\报销 里的东西，存到移动硬盘\n\n" +
+    "（Ctrl+Enter 提交）",
+    "",
+  );
+  if (prompt === null) return;
+  prompt = (prompt || "").trim();
+  if (!prompt) {
+    await guiAlert("说明是空的 —— 这一项没有内容可备份，已取消。");
+    return;
+  }
+
+  customItems.push({
+    // 纯说明项没有路径，id 从 label 派生；中文 label 会变成一片横杠，
+    // 那就退回按索引生成的稳定短名（后端 normalizeCustomItem 里也会兜底补）。
+    id: (label.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "-").slice(0, 64) || "") +
+        "-p" + (customItems.length + 1),
+    label: label,
+    kind: "prompt",
+    path: "",
+    prompt: prompt,
+    entryDoc: "",
+    includeData: false,   // 纯说明项没有文件可打包
+  });
+  renderCustom();
+  updateSummary();
+}
+
 $addCustomBtn.addEventListener("click", function () { addCustomItem("file"); });
 $addCustomDirBtn.addEventListener("click", function () { addCustomItem("directory"); });
+$addCustomPromptBtn.addEventListener("click", function () { addPromptItem(); });
 
 /** 请求宿主弹"打开文件"框（选单个文件） */
 function pickFile() {
@@ -872,22 +968,34 @@ function handOffToAi(items) {
   lines.push("- 内置分类：" + (selected.size
     ? Array.from(selected).join("、")
     : "（未选）"));
-  lines.push("- 自定义项 " + items.length + " 个（数据不在包里，需要你处理）：");
+  lines.push("- 自定义项 " + items.length + " 个（需要你处理）：");
   items.forEach(function (c) {
     lines.push("  · **" + c.label + "**");
-    lines.push("    路径：" + c.path);
-    if (c.entryDoc) lines.push("    入口文档：" + c.entryDoc);
+    if (c.kind === "prompt") {
+      // 纯说明项：用户没建文档，只写了这句话 —— 它是唯一依据
+      lines.push("    （用户直接写的说明，没有文档）：");
+      String(c.prompt || "").split("\n").forEach(function (l) {
+        lines.push("      " + l);
+      });
+    } else {
+      lines.push("    路径：" + c.path);
+      if (c.entryDoc) lines.push("    入口文档：" + c.entryDoc);
+    }
   });
   lines.push("");
   lines.push("**你要做的（对每个自定义项）**：");
   lines.push("");
-  lines.push("1. **读它的入口文档**，判断这份文档是什么：");
-  lines.push("   · **备份步骤**（怎么把数据存出去）→ 现在就是旧机器，**正是执行它的时候**。");
-  lines.push("     按文档执行，把数据备份到文档指定的位置。执行前把计划说给我听。");
-  lines.push("   · **恢复步骤**（怎么装回新机器）→ 说明方向反了。问我要不要现在补一份备份，");
-  lines.push("     或者直接把目录打包进包。");
-  lines.push("   · **没写数据存哪 / 完全没提数据** → **把目录打包进包**（勾 includeData），");
-  lines.push("     保证换机器时数据一定在。");
+  lines.push("1. **弄清楚要备份什么**：");
+  lines.push("   · 有入口文档的 → 读它，判断这份文档是什么：");
+  lines.push("     - **备份步骤**（怎么把数据存出去）→ 现在就是旧机器，**正是执行它的时候**。");
+  lines.push("       按文档执行，把数据备份到文档指定的位置。执行前把计划说给我听。");
+  lines.push("     - **恢复步骤**（怎么装回新机器）→ 说明方向反了。问我要不要现在补一份备份，");
+  lines.push("       或者直接把目录打包进包。");
+  lines.push("     - **没写数据存哪 / 完全没提数据** → **把目录打包进包**（勾 includeData），");
+  lines.push("       保证换机器时数据一定在。");
+  lines.push("   · **没有文档、只有一句话说明的** → 那句话就是需求。");
+  lines.push("     先确认你理解正确（说清你打算备份哪些文件、存到哪），再动手；");
+  lines.push("     目标不明确（比如「桌面上的东西」范围太大）就先问我。");
   lines.push("");
   lines.push("2. **产出「备份结果说明」**，写清楚：");
   lines.push("   · 数据最终存在哪（路径 / 云盘 / 打包进了这个包）");
@@ -899,9 +1007,13 @@ function handOffToAi(items) {
   lines.push("   export_profile({");
   lines.push("     categories: [...],");
   lines.push("     customItems: [{");
-  lines.push("       path: \"<目录>\", label: \"<名字>\", entryDoc: \"<文档>\",");
-  lines.push("       includeData: true|false,");
-  lines.push("       backupResult: \"<备份结果说明>\"   // ← 恢复端优先读这段");
+  lines.push("       // 有目录的：");
+  lines.push("       path: \"<目录>\", label: \"<名字>\", entryDoc: \"<文档>\", includeData: true|false,");
+  lines.push("       backupResult: \"<备份结果说明>\"");
+  lines.push("     }, {");
+  lines.push("       // 用户只写了一句说明的（没有 path）：");
+  lines.push("       label: \"<名字>\", prompt: \"<用户那句话>\",");
+  lines.push("       backupResult: \"<备份结果说明>\"");
   lines.push("     }]");
   lines.push("   })");
   lines.push("   ```");
@@ -932,7 +1044,10 @@ function doExportInner() {
         outputPath: chosenPath || undefined,
         customItems: customItems.map(function (c) {
           return {
-            id: c.id, label: c.label, path: c.path,
+            id: c.id, label: c.label,
+            path: c.path || undefined,
+            // 纯说明项：那句话就是唯一依据
+            prompt: c.prompt || undefined,
             includeData: !!c.includeData,
             entryDoc: c.entryDoc || undefined,
             notes: c.notes || undefined,

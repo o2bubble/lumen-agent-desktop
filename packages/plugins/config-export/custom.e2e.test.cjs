@@ -270,3 +270,47 @@ test("GUIDE 优先读 backupResult，没有才去读用户文档", async () => {
   assert.ok(g2.includes("从来没备份过"), "要考虑根本没备份");
   assert.ok(g2.includes("第一件事就告诉用户"), "这种情况必须优先告知");
 });
+
+// ── 纯说明项端到端（2026-11-17）──
+test("只给一句话的项：导出成功、manifest 记录、指南里能看到原话", async () => {
+  const out = path.join(HOME, "prompt-only.tar.gz");
+  const r = await m.doExport({
+    categories: ["claude-md"],   // 其它内容照常
+    outputPath: out,
+    customItems: [{
+      label: "桌面报销单",
+      prompt: "把桌面上的 .xlsx 报销表都放进包里",
+      backupResult: "已打包：桌面 3 个 .xlsx（共 42 KB）",
+    }],
+  });
+  assert.strictEqual(r.ok, true, "不能因为没 path 就失败");
+
+  const mf = JSON.parse(await tw.readEntry(out, "manifest.json"));
+  const c = mf.customItems[0];
+  assert.strictEqual(c.kind, "prompt");
+  assert.strictEqual(c.prompt, "把桌面上的 .xlsx 报销表都放进包里");
+  assert.strictEqual(c.sourceAbsPath, null, "纯说明项没有源路径");
+  assert.strictEqual(c.fileCount, 0);
+  assert.strictEqual(c.backupResult, "已打包：桌面 3 个 .xlsx（共 42 KB）");
+
+  const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
+  assert.ok(g.includes("桌面报销单"), "指南要列出该项");
+  assert.ok(g.includes("用户直接写的说明"), "要标明这是用户口头说明");
+  assert.ok(g.includes("把桌面上的 .xlsx 报销表都放进包里"), "原话要保留");
+  assert.ok(g.includes("已打包：桌面 3 个 .xlsx"), "backupResult 也要出现");
+});
+
+test("纯说明项不会在包里创建空目录", async () => {
+  const out = path.join(HOME, "prompt-no-dir.tar.gz");
+  await m.doExport({
+    categories: ["__none__"],
+    outputPath: out,
+    customItems: [{ label: "一句话", prompt: "备份 D:\old 目录" }],
+  });
+  const names = await entriesOf(out);
+  // 没有路径 → 不该有 custom/<id>/ 这种目录
+  assert.ok(
+    !names.some((n) => n.startsWith("./custom/")),
+    "纯说明项不该产生 custom/ 目录，实际：" + names.join(", "),
+  );
+});

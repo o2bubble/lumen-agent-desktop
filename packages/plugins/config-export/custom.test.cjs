@@ -132,3 +132,34 @@ test("normalizeCustomItem: dataStatus 只分 bundled / unknown", () => {
   const legacy = m.normalizeCustomItem({ path: p, dataStatus: "not-backed-up", includeData: false });
   assert.strictEqual(legacy.dataStatus, "unknown", "旧参数不该影响结果");
 });
+
+// ── 纯说明项（没有路径，只有一句话，2026-11-17）──
+//
+// 用途：临时起意的小备份项（"把桌面上那个 xxx 一起带上"），
+// 不值得专门建一份文档。
+test("normalizeCustomItem: 只给 prompt 的项也有效", () => {
+  const a = m.normalizeCustomItem({ label: "桌面报销单", prompt: "把桌面上的 .xlsx 都带走" });
+  assert.ok(a, "有 prompt 就该接受");
+  assert.strictEqual(a.kind, "prompt");
+  assert.strictEqual(a.prompt, "把桌面上的 .xlsx 都带走");
+  assert.strictEqual(a.path, "", "纯说明项没有路径");
+  assert.strictEqual(a.includeData, false, "没有文件可打包");
+  assert.ok(a.id, "id 要自动生成，不能是空");
+});
+
+test("normalizeCustomItem: path 和 prompt 都没有 → 无效", () => {
+  assert.strictEqual(m.normalizeCustomItem({ label: "空的" }), null);
+  assert.strictEqual(m.normalizeCustomItem({ label: "全是空格", prompt: "   " }), null);
+});
+
+test("normalizeCustomItem: 有 path 时不把 prompt 当 kind", () => {
+  const a = m.normalizeCustomItem({ path: W`C:\tmp`, prompt: "顺便带上这个" });
+  assert.strictEqual(a.kind, "path");
+  assert.strictEqual(a.prompt, "", "path 项不带 prompt");
+});
+
+test("normalizeCustomItem: 纯说明项的 id 稳定（同一个 label+prompt 每次一致）", () => {
+  const x = m.normalizeCustomItem({ label: "A", prompt: "B" });
+  const y = m.normalizeCustomItem({ label: "A", prompt: "B" });
+  assert.strictEqual(x.id, y.id);
+});
