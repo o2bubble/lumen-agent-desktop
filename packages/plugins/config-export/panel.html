@@ -552,7 +552,7 @@ async function addCustomItem(kind) {
     // ── 数据要不要打进包（唯一需要问的事实）──
     //
     // 「文档是备份步骤还是恢复步骤」「数据有没有备份」这些**都能从文档内容
-    // 推出来**，交给恢复端 AI 判断（见 IMPORT_GUIDE 第 2 步）——
+    // 推出来，交给 AI 处理（读文档 → 执行备份 → 写结果说明）。
     // 用户只负责说事实，不负责回答机器的问题。
     //
     // 但"数据在不在包里"是物理事实，AI 读文档也推不出来，必须问。
@@ -560,9 +560,11 @@ async function addCustomItem(kind) {
       (kind === "directory"
         ? "要把这个目录里的**文件**也打进包吗？"
         : "要把这个**文件**本身也打进包吗？") + "\n\n" +
-      "· 确定 = 带上（包会变大，但换机器时它一定在）\n" +
-      "· 取消 = 不带（包里只有说明文档，数据由你自己的方案负责）\n\n" +
-      "不确定就选「取消」—— 恢复时 AI 会读你的文档判断数据该怎么到位。"
+      "· 确定 = 现在就打包进 zip（最省事，换机器时一定在）\n" +
+      "· 取消 = 不打包，**导出时交给 AI** —— 它会读你的文档：\n" +
+      "  是备份步骤就在这台机器上帮你执行，并写下「备份结果说明」给换机时用\n\n" +
+      "如果你的文档写了具体备份位置（如 X 盘），选「取消」让 AI 按文档执行。\n" +
+      "没有文档、或想省事，选「确定」直接打包。"
     );
 
     customItems.push({
@@ -836,8 +838,81 @@ function doExport() {
       $sub.textContent = "已取消（先去补齐文件）";
       return;
     }
+
+    // 🔴 有「数据不在包里」的自定义项 → **交给 AI**，不直接打包。
+    //
+    // 关键时机：现在是**旧机器**，正是执行用户备份步骤的时候。
+    // 上一版把这些留到恢复时判断 —— 那时数据已经在新机器上了，
+    // 再"执行备份步骤"只会把新机器的空目录盖掉真正的备份。
+    //
+    // AI 会：读文档 → 执行备份 → 产出「备份结果说明」→ 调 export_profile。
+    var needAi = customItems.filter(function (c) { return !c.includeData; });
+    if (needAi.length) {
+      handOffToAi(needAi);
+      return;
+    }
     doExportInner();
   });
+}
+
+/**
+ * 把导出的活交给 AI（有自定义项需要执行备份步骤时）。
+ *
+ * 面板这里只负责**收集意图 + 生成 prompt**，具体执行（读文档、跑备份、
+ * 决定数据落地方式）全由 AI 推理 —— 和恢复侧同一套思路。
+ */
+function handOffToAi(items) {
+  setBusy(false);
+  $sub.textContent = "交给 AI 处理…";
+
+  var lines = [];
+  lines.push("请帮我导出配置。");
+  lines.push("");
+  lines.push("**已经选好的导出项**：");
+  lines.push("- 内置分类：" + (selected.size
+    ? Array.from(selected).join("、")
+    : "（未选）"));
+  lines.push("- 自定义项 " + items.length + " 个（数据不在包里，需要你处理）：");
+  items.forEach(function (c) {
+    lines.push("  · **" + c.label + "**");
+    lines.push("    路径：" + c.path);
+    if (c.entryDoc) lines.push("    入口文档：" + c.entryDoc);
+  });
+  lines.push("");
+  lines.push("**你要做的（对每个自定义项）**：");
+  lines.push("");
+  lines.push("1. **读它的入口文档**，判断这份文档是什么：");
+  lines.push("   · **备份步骤**（怎么把数据存出去）→ 现在就是旧机器，**正是执行它的时候**。");
+  lines.push("     按文档执行，把数据备份到文档指定的位置。执行前把计划说给我听。");
+  lines.push("   · **恢复步骤**（怎么装回新机器）→ 说明方向反了。问我要不要现在补一份备份，");
+  lines.push("     或者直接把目录打包进包。");
+  lines.push("   · **没写数据存哪 / 完全没提数据** → **把目录打包进包**（勾 includeData），");
+  lines.push("     保证换机器时数据一定在。");
+  lines.push("");
+  lines.push("2. **产出「备份结果说明」**，写清楚：");
+  lines.push("   · 数据最终存在哪（路径 / 云盘 / 打包进了这个包）");
+  lines.push("   · 怎么验证备份是好的");
+  lines.push("   · 恢复时要注意什么（顺序、前提、坑）");
+  lines.push("");
+  lines.push("3. **调 `export_profile` 导出**，把上面那份说明放进对应自定义项的 `backupResult` 字段：");
+  lines.push("   ```");
+  lines.push("   export_profile({");
+  lines.push("     categories: [...],");
+  lines.push("     customItems: [{");
+  lines.push("       path: \"<目录>\", label: \"<名字>\", entryDoc: \"<文档>\",");
+  lines.push("       includeData: true|false,");
+  lines.push("       backupResult: \"<备份结果说明>\"   // ← 恢复端优先读这段");
+  lines.push("     }]");
+  lines.push("   })");
+  lines.push("   ```");
+  lines.push("");
+  lines.push("4. **最后告诉我**：包存到哪了、每一项的数据最终落在哪。");
+
+  window.parent.postMessage({
+    source: "plugin:viewer:config-export",
+    kind: "chat-prompt",
+    payload: { text: lines.join("\n") },
+  }, "*");
 }
 
 function doExportInner() {

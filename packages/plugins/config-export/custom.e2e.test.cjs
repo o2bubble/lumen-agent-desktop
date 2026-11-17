@@ -218,9 +218,12 @@ test("不带数据时，入口文档仍然打进包", async () => {
     "bundledPath 要指向包内那份说明，实际：" + c.bundledPath);
 });
 
-test("GUIDE 明确要求先判断文档是备份步骤还是恢复步骤（防误执行）", async () => {
-  // 🔴 这是本次最重要的一条：用户可能只写了「怎么备份」，AI 若照做，
+test("GUIDE 禁止在**新机器**上重跑备份步骤（防误覆盖）", async () => {
+  // 🔴 这条防的是：用户只写了「怎么备份」，恢复端 AI 若照着做一遍，
   // 会把新机器的空目录覆盖掉真正的备份 —— 亲手毁掉退路。
+  //
+  // 注意：备份步骤**应该在导出时（旧机器）执行**，那部分由面板交给 AI 做，
+  // 见 panel.html 的 handOffToAi()。这里锁的是恢复侧别搞反。
   const out = path.join(HOME, "kind.tar.gz");
   await m.doExport({
     categories: ["__none__"],
@@ -233,24 +236,37 @@ test("GUIDE 明确要求先判断文档是备份步骤还是恢复步骤（防�
   });
   const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
 
-  assert.ok(g.includes("**备份步骤**"), "必须点出这类文档存在");
-  assert.ok(g.includes("绝对不要执行"), "必须明确禁止执行备份步骤");
+  assert.ok(g.includes("备份步骤"), "必须点出这类文档存在");
+  assert.ok(g.includes("绝对不要在新机器上"), "必须明确禁止在新机器重跑");
   assert.ok(g.includes("覆盖掉真正的备份"), "要说明误执行的后果");
-  assert.ok(g.includes("停下来告诉用户"), "要求停下来问，而不是自作主张");
-  assert.ok(g.includes("怎么把数据装回新机器"), "要给出正向定义（恢复步骤）");
+  assert.ok(g.includes("从来没备份过"), "要考虑根本没备份的情况");
 });
 
-test("GUIDE 要求 AI 自己判断数据在哪，而不是套固定结论", async () => {
-  const out = path.join(HOME, "where.tar.gz");
+test("GUIDE 优先读 backupResult，没有才去读用户文档", async () => {
+  const withResult = path.join(HOME, "withresult.tar.gz");
   await m.doExport({
     categories: ["__none__"],
-    outputPath: out,
-    customItems: [{ path: CUSTOM, label: "方案", entryDoc: "00_迁移总览.md" }],
+    outputPath: withResult,
+    customItems: [{
+      path: CUSTOM,
+      label: "AI 执行过备份的",
+      entryDoc: "00_迁移总览.md",
+      backupResult: "数据已备份到 X:\\backup\\claude（2.1 GB，2026-11-17）",
+    }],
   });
-  const g = await tw.readEntry(out, "IMPORT_GUIDE.md");
+  const g1 = await tw.readEntry(withResult, "IMPORT_GUIDE.md");
+  assert.ok(g1.includes("备份结果说明"), "要标出这是结果说明");
+  assert.ok(g1.includes("以这段为准"), "要明确告诉 AI 以此为准");
+  assert.ok(g1.includes("不要去重跑备份步骤"), "禁止重跑");
 
-  assert.ok(g.includes("同时判断**数据现在在哪**"), "要主动去查数据位置");
-  assert.ok(g.includes("文档里写了具体位置"), "要按文档里写的位置去找");
-  assert.ok(g.includes("从来没备份过"), "要考虑「根本没备份」这种情况");
-  assert.ok(g.includes("第一件事就告诉用户"), "这种情况必须优先告知");
+  // 没有结果说明的老包 → 走"数据在哪未知"的判断路径
+  const noResult = path.join(HOME, "noresult.tar.gz");
+  await m.doExport({
+    categories: ["__none__"],
+    outputPath: noResult,
+    customItems: [{ path: CUSTOM, label: "老包", entryDoc: "00_迁移总览.md" }],
+  });
+  const g2 = await tw.readEntry(noResult, "IMPORT_GUIDE.md");
+  assert.ok(g2.includes("从来没备份过"), "要考虑根本没备份");
+  assert.ok(g2.includes("第一件事就告诉用户"), "这种情况必须优先告知");
 });

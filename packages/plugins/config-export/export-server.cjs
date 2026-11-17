@@ -956,6 +956,8 @@ async function doExport({ categories, outputPath, customItems } = {}) {
         entryDocInPackage: docInPkg,
         entryDocPath,
         notes: cu.notes || null,
+        // AI 导出时执行备份后写的结果说明（恢复端优先读它）
+        backupResult: cu.backupResult || null,
         importPrompt: cu.importPrompt || null,
         verifyPrompt: cu.verifyPrompt || null,
         fileCount: taken,
@@ -1463,26 +1465,23 @@ function buildImportGuide(manifest) {
     L.push("**读用户的文档 → 摸清新机器现状 → 制定方案 → 用户确认 → 执行 → 验证**。");
     L.push("");
     L.push("```");
-    L.push("1. **读 entryDoc**（用户自己的手册）—— 那是唯一权威。");
+    L.push("1. **先看有没有 `backupResult`（导出时写的结果说明）**");
+    L.push("   —— 有它就以它为主，它写的是「备份成了什么样」，比用户的步骤文档可靠。");
+    L.push("   没有的话，再去读 `entryDoc`（用户自己的手册）。");
+    L.push("");
+    L.push("   ⚠️ **如果读到的是一份「备份步骤」文档**（怎么把数据存出去），");
+    L.push("   说明导出时没走 AI、文档也没带结果说明 —— 数据在哪是未知数：");
+    L.push("   · 文档写了位置（X 盘 / 云盘）→ 去确认那个位置现在还在不在");
+    L.push("   · 只暗示「备份过」没写位置 → 问用户");
+    L.push("   · 完全没提 → 可能**从来没备份过**：");
+    L.push("     **第一件事就告诉用户**（别放报告末尾）。旧机器还在就让他赶紧先备份；");
+    L.push("     已经没了就如实说这部分恢复不了。");
+    L.push("     **不要假装能恢复，也不要自己编一套替代方案。**");
+    L.push("");
+    L.push("   🔴 **绝对不要在新机器上「照着备份步骤做一遍」** —— 那会用新机器的");
+    L.push("   空目录覆盖掉真正的备份，等于亲手毁掉用户的退路。");
+    L.push("");
     L.push("   读完你要能回答：这套方案会改哪些目录？有没有前提条件？有顺序要求吗？");
-    L.push("");
-    L.push("   真跑之前**先判断这份文档是哪种**：");
-    L.push("   · **恢复步骤**（怎么把数据装回新机器）→ 可以照着做");
-    L.push("   · **备份步骤**（怎么把旧机器的数据存出去）→ 🔴 **绝对不要执行！**");
-    L.push("     在新机器上执行备份步骤，会把**新机器的空目录覆盖掉真正的备份**，");
-    L.push("     等于亲手毁掉用户的退路。正确做法是**停下来告诉用户**：");
-    L.push("     「这份文档写的是备份步骤，不是恢复步骤。你手上还有没有一份恢复说明？」");
-    L.push("   · **两者混在一起**（「先备份现状，再从 X 盘恢复」）→ 逐条拆开，");
-    L.push("     只执行「恢复」那部分，备份那部分单独问用户要不要做");
-    L.push("   · **看不出来** → 直接问用户，别猜");
-    L.push("");
-    L.push("   同时判断**数据现在在哪**（这是本次恢复的核心未知数）：");
-    L.push("   · 文档里写了具体位置（X 盘 / 云盘 / 另一台机器）→ 去确认那个位置现在还在不在");
-    L.push("   · 文档暗示「之前备份过」但没写位置 → 问用户");
-    L.push("   · 文档完全没提数据 → 数据可能**从来没备份过**。");
-    L.push("     那就**第一件事就告诉用户**（别放报告末尾）：这部分内容可能只剩旧机器上那一份，");
-    L.push("     旧机器还在就赶紧先备份；已经没了就如实说这部分恢复不了。**不要假装能恢复，");
-    L.push("     也不要自己编一套替代方案。**");
     L.push("");
     L.push("2. **评估新机器现状**（同第 0 步）：这些目录现在是什么状态？");
     L.push("   已经做过一半？还是全新？有没有冲突？");
@@ -1542,6 +1541,19 @@ function buildImportGuide(manifest) {
       } else {
         L.push("- ⚠️ 未指定入口文档 —— 需要用户告诉你从哪个文件读起");
       }
+
+      // AI 在导出时执行完备份后写的结果说明 —— 恢复端**优先读这个**。
+      // 用户的步骤文档讲的是"怎么做"，这段讲的是"做完之后是什么样"。
+      if (c.backupResult) {
+        L.push("");
+        L.push("**📋 备份结果说明（导出时由 AI 执行备份后写下的）**");
+        L.push("");
+        L.push("> " + String(c.backupResult).split("\n").join("\n> "));
+        L.push("");
+        L.push("↑ **数据在哪、怎么恢复，以这段为准。** 上面的入口文档是「怎么做备份」，");
+        L.push("这里写的是「备份成了什么样」—— 恢复时读这段就够了，不要去重跑备份步骤。");
+      }
+
       if (c.notes) L.push(`- 用户备注：${c.notes}`);
       if (c.importPrompt) {
         L.push("");
@@ -2353,15 +2365,12 @@ function normalizeCustomItem(raw) {
     ? r.label.trim().slice(0, 200)
     : path.basename(absPath);
   const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : "");
-  // ── 数据在不在包里（2 态，2026-11-17 第二版）──
+  // ── 数据在不在包里（2 态，2026-11-17）──
   //
   // 只记**物理事实**，不猜"用户备份过没有"：
   //   bundled  目录内容打进了包
   //   unknown  没打进来 —— 数据在哪、有没有备份过、文档讲的是备份还是恢复，
-  //            全部**交给恢复端 AI 读文档判断**
-  //
-  // 为什么不做三态：那是让用户回答机器的问题。文档内容里本来就写着
-  // "数据在 X 盘" / "先备份再恢复"，AI 读完就知道，没必要在添加时拦一道。
+  //            全部交给 AI 在**导出时**处理（读文档 → 执行备份 → 写结果说明）
   const includeData = r.includeData === true;
 
   return {
@@ -2370,6 +2379,10 @@ function normalizeCustomItem(raw) {
     path: absPath,
     entryDoc: str(r.entryDoc, 300),
     notes: str(r.notes, 1000),
+    // AI 在导出时执行完备份步骤后写的**结果说明**：数据最终存到哪、怎么验证、
+    // 恢复时要注意什么。恢复端优先读它（比读用户那份步骤文档可靠）——
+    // 步骤文档写的是"怎么备份"，这里写的是"备份成了什么样"。
+    backupResult: str(r.backupResult, 4000),
     importPrompt: str(r.importPrompt, 4000),
     verifyPrompt: str(r.verifyPrompt, 4000),
     // 默认**不带数据** —— 用户方案通常自己备份；我们不重复、也不越权。
