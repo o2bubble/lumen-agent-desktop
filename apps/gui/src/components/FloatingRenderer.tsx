@@ -1,5 +1,5 @@
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
-import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible } from "../stores/layoutStore";
+import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
@@ -80,6 +80,13 @@ const FLOATING_CLOSE_BTN = {
   width: 28, height: 28, display: "flex", alignItems: "center",
   justifyContent: "center", cursor: "pointer", borderRadius: 4,
   fontSize: 14, color: "var(--fg-secondary)", marginRight: 2,
+} as const;
+
+/** 最小化按钮：尺寸/颜色与关闭一致，只是图形不同（不抢关闭的视觉重量）。 */
+const FLOATING_MIN_BTN = {
+  ...FLOATING_CLOSE_BTN,
+  fontSize: 16,
+  marginRight: 0,
 } as const;
 
 const FLOATING_CONTENT = {
@@ -311,11 +318,12 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
         if (target?.closest?.("[data-float-drag]")) onDragStart(e);
       }}
       onContextMenu={(e) => {
-        // 无标题栏时没有关闭入口 —— 右键兜底一个「关闭」，避免注册方未自绘
-        // 关闭按钮时浮窗关不掉。注册方自行处理右键（stopPropagation）即不触发。
+        // 无标题栏时没有关闭/最小化入口 —— 右键兜底，避免注册方未自绘
+        // 这些按钮时浮窗既关不掉也收不起来。注册方自行处理右键即不触发。
         if (chrome.titleBar) return;
         e.preventDefault();
         showCtxMenu(e.clientX, e.clientY, [
+          { label: t("floating.minimize"), action: () => minimizeFloating(panel.id) },
           { label: t("layout.closeGroup"), action: () => removeFloatingPanel(panel.id) },
         ]);
       }}
@@ -329,6 +337,11 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
         width: panel.width,
         height: panel.height,
         zIndex: panel.zIndex,
+        // 🔴 最小化 = **只藏起来，不卸载**。
+        // 组件保持挂载，React state / iframe / 滚动位置 / 正在流式写入的内容
+        // 全都在；还原是瞬时的，不会重新渲染或重新拉数据。
+        // 千万不要把这里改成 `return null` —— 那会让状态全丢。
+        ...(panel.minimized ? { display: "none" } : null),
       }}
     >
       {/* 标题栏 */}
@@ -466,6 +479,18 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
               <span>{activeTab?.title ?? ""}</span>
             </div>
           )}
+        </div>
+        {/* 最小化 —— 收进底部 Dock，**不销毁内容**（区别于旁边的关闭）*/}
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={t("floating.minimize")}
+          onClick={(e) => { e.stopPropagation(); minimizeFloating(panel.id); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); minimizeFloating(panel.id); } }}
+          style={FLOATING_MIN_BTN}
+          title={t("floating.minimize")}
+        >
+          –
         </div>
         {/* 关闭按钮 */}
         <div

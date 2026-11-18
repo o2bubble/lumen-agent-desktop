@@ -80,6 +80,14 @@ export interface FloatingWindow {
    *  拖动入口：有标题栏走标题栏；无标题栏时，内容中标记 `data-float-drag`
    *  的元素（可多个）即为拖拽区，宿主委托处理 —— 没标就拖不动。 */
   chrome?: FloatingChrome;
+  /**
+   * 已最小化：窗口从画面上消失，但**组件保持挂载**（只是 `display:none`），
+   * 所以 React state / iframe / 滚动位置 / 正在流式写入的内容都还在，
+   * 还原时不会重新渲染一遍。
+   *
+   * 最小化后的入口在底部 Dock 条（见 MinimizedDock）。
+   */
+  minimized?: boolean;
 }
 
 /** Tauri 原生子窗口 — 独立的 WebView2 窗口，内嵌一个 TabGroup */

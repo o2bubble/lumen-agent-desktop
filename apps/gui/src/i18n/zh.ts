@@ -479,6 +479,10 @@ const zh = {
   floating: {
     dragToDock: "拖入主窗口",
     close: "关闭",
+    minimize: "最小化到 Dock",
+    restore: "还原",
+    dockHint: "最小化的面板",
+    dockEmpty: "没有最小化的面板",
   },
   linkOpen: {
     openWindow: "内置窗口打开",
@@ -1067,6 +1071,7 @@ const zh = {
     searchNoResults: "无匹配结果",
     searchResults: "{count} 处匹配",
     onlyUser: "只显示我发送的消息",
+    onlyDeliver: "只显示交付卡片",
     showAllMessages: "显示全部消息",
     close: "关闭",
     sendToChatInput: "发送到聊天框",

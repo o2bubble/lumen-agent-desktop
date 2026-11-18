@@ -8,6 +8,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { useHoverLeaveGuard } from "../useHoverLeaveGuard";
 import {
   buildTicks, seekIndexAt, pixelToTime, timeToPixel,
   segmentizeByDay, layoutSegments, MIN_SEGMENT_PX,
@@ -111,9 +112,41 @@ export function TimeLineBar({ timestamps, onSeek, userPrompts }: TimeLineBarProp
     }
   }, []);
   useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
-  /** 指针是否在栏内。聚合浮层开着时我们不安排收起（见 onPointerLeave），
-   *  需要在浮层关闭时据此补一次 —— 否则从浮层离开后宽条会一直亮着。 */
-  const pointerInsideRef = useRef(false);
+
+  /** 最近一次指针位置（展开/浮层开着时才跟踪）。计时器到点时用它做命中测试。 */
+  const pointerPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  /**
+   * 指针现在是否还在本组件上（含聚合浮层和桥 —— 它们是本容器的后代）。
+   *
+   * 用 `elementFromPoint` 做**当场**命中测试，而不是自己维护 enter/leave 标志：
+   * 后者在「指针停在浮层上、浮层被移除」时根本收不到 leave，标志永远停在 true
+   * → 宽条再也不收起（2026-11-18 用户实测）。
+   *
+   * 也不用 `:hover`：它由浏览器缓存，元素被移除后不保证立刻重算，
+   * 读到的是过时状态 —— 那正是这个 bug 的形态。
+   */
+  const pointerOverWidget = useCallback(() => {
+    const el = containerRef.current;
+    const pos = pointerPosRef.current;
+    if (!el || !pos) return false;
+    const hit = document.elementFromPoint(pos.x, pos.y);
+    return !!hit && el.contains(hit);
+  }, []);
+
+  /**
+   * 安排收起。**到点再复核一次指针位置** —— 调度那一刻的判断可能已经过时
+   * （指针可能又移回来了，或浮层刚被移除）。
+   */
+  const scheduleCollapse = useCallback(() => {
+    clearHoverTimer();
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      if (pointerOverWidget()) return;
+      setHovered(false);
+      setHoverY(null);
+    }, HOVER_COLLAPSE_DELAY);
+  }, [clearHoverTimer, pointerOverWidget]);
 
   // ── 精准定位交互（2026-10-28 用户反馈）──
   //
@@ -142,16 +175,11 @@ export function TimeLineBar({ timestamps, onSeek, userPrompts }: TimeLineBarProp
   const closeCluster = useCallback(() => {
     clearClusterTimer();
     setOpenClusterKey(null);
-    // 聚合浮层开着期间 onPointerLeave 是空转的（怕收缩打断"移向浮层"）。
-    // 浮层关掉时指针若已在栏外（按 Esc / 点完条目 / 从浮层移开），在这里补一次收起。
-    if (!pointerInsideRef.current) {
-      clearHoverTimer();
-      hoverTimerRef.current = window.setTimeout(() => {
-        setHovered(false);
-        setHoverY(null);
-      }, HOVER_COLLAPSE_DELAY);
-    }
-  }, [clearClusterTimer, clearHoverTimer]);
+    // 无论指针看起来在哪都排一次收起：浮层被移除后指针可能悬在"空处"，
+    // 而那时不会再有 leave 事件把状态纠正回来。scheduleCollapse 到点会用
+    // `:hover` 复核，指针真的还在栏上就不会收。
+    scheduleCollapse();
+  }, [clearClusterTimer, scheduleCollapse]);
 
   /** 悬停聚合点时延时展开（立刻展开会让快速划过一路弹窗）。 */
   const scheduleOpenCluster = useCallback(
@@ -178,6 +206,31 @@ export function TimeLineBar({ timestamps, onSeek, userPrompts }: TimeLineBarProp
   // hover 或拖动时展开为详细宽条
   const expanded = hovered || dragging;
   const width = expanded ? EXPANDED_WIDTH : COLLAPSED_WIDTH;
+
+  // 只在展开/浮层开着时跟踪指针位置（平时不挂全局监听）。
+  // 收起计时器到点要靠它判断"指针是不是还在上面" —— 见 pointerOverWidget。
+  useEffect(() => {
+    if (!expanded && openClusterKey == null) return;
+    const onMove = (e: PointerEvent) => {
+      pointerPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+    document.addEventListener("pointermove", onMove, { passive: true });
+    return () => document.removeEventListener("pointermove", onMove);
+  }, [expanded, openClusterKey]);
+
+  // 兜底：pointerleave 可能整个丢失（子元素被移除 / 布局把它从指针下挪走 /
+  // 指针捕获），丢了就永远收不回去 —— 用户得重新进出一次。见 useHoverLeaveGuard。
+  const forceCollapse = useCallback(() => {
+    clearHoverTimer();
+    clearClusterTimer();
+    setHovered(false);
+    setHoverY(null);
+    setExactHover(null);
+    setOpenClusterKey(null);
+  }, [clearHoverTimer, clearClusterTimer]);
+  useHoverLeaveGuard(containerRef, expanded || openClusterKey != null, forceCollapse, {
+    delayMs: HOVER_COLLAPSE_DELAY,
+  });
 
   // 跟踪容器高度（面板可伸缩）
   useEffect(() => {
@@ -342,21 +395,22 @@ export function TimeLineBar({ timestamps, onSeek, userPrompts }: TimeLineBarProp
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerEnter={() => {
-        pointerInsideRef.current = true;
+      onPointerEnter={(e) => {
+        // 记录位置：用户若进来后一动不动，全局监听还没来得及记下坐标，
+        // 收起计时器到点就没法判断指针在哪（会误收）。
+        pointerPosRef.current = { x: e.clientX, y: e.clientY };
         clearHoverTimer();
         hoverTimerRef.current = window.setTimeout(() => setHovered(true), HOVER_EXPAND_DELAY);
       }}
       onPointerLeave={() => {
-        pointerInsideRef.current = false;
-        // 聚合浮层开着时不收起宽条 —— 鼠标正从刻度点移向浮层，此刻收缩会
-        // 让栏宽突变、浮层锚点跟着跳。浮层自己会在离开时安排关闭。
-        if (openClusterKey != null) return;
-        clearHoverTimer();
-        hoverTimerRef.current = window.setTimeout(() => {
-          setHovered(false);
-          setHoverY(null);
-        }, HOVER_COLLAPSE_DELAY);
+        // 能收到 leave 说明指针**没有**进入浮层/桥 —— 它们是本容器的后代，
+        // 进入后代不会触发本元素的 leave。所以这里可以放心地一起安排收起。
+        //
+        // 原来浮层开着时直接 return、指望「浮层自己安排关闭」，但指针若是
+        // 从轴上直接移开（压根没进过浮层），浮层的 leave 处理器永远不触发
+        // → 浮层和宽条一直挂着（2026-11-18 用户实测）。
+        if (openClusterKey != null) scheduleCloseCluster();
+        scheduleCollapse();
       }}
       style={{
         width,

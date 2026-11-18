@@ -480,6 +480,10 @@ const en: Locale = {
   floating: {
     dragToDock: "Drag to dock",
     close: "Close",
+    minimize: "Minimize to dock",
+    restore: "Restore",
+    dockHint: "Minimized panels",
+    dockEmpty: "No minimized panels",
   },
   linkOpen: {
     openWindow: "Open in Window",
@@ -1068,6 +1072,7 @@ const en: Locale = {
     searchNoResults: "No matches",
     searchResults: "{count} matches",
     onlyUser: "Show only my messages",
+    onlyDeliver: "Show only delivery cards",
     showAllMessages: "Show all messages",
     close: "Close",
     sendToChatInput: "Send to Chat",

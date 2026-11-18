@@ -1,11 +1,12 @@
 import React, { memo, useState, useCallback, useEffect, useMemo } from "react";
-import { Search, User } from "lucide-react";
+import { Search, User, Package } from "lucide-react";
 import { getChatState } from "../../stores/chatStore";
 import { useChatBridge } from "./useChatBridge";
 import { MessageList } from "./MessageList";
 import { MessageSearchDialog } from "./MessageSearchDialog";
 import { TimeLineBar } from "./TimeLineBar";
 import { buildUserPrompts } from "./timelineMath";
+import { filterMessages, nextFilter } from "./messageFilters";
 import { useBackend } from "../../services/backendService";
 import { useEvent } from "../../services/useService";
 import { Events, type ChatStateChangedPayload, type SettingsChangedPayload } from "../../services/events";
@@ -22,7 +23,9 @@ function ChatMessagesPanelImpl() {
   const showTimeline = settingsPayload?.settings?.messageTimeline ?? true;
   const [manualPort, setManualPort] = useState(4889);
   const [showSearch, setShowSearch] = useState(false);
-  const [userOnly, setUserOnly] = useState(false);
+  // 消息列表的过滤模式。**三选一**而不是两个独立开关：
+  // 同时开「只看用户」和「只看交付」必然得到空列表，没有意义。
+  const [filter, setFilter] = useState<"all" | "user" | "deliver">("all");
   const [scrollTarget, setScrollTarget] = useState<{ index: number; seq: number } | null>(null);
   /** 是否显示"正在切换会话"遮罩 —— 由 switchingTo 驱动，但要**延迟**才显示（见下）。 */
   const [showSwitching, setShowSwitching] = useState(false);
@@ -34,11 +37,11 @@ function ChatMessagesPanelImpl() {
   // 面板实际渲染的消息数组。
   //
   // ⚠️ **时间线 / 搜索 / 列表必须吃同一个数组**：它们的 index 是数组下标，
-  // 一旦「只看我的消息」时有人传全量、有人传过滤后，点哪条都会跳到错位的消息，
+  // 一旦过滤时有人传全量、有人传过滤后，点哪条都会跳到错位的消息，
   // 末尾几条还会因为越界而完全没反应（旧实现就是这个毛病）。
   const visibleMessages = useMemo(
-    () => (userOnly ? state.messages.filter((m) => m.role === "user") : state.messages),
-    [state.messages, userOnly],
+    () => filterMessages(state.messages, filter),
+    [state.messages, filter],
   );
 
   // 时间线栏需要递增的消息时间戳（用于时间→索引二分定位）
@@ -122,7 +125,7 @@ function ChatMessagesPanelImpl() {
 
         <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>
           <MessageList
-            key={`${state.sessionId ?? "no-session"}-${userOnly ? "user" : "all"}`}
+            key={`${state.sessionId ?? "no-session"}-${filter}`}
             messages={visibleMessages}
             scrollTarget={scrollTarget}
           />
@@ -157,7 +160,7 @@ function ChatMessagesPanelImpl() {
             </div>
           )}
 
-          {/* 浮动工具 — 消息区右上角：只看用户消息 toggle + 搜索。
+          {/* 浮动工具 — 消息区右上角：只看用户 / 只看交付 / 搜索。
               按钮会浮在消息之上，必须保证在**任何背景下**都看得见 ——
               尤其开启筛选后满屏都是用户消息，而用户气泡是 `var(--accent)` 实底
               （MessageItem.tsx:578），此前按钮也用 accent 系（描边+accent-subtle）
@@ -167,28 +170,39 @@ function ChatMessagesPanelImpl() {
               与蓝气泡形成明暗反差；激活态改用 accent 描边 + accent 图标来
               表达"已开启"，而不是靠填充色（填充色必须留给对比）。
               静止态 0.7 透明度是为了不抢内容，激活态恒为 1。 */}
-          <button
-            type="button"
-            // 切换过滤 = 换了一个数组，旧的跳转下标在新数组里无意义 —— 清掉，
-            // 否则重挂后会把列表滚到一条不相干的消息上。
-            onClick={() => { setUserOnly((v) => !v); setScrollTarget(null); }}
-            title={userOnly ? t("message.showAllMessages") : t("message.onlyUser")}
-            aria-label={userOnly ? t("message.showAllMessages") : t("message.onlyUser")}
-            onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
-            onMouseLeave={(e) => (e.currentTarget.style.opacity = userOnly ? "1" : "0.7")}
-            style={{
-              position: "absolute", top: 8, right: 40, zIndex: 10,
-              display: "flex", alignItems: "center", justifyContent: "center",
-              border: userOnly ? "1px solid var(--accent)" : "1px solid var(--border-medium)",
-              background: "var(--bg-root)",
-              borderRadius: 6, cursor: "pointer", padding: 4,
-              color: userOnly ? "var(--accent)" : "var(--fg-secondary)",
-              boxShadow: "var(--shadow-sm)", opacity: userOnly ? 1 : 0.7,
-              transition: "opacity 0.15s, border-color 0.15s, color 0.15s",
-            }}
-          >
-            <User size={13} />
-          </button>
+          {([
+            { mode: "user" as const, icon: <User size={13} />, right: 40,
+              on: t("message.onlyUser"), off: t("message.onlyUser") },
+            { mode: "deliver" as const, icon: <Package size={13} />, right: 72,
+              on: t("message.onlyDeliver"), off: t("message.onlyDeliver") },
+          ]).map((b) => {
+            const active = filter === b.mode;
+            return (
+              <button
+                key={b.mode}
+                type="button"
+                // 再点一次同一个 → 回到全部。两个过滤互斥（三选一的 UI 表达）
+                onClick={() => { setFilter((f) => nextFilter(f, b.mode)); setScrollTarget(null); }}
+                title={active ? t("message.showAllMessages") : b.off}
+                aria-label={active ? t("message.showAllMessages") : b.off}
+                aria-pressed={active}
+                onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
+                onMouseLeave={(e) => (e.currentTarget.style.opacity = active ? "1" : "0.7")}
+                style={{
+                  position: "absolute", top: 8, right: b.right, zIndex: 10,
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  border: active ? "1px solid var(--accent)" : "1px solid var(--border-medium)",
+                  background: "var(--bg-root)",
+                  borderRadius: 6, cursor: "pointer", padding: 4,
+                  color: active ? "var(--accent)" : "var(--fg-secondary)",
+                  boxShadow: "var(--shadow-sm)", opacity: active ? 1 : 0.7,
+                  transition: "opacity 0.15s, border-color 0.15s, color 0.15s",
+                }}
+              >
+                {b.icon}
+              </button>
+            );
+          })}
           <button
             type="button"
             onClick={() => setShowSearch(true)}

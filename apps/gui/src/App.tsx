@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import LayoutRenderer from "./components/LayoutRenderer";
 import FloatingRenderer from "./components/FloatingRenderer";
+import { MinimizedDock } from "./components/MinimizedDock";
 import ContextMenu, { showCtxMenu } from "./components/ContextMenu";
 import Toolbar from "./components/Toolbar";
 import StatusBar from "./components/StatusBar";
@@ -994,6 +995,8 @@ export default function App() {
         <ErrorBoundary panelName="FloatingOverlays">
           <><FloatingRenderer /><ContextMenu /></>
         </ErrorBoundary>
+        {/* 最小化浮窗的落脚处（自动隐藏，无最小化面板时不渲染） */}
+        <ErrorBoundary panelName="MinimizedDock"><MinimizedDock /></ErrorBoundary>
       </div>
       {phase === "leaving" && splashOverlay}
       {showWelcomeWizard && (

@@ -3,7 +3,7 @@
 // 旧版持久化数据没有 icon 字段 → 回退到 registry 图标。
 
 import { beforeEach, describe, it, expect } from "vitest";
-import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn } from "./layoutStore";
+import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront } from "./layoutStore";
 import { registerPanel } from "./panelRegistry";
 import type { TabGroup, TabInstance } from "../types/layout";
 
@@ -196,5 +196,63 @@ describe("toggleLeftColumn — 整列隐藏(2026-09-09 修复)", () => {
     toggleLeftColumn();
     const after2 = getTree() as any;
     expect(after2.children[0].visibility).toBeUndefined();
+  });
+});
+
+// ── 浮窗最小化（2026-11-18）──
+//
+// 语义：最小化 ≠ 关闭。面板**不卸载**（渲染层 display:none），
+// 所以"收起来还能收消息、还原不用重新渲染"靠的就是这条。
+describe("浮窗最小化", () => {
+  const group = (): TabGroup => ({
+    type: "group",
+    id: "g1",
+    tabs: [{ id: "t1", panelId: "settings", title: "设置" }],
+    activeTabId: "t1",
+  });
+
+  it("最小化后仍留在列表里（不删除）", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    minimizeFloating(id);
+    expect(getFloatingPanels().some((fp) => fp.id === id)).toBe(true);
+    expect(getMinimizedFloatingPanels().map((fp) => fp.id)).toEqual([id]);
+  });
+
+  it("还原后从最小化列表里移除", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    minimizeFloating(id);
+    restoreFloating(id);
+    expect(getMinimizedFloatingPanels()).toHaveLength(0);
+    expect(getFloatingPanels().find((fp) => fp.id === id)?.minimized).toBeUndefined();
+  });
+
+  it("bringFloatingToFront 会顺带还原（工具栏按钮点已最小化的面板要能看见）", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    minimizeFloating(id);
+    bringFloatingToFront(id);
+    expect(getFloatingPanels().find((fp) => fp.id === id)?.minimized).toBeUndefined();
+  });
+
+  it("最小化状态跨重启保留", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    minimizeFloating(id);
+    const data: any = serializeLayout();
+    expect(data.floatingPanels.find((fp: any) => fp.id === id).minimized).toBe(true);
+    const restored = deserializeLayout(data);
+    expect(restored.floatingPanels.find((fp) => fp.id === id)?.minimized).toBe(true);
+  });
+
+  it("未最小化的面板不写 minimized 字段（不给存量数据添噪音）", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    const data: any = serializeLayout();
+    expect("minimized" in data.floatingPanels.find((fp: any) => fp.id === id)).toBe(false);
+  });
+
+  it("反序列化只认严格的 true（垃圾值不该让面板凭空消失）", () => {
+    const id = addFloatingPanel(group(), 10, 10, 400, 300);
+    const data: any = serializeLayout();
+    data.floatingPanels[0].minimized = "yes";
+    const restored = deserializeLayout(data);
+    expect(restored.floatingPanels[0].minimized).toBeUndefined();
   });
 });

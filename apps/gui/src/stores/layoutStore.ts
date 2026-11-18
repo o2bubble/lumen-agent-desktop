@@ -123,6 +123,8 @@ function serializeFloating(fp: FloatingWindow): any {
     x: fp.x, y: fp.y, width: fp.width, height: fp.height, zIndex: fp.zIndex,
     // 缺省不写该字段 —— 保持存量数据的形态，不为传统浮窗平白增加持久化噪音
     ...(fp.chrome ? { chrome: fp.chrome } : {}),
+    // 最小化状态要跨重启保留：用户特意收起来的面板，下次打开不该自己蹦出来
+    ...(fp.minimized ? { minimized: true } : {}),
     group: serializeNode(fp.group),
   };
 }
@@ -204,6 +206,8 @@ function deserializeFloating(data: any): FloatingWindow | null {
     // 老数据无该字段 → undefined → resolveChrome 视作全 true（传统浮窗）。
     // 形状不校验：resolveChrome 用 `!== false` 判定，垃圾值安全降级为传统形态。
     ...(data.chrome ? { chrome: data.chrome } : {}),
+    // 只认严格的 true —— 老数据没有这个字段，垃圾值不该让面板凭空消失
+    ...(data.minimized === true ? { minimized: true as const } : {}),
     group,
   };
 }
@@ -371,6 +375,41 @@ export function removeFloatingPanel(id: string) {
   notifyFloatingChange();
 }
 
+/**
+ * 最小化 / 还原浮窗。
+ *
+ * 只翻一个标记 —— **组件不卸载**（渲染层用 `display:none` 藏起来），
+ * 所以 React state、iframe、滚动位置和正在写入的流式内容全都保留。
+ * 还原是瞬时的，不会重新拉一遍数据。
+ */
+export function minimizeFloating(id: string) {
+  const fp = floatingPanels.find((fp) => fp.id === id);
+  if (!fp || fp.minimized) return;
+  fp.minimized = true;
+  notifyFloatingChange();
+}
+
+export function restoreFloating(id: string) {
+  const fp = floatingPanels.find((fp) => fp.id === id);
+  if (!fp || !fp.minimized) return;
+  delete fp.minimized;
+  // 还原即置顶：否则可能被别的窗口压在下面，看着像没还原
+  fp.zIndex = _floatingZCounter++;
+  notifyFloatingChange();
+}
+
+export function toggleMinimizeFloating(id: string) {
+  const fp = floatingPanels.find((fp) => fp.id === id);
+  if (!fp) return;
+  if (fp.minimized) restoreFloating(id);
+  else minimizeFloating(id);
+}
+
+/** 已最小化的浮窗（底部 Dock 用）。 */
+export function getMinimizedFloatingPanels(): FloatingWindow[] {
+  return floatingPanels.filter((fp) => fp.minimized);
+}
+
 export function updateFloatingPosition(id: string, x: number, y: number) {
   const fp = floatingPanels.find((fp) => fp.id === id);
   if (!fp) return;
@@ -389,6 +428,11 @@ export function bringFloatingToFront(id: string) {
   const fp = floatingPanels.find((fp) => fp.id === id);
   if (!fp) return;
   fp.zIndex = _floatingZCounter++;
+  // 顺带还原：工具栏按钮 / 快捷方式打开一个**已最小化**的面板时，
+  // 各调用点都是「存在就 bringFloatingToFront 然后 return」——
+  // 不在这里还原的话，点了按钮什么都不会发生。
+  const wasMinimized = fp.minimized === true;
+  if (wasMinimized) delete fp.minimized;
   notifyFloatingChange();
 }
 
