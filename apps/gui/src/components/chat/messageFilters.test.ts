@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { filterMessages, nextFilter } from "./messageFilters";
 import type { ChatMessage, ToolUse } from "../../stores/chatStore";
 
-const tool = (id: string, name: string): ToolUse => ({ id, index: 0, name, input: {} });
+const tool = (id: string, name: string): ToolUse =>
+  ({ id, index: 0, name, input: {}, status: "done" });
 
 const userMsg = (id: string, content = "hi"): ChatMessage =>
   ({ id, role: "user", content, timestamp: 1 });
