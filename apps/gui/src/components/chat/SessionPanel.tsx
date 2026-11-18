@@ -30,6 +30,7 @@ import { useEvent } from "../../services/useService";
 import { Events, type ChatStateChangedPayload, type SettingsChangedPayload } from "../../services/events";
 import { subscribeSessionStatus, getSessionOpenElsewhere } from "../../stores/sessionStatusStore";
 import { clampRecentMax, pruneMissing, groupByDay } from "../../utils/sessionRecents";
+import { formatSessionDate, formatFullDateTime } from "./messageTime";
 import { filterSessions, visibleFolders, sessionMatches } from "./sessionSearch";
 
 /** 本地时分的 `HH:MM`（「最近」行的打开时刻；日期由分组标题表达）。 */
@@ -487,7 +488,7 @@ function SessionPanelImpl() {
         )}
         {expanded && (
           <>
-            {folderSessions.map((s) => renderSessionRow(s))}
+            {folderSessions.map((s) => renderSessionRow(s, { showLastMessage: true }))}
             {node.children.map((c) => renderFolderNode(c, depth + 1))}
           </>
         )}
@@ -564,8 +565,13 @@ function SessionPanelImpl() {
   };
 
   /**
-   * `opts.showTime`：「最近」Tab 用 —— 行尾显示打开时刻 HH:MM
+   * `opts.showTime`：「最近」Tab 用 —— 行尾显示**打开时刻** HH:MM
    *   （跨天信息由分组标题表达，所以这里只给时分）。
+   *   ⚠️ 与 `opts.showLastMessage` 互斥：那个 Tab 的排序键就是「打开时刻」，
+   *   再显示最后消息时间会让列表里出现「上面比下面旧」的错觉。
+   * `opts.showLastMessage`：「全部」Tab 用 —— 行尾显示**最后一条消息的日期**，
+   *   用来扫一眼区分新旧、找回某个会话。今天给 HH:MM，更早给日期
+   *   （详见 `formatSessionDate`）。完整时间放 hover 提示。
    * `opts.showFolder`：「最近」Tab 用 —— 在标题后显示所属文件夹的层级路径。
    *   该 Tab 刻意**不按文件夹分组**（要的就是一条平铺时间线），但会话散落在
    *   文件夹里时，光看标题容易分不清是哪个分支的同名会话 —— 用一个小徽标补上
@@ -573,7 +579,7 @@ function SessionPanelImpl() {
    */
   const renderSessionRow = (
     s: Session,
-    opts?: { showTime?: number; showFolder?: boolean },
+    opts?: { showTime?: number; showFolder?: boolean; showLastMessage?: boolean },
   ) => {
     // 当前会话高亮：优先后端 is_active，兜底前端 sessionId（后端不总是下发激活标记）
     const isCurrent = s.isActive || s.id === chatState.sessionId;
@@ -708,6 +714,20 @@ function SessionPanelImpl() {
           </span>
         );
       })()}
+      {/* 「全部」Tab：最后一条消息的日期（后端给的是 jsonl mtime）。
+          窄面板里给紧凑格式，完整时间靠 hover。 */}
+      {opts?.showLastMessage && (
+        <span
+          title={formatFullDateTime(s.timestamp)}
+          style={{
+            flexShrink: 0, fontSize: "calc(var(--font-scale, 1) * 10px)",
+            color: "var(--fg-muted)", fontVariantNumeric: "tabular-nums",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {formatSessionDate(s.timestamp, Date.now(), t("timeline.yesterday"))}
+        </span>
+      )}
       {opts?.showTime !== undefined && (
         <span
           style={{
@@ -1155,7 +1175,7 @@ function SessionPanelImpl() {
                 </button>
               </div>
             ))}
-            {filteredFavs.map((s) => renderSessionRow(s))}
+            {filteredFavs.map((s) => renderSessionRow(s, { showLastMessage: true }))}
             <div style={{ height: 1, backgroundColor: "var(--border-light)", margin: "4px 10px" }} />
           </>
         )}
@@ -1193,10 +1213,10 @@ function SessionPanelImpl() {
             <div style={{ padding: "4px 10px", fontSize: 10, color: "var(--fg-muted)", fontFamily: "var(--font-sans)", fontWeight: 600 }}>
               {t("sessions.uncategorized")}
             </div>
-            {filteredUncategorized.map((s) => renderSessionRow(s))}
+            {filteredUncategorized.map((s) => renderSessionRow(s, { showLastMessage: true }))}
           </>
         ) : (
-          filteredRegular.map((s) => renderSessionRow(s))
+          filteredRegular.map((s) => renderSessionRow(s, { showLastMessage: true }))
         )}
           </>
         )}

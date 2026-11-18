@@ -102,6 +102,21 @@ function isBashLike(name: string): boolean {
   return n.includes("bash") || n.includes("powershell");
 }
 
+/**
+ * 把后端给的时间归一成毫秒数。
+ *
+ * `session_list` 里是 ISO 字符串（jsonl 的 mtime），本地新建的会话可能是数字。
+ * 统一成数字，才能放心做大小比较和日期格式化。
+ */
+function toMillis(v: unknown, fallback: number): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) return t;
+  }
+  return fallback;
+}
+
 function buildSubAgentInfo(msg: any, status: string): ChatEffect {
   const base = msg.identity
     ? {
@@ -507,7 +522,10 @@ export function chatReduce(state: ChatState, msg: WireMessage, ctx: ReduceCtx = 
       const sessions: ChatState["sessions"] = (inner.sessions || []).map((x: any) => ({
         id: x.sessionId || x.id || x.session_id || "",
         title: x.title || x.name || "Untitled",
-        timestamp: x.timestamp || now(),
+        // 后端给的是 jsonl 的 mtime（ISO 字符串）= 最后一条消息的时间。
+        // 归一成毫秒数：下面挑「最新会话」用的是数值比较，字符串/数字混在一起
+        // 比大小会出错（ISO 字符串按字典序恰好也对，但混合类型就不成立了）。
+        timestamp: toMillis(x.timestamp, now()),
         isActive: x.is_active || x.isActive || x.active || false,
       }));
       set({

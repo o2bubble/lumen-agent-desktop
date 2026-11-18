@@ -280,6 +280,32 @@ describe("chatReduce — sessions", () => {
     expect(r.effects).toEqual([{ type: "command.resumeSession", sessionId: "new" }]);
   });
 
+  it("session_list 的 ISO 时间戳被归一成毫秒数（会话列表要显示最后消息日期）", () => {
+    // 后端 ideMode 给的是 `new Date(mtime).toISOString()`，不是毫秒数。
+    // 不归一的话，和本地新建会话的毫秒数混在一起比大小会错。
+    const r = reduce({
+      type: "session_list",
+      sessions: [
+        { sessionId: "a", title: "A", timestamp: "2026-11-16T08:30:00.000Z" },
+        { sessionId: "b", title: "B", timestamp: 1000 },
+      ],
+    });
+    const a = r.nextState.sessions.find((s) => s.id === "a")!;
+    const b = r.nextState.sessions.find((s) => s.id === "b")!;
+    expect(a.timestamp).toBe(Date.parse("2026-11-16T08:30:00.000Z"));
+    expect(b.timestamp).toBe(1000);
+    expect(typeof a.timestamp).toBe("number");
+  });
+
+  it("session_list 缺 timestamp → 退回当前时间，不产生 NaN", () => {
+    const r = reduce({
+      type: "session_list",
+      sessions: [{ sessionId: "x", title: "X" }],
+    });
+    const x = r.nextState.sessions[0];
+    expect(Number.isFinite(x.timestamp)).toBe(true);
+  });
+
   it("session_list 带 total → 存 sessionTotal（会话文件夹孤儿清理的完整性信号）", () => {
     const r = reduce({
       type: "session_list",
