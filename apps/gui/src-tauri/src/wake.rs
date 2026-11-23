@@ -43,6 +43,97 @@ struct SessionRecord {
     session_id: Option<String>,
     #[serde(rename = "heartbeat")]
     heartbeat: Option<bool>,
+    /// busy / idle / waiting —— 由 CLI 侧随回合状态写入。
+    #[serde(default)]
+    status: Option<String>,
+    /// 等审批时的自由文本（如 `approve Bash`）。
+    #[serde(rename = "waitingFor", default)]
+    waiting_for: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+/// 一条「本机正在跑的会话」（给会话列表做状态标记用）。
+#[derive(Debug, Serialize)]
+pub struct RunningSession {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub pid: u32,
+    /// `running` / `waiting` / `idle`
+    pub state: String,
+    #[serde(rename = "waitingFor")]
+    pub waiting_for: Option<String>,
+    pub cwd: String,
+}
+
+/// 心跳多久没刷新就算已死。CLI 侧 60s 一次，取 3 倍余量。
+const STALE_MS: u64 = 3 * 60_000;
+
+/// 列出**本机所有正在跑的会话**及其状态。
+///
+/// 数据源是 `~/.claude/sessions/<pid>.json` —— CLI 每回合都会把
+/// busy/idle/waiting 写进去（见 REPL.tsx 与 ideMode 的 reportSessionActivity）。
+///
+/// ## 为什么不复用 `get_session_statuses`
+///
+/// 那条链路只覆盖**其他 GUI 实例**上报的状态（`sessionStatusSync.ts`）。
+/// 被「在后台唤醒」的会话是个**无界面**进程，没有 GUI 去上报它 ——
+/// 所以后台会话在那份数据里永远是"不存在"，用户看不出它在跑。
+///
+/// 而 PID 文件是 CLI 自己写的，任何形态的会话都有（TUI / GUI / 后台唤醒）。
+#[tauri::command]
+pub fn list_running_sessions() -> Vec<RunningSession> {
+    let Ok(dir) = std::fs::read_dir(sessions_dir()) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now();
+    let mut out = Vec::new();
+
+    for entry in dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = name.strip_suffix(".json") else { continue };
+        let Ok(_pid) = stem.parse::<u32>() else { continue };
+
+        // 心跳陈旧 = 已死（PID 可能被回收给了别的进程，光看存活会误判）
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(mtime) = meta.modified() else { continue };
+        let age_ms = now
+            .duration_since(mtime)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if age_ms > STALE_MS {
+            continue;
+        }
+
+        let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else { continue };
+        // 只认会心跳的新版本记录：老记录没有状态字段，标了也是错的
+        if rec.heartbeat != Some(true) {
+            continue;
+        }
+        let Some(sid) = rec.session_id else { continue };
+        if !process_alive(rec.pid) {
+            continue;
+        }
+
+        // `waiting` 单独一档：它比 busy 更值得用户注意（有人在等他点「允许」）
+        let state = match rec.status.as_deref() {
+            Some("waiting") => "waiting",
+            Some("busy") => "running",
+            _ => "idle",
+        };
+
+        out.push(RunningSession {
+            session_id: sid,
+            pid: rec.pid,
+            state: state.to_string(),
+            waiting_for: rec.waiting_for,
+            cwd: rec.cwd.unwrap_or_default(),
+        });
+    }
+
+    out.sort_by_key(|r| r.pid);
+    out
 }
 
 #[derive(Debug, Serialize)]

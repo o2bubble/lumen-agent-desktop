@@ -1,10 +1,11 @@
 import React, { memo, useState, useEffect, useCallback, useRef } from "react";
-import { ListChecks, Folder, FolderInput, Plus, Pencil, Trash2, ChevronRight, ChevronDown, ArrowUpRight, MoreHorizontal, Search } from "lucide-react";
+import { ListChecks, Folder, FolderInput, Plus, Pencil, Trash2, ChevronRight, ChevronDown, ArrowUpRight, MoreHorizontal, Search, Terminal } from "lucide-react";
 import type { Session } from "../../stores/chatStore";
 import { getChatState } from "../../stores/chatStore";
 import { isBackendBusy } from "../../chat/chatReduce";
 import { shouldConfirmSwitch } from "./sessionSwitchGuard";
 import { getSettings, updateSettings, saveSettings } from "../../stores/settingsStore";
+import { useRunningSessions, findRunning } from "../../stores/runningSessionsStore";
 import { partitionSessions } from "./sessionFavorites";
 import {
   createFolder, renameFolder, deleteFolder, moveFolder, assignSession, unassignSession, moveSessions,
@@ -617,6 +618,10 @@ function SessionPanelImpl() {
    *   文件夹里时，光看标题容易分不清是哪个分支的同名会话 —— 用一个小徽标补上
    *   归属信息。窄面板里限宽 + 省略号，完整路径靠 hover（原生 title）。
    */
+  // 本机正在跑的会话（含后台唤醒的无界面会话）。
+  // 挂在组件顶层而不是行内：一个轮询源喂全部行，500 个会话也只有一次 invoke。
+  const runningSessions = useRunningSessions();
+
   const renderSessionRow = (
     s: Session,
     opts?: { showTime?: number; showFolder?: boolean; showLastMessage?: boolean },
@@ -625,6 +630,9 @@ function SessionPanelImpl() {
     const isCurrent = s.isActive || s.id === chatState.sessionId;
     const openElsewhere = getSessionOpenElsewhere(s.id, getSettings().workDir ?? "");
     const elsewhereWorking = openElsewhere.some((e) => e.state === "working");
+    // 本机正在跑这个会话的进程（含「在后台唤醒」的无界面会话）。
+    // 当前会话当然是自己在跑 —— 那种情况已有自己的圆点，不再重复标记。
+    const running = isCurrent ? null : findRunning(runningSessions, s.id);
     return (
     <div
       key={s.id}
@@ -701,19 +709,43 @@ function SessionPanelImpl() {
           }}
         />
       )}
-      {/* 跨 GUI 标记：其他实例打开的会话标"↗另一窗口打开"+状态圆点；当前会话只显自己的状态圆点 */}
-      {(isCurrent || openElsewhere.length > 0) && (
+      {/* 运行标记：当前会话 / 其他 GUI 实例打开 / 本机后台唤醒 —— 三处共用同一个圆点 */}
+      {(isCurrent || openElsewhere.length > 0 || running) && (
         <span
           className="session-status-marker"
-          title={isCurrent ? (chatState.streaming ? t("sessions.statusWorking") : t("sessions.statusIdle")) : t("sessions.openElsewhere")}
+          title={
+            isCurrent
+              ? chatState.streaming
+                ? t("sessions.statusWorking")
+                : t("sessions.statusIdle")
+              : running
+                ? running.state === "waiting"
+                  ? t("sessions.statusWaitingApproval", {
+                      what: running.waitingFor || "",
+                      pid: String(running.pid),
+                    })
+                  : running.state === "running"
+                    ? t("sessions.statusRunningBackground", { pid: String(running.pid) })
+                    : t("sessions.statusIdleBackground", { pid: String(running.pid) })
+                : t("sessions.openElsewhere")
+          }
           style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, marginRight: 1 }}
         >
           <span
             className="session-status-dot"
-            data-working={(isCurrent ? chatState.streaming : elsewhereWorking) ? "1" : "0"}
+            data-working={
+              (isCurrent ? chatState.streaming : running ? running.state !== "idle" : elsewhereWorking)
+                ? "1"
+                : "0"
+            }
+            data-waiting={running?.state === "waiting" ? "1" : undefined}
             style={{ width: 8, height: 8, borderRadius: "50%", display: "inline-block" }}
           />
-          {!isCurrent && <ArrowUpRight size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />}
+          {/* 后台会话不像其他窗口那样可点过去 —— 用终端图标区分「它是无界面的」 */}
+          {running && !isCurrent && (
+            <Terminal size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />
+          )}
+          {!isCurrent && !running && <ArrowUpRight size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />}
         </span>
       )}
       <span
@@ -928,6 +960,11 @@ function SessionPanelImpl() {
           background: var(--semantic-warning);
           opacity: 1;
           animation: sess-status-pulse 1.4s ease-in-out infinite;
+        }
+        /* 等审批：比"在忙"更值得注意 —— 有人在等**你**点一下 */
+        .session-status-dot[data-waiting="1"] {
+          background: var(--semantic-danger, #e5484d);
+          animation-duration: 0.9s;
         }
         @keyframes sess-status-pulse {
           0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--semantic-warning) 45%, transparent); }

@@ -890,6 +890,7 @@ pub fn run() {
             notify_sessions_changed,
             notify_settings_changed,
             wake::wake_session,
+            wake::list_running_sessions,
             session_status_report,
             get_session_statuses,
             db_save_plan,
