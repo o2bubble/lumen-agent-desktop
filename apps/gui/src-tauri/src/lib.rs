@@ -54,6 +54,17 @@ static CLI_WORKSPACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// 前端在绑定工作区后读它并自动加载该会话（见 command `get_cli_session`）。
 static CLI_SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The `--attach-port <port>` CLI argument —— 「把后台会话转为前台」用。
+///
+/// 有这个值时**不 spawn 自己的后端**，直接连到已有的那个 IDE 进程。
+/// 语义上这个窗口只是"显示器"：`BackendState.process` 保持 None，
+/// 所以关掉它不会杀掉那个会话（`backend::kill` 对 None 是 no-op）。
+///
+/// 用 `Mutex<Option<u16>>` 而不是 OnceLock：要能**消费一次**。
+/// 启动时的首次 bind 用它 attach；之后用户若切到别的工作区，
+/// 必须走正常 spawn —— 否则那个工作区会连着一个不相干的后端。
+static CLI_ATTACH_PORT: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
+
 /// 启动后等多久再按快照恢复其他实例（秒）。给本实例留出绑定工作区 + 写自述的时间
 /// （去重靠"已有实例绑定该工作区"，写太早会漏判）。
 const STARTUP_INSTANCE_RESTORE_DELAY_SECS: u64 = 8;
@@ -378,6 +389,7 @@ pub fn run() {
     let mut cli_workspace: Option<String> = None;
     let mut cli_intent: Option<String> = None;
     let mut cli_session: Option<String> = None;
+    let mut cli_attach_port: Option<u16> = None;
     {
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -399,9 +411,20 @@ pub fn run() {
                         cli_session = Some(v);
                     }
                 }
+                "--attach-port" => {
+                    if let Some(v) = args.next() {
+                        if let Ok(p) = v.parse::<u16>() {
+                            cli_attach_port = Some(p);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
+    }
+    if let Some(p) = cli_attach_port {
+        log::info!("CLI --attach-port: {} (attach to existing backend)", p);
+        *CLI_ATTACH_PORT.lock().unwrap() = Some(p);
     }
     if let Some(id) = &cli_intent {
         log::info!("CLI --intent: {} (intent mode — regular args ignored)", id);
@@ -891,6 +914,7 @@ pub fn run() {
             notify_settings_changed,
             wake::wake_session,
             wake::list_running_sessions,
+            wake::promote_session_to_foreground,
             session_status_report,
             get_session_statuses,
             db_save_plan,
@@ -2618,6 +2642,33 @@ fn bind_workspace_internal(app: &tauri::AppHandle, path: &str) -> Result<u16, St
         d.conn = conn;
         d.work_dir = path.to_string();
         log::info!("DB bound to workspace: {}", path);
+    }
+
+    // 2b. attach 模式：连一个**已经跑着**的后端，不 spawn 自己的。
+    //
+    //     用于「把后台会话转为前台」——那个会话的 ide-mode 进程本来就在跑，
+    //     再 spawn 一个只会撞上会话锁（同一份 transcript 不能两个进程写）。
+    //
+    //     只消费一次：之后用户切到别的工作区就走正常 spawn，
+    //     否则新工作区会连着不相干的后端。
+    {
+        let attach = CLI_ATTACH_PORT
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(port) = attach {
+            let bs = app.state::<Mutex<backend::BackendState>>();
+            let mut b = bs.lock().map_err(|e| format!("Lock error: {}", e))?;
+            b.process = None; // 不拥有该进程 → 关窗时 backend::kill 是 no-op
+            b.backend_pid = None;
+            b.port = Some(port);
+            b.work_dir = path.to_string();
+            b.spawning = false;
+            drop(b);
+            log::info!("Attached to existing IDE backend on port {} (workspace {})", port, path);
+            add_to_workspaces(path);
+            return Ok(port);
+        }
     }
 
     // 3. Spawn the IDE backend ASYNCHRONOUSLY — the bind call returns

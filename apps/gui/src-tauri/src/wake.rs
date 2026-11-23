@@ -268,6 +268,82 @@ pub fn wake_session(
     Ok(WakeResult { pid: Some(pid), originator })
 }
 
+/// 把**后台运行**的会话转为前台：开一个新的 GUI 窗口，attach 到那个会话
+/// 已经在跑的后端进程上。
+///
+/// ## 为什么是 attach 而不是重新打开
+///
+/// 那个会话的 `ide-mode` 进程**正在跑**，持有会话锁。再 spawn 一个同
+/// sessionId 的进程会被会话锁拒绝（同一个 transcript 不能被两个进程写）。
+/// 所以新窗口必须连到**现有的**后端 —— 见 lib.rs 的 `--attach-port`。
+///
+/// ## 关掉新窗口会发生什么
+///
+/// 什么都不发生。新窗口的 `BackendState.process` 是 None（它不拥有那个
+/// 进程），`backend::kill` 对 None 是 no-op。那个会话继续在后台跑。
+/// 想停它得真的杀掉进程。
+#[tauri::command]
+pub fn promote_session_to_foreground(
+    session_id: String,
+    work_dir: String,
+) -> Result<u32, String> {
+    if session_id.trim().is_empty() {
+        return Err("session_id 不能为空".into());
+    }
+    if work_dir.trim().is_empty() {
+        return Err("work_dir 不能为空".into());
+    }
+    // 端口从会话记录里读 —— 前端传来的可能过期（会话重启过）
+    let port = running_port_of(&session_id).ok_or_else(|| {
+        "这个会话没有在后台运行（或它的版本还不支持转为前台）。".to_string()
+    })?;
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--workspace")
+        .arg(&work_dir)
+        .arg("--session")
+        .arg(&session_id)
+        .arg("--attach-port")
+        .arg(port.to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW：这是给用户的窗口，但别额外弹一个控制台
+        cmd.creation_flags(0x08000000);
+    }
+    let child = cmd.spawn().map_err(|e| format!("启动窗口失败: {e}"))?;
+    let pid = child.id();
+    log::info!(
+        "promote_session_to_foreground: session={} port={} → gui pid={}",
+        session_id, port, pid
+    );
+    Ok(pid)
+}
+
+/// 某个会话当前跑着的后端端口。没在跑返回 None。
+fn running_port_of(session_id: &str) -> Option<u16> {
+    let dir = sessions_dir();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else { continue };
+        if rec.session_id.as_deref() != Some(session_id) {
+            continue;
+        }
+        if rec.heartbeat != Some(true) || !process_alive(rec.pid) {
+            continue;
+        }
+        if let Some(p) = rec.ide_port {
+            return Some(p);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

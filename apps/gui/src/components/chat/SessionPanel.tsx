@@ -546,7 +546,26 @@ function SessionPanelImpl() {
    * （Cannot access 'startRename' before initialization）。
    * 这个函数只在用户点击时调用，重建开销可忽略。
    */
+  // 本机正在跑的会话（含后台唤醒的无界面会话）。
+  // 挂在组件顶层而不是行内：一个轮询源喂全部行，500 个会话也只有一次 invoke。
+  // ⚠️ 必须在 `buildSessionMenu` **之前**声明 —— 那个函数读取它，
+  // 虽然它只在事件回调里求值（不会踩 TDZ），但放前面读起来才是对的。
+  const runningSessions = useRunningSessions();
+
   const buildSessionMenu = (s: Session): ContextMenuItem[] => {
+    // 这个会话现在处于什么"打开"状态 —— 决定菜单里哪些项有意义。
+    //
+    // 三种打开方式互斥：
+    //   · 本窗口当前会话（isCurrent）
+    //   · 另一个 GUI 窗口打开着（openElsewhere）
+    //   · 后台无界面进程在跑（running）
+    // 只要占了任意一种，「新窗口打开」和「后台唤醒」都没有意义
+    //（前者会开第二个界面看同一个会话，后者会撞会话锁）。
+    const isCurrentHere = s.isActive || s.id === chatState.sessionId;
+    const elsewhere = getSessionOpenElsewhere(s.id, getSettings().workDir ?? "");
+    const bg = findRunning(runningSessions, s.id);
+    const isOpenAnywhere = isCurrentHere || elsewhere.length > 0 || !!bg;
+
     const items: ContextMenuItem[] = [
       {
         label: t("sessions.copyName"),
@@ -587,16 +606,33 @@ function SessionPanelImpl() {
         label: t("sessionEdit.entry"),
         action: () => setEditTarget({ id: s.id, title: s.title }),
       },
-      {
-        label: t("sessions.openInNewWindow"),
-        action: () => void openInNewWindow(s.id),
-      },
-      {
-        // 与「新窗口打开」的区别：那个弹一个界面给你操作，这个**不开界面**，
-        // 直接把会话跑起来继续干活。需要审批时请求会投到本窗口。
-        label: t("sessions.wakeInBackground"),
-        action: () => void wakeInBackground(s.id),
-      },
+      // 已打开（任何形式）就不给「再开一个」的入口：
+      //   · 新窗口打开 → 会开第二个界面看同一个会话，白白抢焦点
+      //   · 后台唤醒   → 会撞会话锁，必然失败
+      ...(isOpenAnywhere
+        ? []
+        : [
+            {
+              label: t("sessions.openInNewWindow"),
+              action: () => void openInNewWindow(s.id),
+            },
+            {
+              // 与「新窗口打开」的区别：那个弹一个界面给你操作，这个**不开界面**，
+              // 直接把会话跑起来继续干活。需要审批时请求会投到本窗口。
+              label: t("sessions.wakeInBackground"),
+              action: () => void wakeInBackground(s.id),
+            },
+          ]),
+      // 后台在跑 → 给一个「转为前台」：开个窗口挂到那个已经在跑的后端上
+      //（不是重新打开 —— 那会被会话锁拒绝）。
+      ...(bg
+        ? [
+            {
+              label: t("sessions.promoteToForeground"),
+              action: () => void promoteToForeground(s.id),
+            },
+          ]
+        : []),
       { separator: true },
       {
         label: t("sessions.delete"),
@@ -608,21 +644,32 @@ function SessionPanelImpl() {
   };
 
   /**
-   * `opts.showTime`：「最近」Tab 用 —— 行尾显示**打开时刻** HH:MM
-   *   （跨天信息由分组标题表达，所以这里只给时分）。
-   *   ⚠️ 与 `opts.showLastMessage` 互斥：那个 Tab 的排序键就是「打开时刻」，
-   *   再显示最后消息时间会让列表里出现「上面比下面旧」的错觉。
-   * `opts.showLastMessage`：「全部」Tab 用 —— 行尾显示**最后一条消息的日期**，
-   *   用来扫一眼区分新旧、找回某个会话。今天给 HH:MM，更早给日期
-   *   （详见 `formatSessionDate`）。完整时间放 hover 提示。
-   * `opts.showFolder`：「最近」Tab 用 —— 在标题后显示所属文件夹的层级路径。
-   *   该 Tab 刻意**不按文件夹分组**（要的就是一条平铺时间线），但会话散落在
-   *   文件夹里时，光看标题容易分不清是哪个分支的同名会话 —— 用一个小徽标补上
-   *   归属信息。窄面板里限宽 + 省略号，完整路径靠 hover（原生 title）。
+   * 把后台会话转为前台：开一个新 GUI 窗口，挂到那个已经在跑的后端上。
+   *
+   * **不是重新打开** —— 那个会话的 ide-mode 进程正在跑并持有会话锁，
+   * 再 spawn 一个同 sessionId 的会被拒绝。所以新窗口带 `--attach-port`，
+   * 连到现有后端（见 lib.rs）。
+   *
+   * 关掉新窗口**不会**停掉那个会话（窗口不拥有那个进程）。
    */
-  // 本机正在跑的会话（含后台唤醒的无界面会话）。
-  // 挂在组件顶层而不是行内：一个轮询源喂全部行，500 个会话也只有一次 invoke。
-  const runningSessions = useRunningSessions();
+  const promoteToForeground = useCallback(async (sessionId: string) => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const workDir = getSettings().workDir ?? "";
+      const pid = await invoke<number>("promote_session_to_foreground", {
+        sessionId,
+        workDir,
+      });
+      addStatusMessage(t("sessions.promoteStarted", { pid: String(pid) }), "info");
+    } catch (e) {
+      addStatusMessage(
+        t("sessions.promoteFailed", {
+          reason: e instanceof Error ? e.message : String(e),
+        }),
+        "warn",
+      );
+    }
+  }, []);
 
   /**
    * 打开「只读镜像」浮动面板。
@@ -664,6 +711,19 @@ function SessionPanelImpl() {
     );
   }, []);
 
+  /**
+   * `opts.showTime`：「最近」Tab 用 —— 行尾显示**打开时刻** HH:MM
+   *   （跨天信息由分组标题表达，所以这里只给时分）。
+   *   ⚠️ 与 `opts.showLastMessage` 互斥：那个 Tab 的排序键就是「打开时刻」，
+   *   再显示最后消息时间会让列表里出现「上面比下面旧」的错觉。
+   * `opts.showLastMessage`：「全部」Tab 用 —— 行尾显示**最后一条消息的日期**，
+   *   用来扫一眼区分新旧、找回某个会话。今天给 HH:MM，更早给日期
+   *   （详见 `formatSessionDate`）。完整时间放 hover 提示。
+   * `opts.showFolder`：「最近」Tab 用 —— 在标题后显示所属文件夹的层级路径。
+   *   该 Tab 刻意**不按文件夹分组**（要的就是一条平铺时间线），但会话散落在
+   *   文件夹里时，光看标题容易分不清是哪个分支的同名会话 —— 用一个小徽标补上
+   *   归属信息。窄面板里限宽 + 省略号，完整路径靠 hover（原生 title）。
+   */
   const renderSessionRow = (
     s: Session,
     opts?: { showTime?: number; showFolder?: boolean; showLastMessage?: boolean },
