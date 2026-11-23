@@ -25,6 +25,8 @@ export interface RunningSession {
   state: RunningState;
   waitingFor?: string;
   cwd: string;
+  /** 只读镜像要连的 WS 端口；老版本 / 非 IDE 模式为空。 */
+  port?: number;
 }
 
 const POLL_MS = 2000;
@@ -86,6 +88,11 @@ export function useRunningSessions(): RunningSession[] {
       }
     };
   }, []);
+  return cache;
+}
+
+/** 同步读当前快照（供事件回调里用，避免闭包拿到旧值）。 */
+export function getRunningSnapshot(): RunningSession[] {
   return cache;
 }
 

@@ -308,6 +308,13 @@ const zh = {
     tipShortcuts: "按 F1 / {mod}Shift+P 打开命令面板 · 顶部工具栏可切换工作区",
   },
   sessions: {
+  mirror: {
+    live: "实时镜像中",
+    disconnected: "连接已断开（会话可能已结束）",
+    readOnlyHint: "只读 · 发消息请切过去接管",
+    noTarget: "在会话列表里点一个后台运行的会话即可镜像查看",
+    connectFailed: "连不上后台会话（可能已结束）",
+  },
     openedInNewWindow: "已在新窗口打开会话",
     targetOpened: "新窗口已打开目标会话",
     openFailed: "无法在新窗口打开（server 不可用）",
@@ -1194,6 +1201,7 @@ const zh = {
     pluginDetail: "插件详情",
     superDesktop: "超级桌面",
     question: "提问",
+    sessionMirror: "会话镜像",
     item: "项目",
     notes: "笔记",
     quickPrompts: "快捷提示",

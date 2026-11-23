@@ -5,7 +5,8 @@ import { getChatState } from "../../stores/chatStore";
 import { isBackendBusy } from "../../chat/chatReduce";
 import { shouldConfirmSwitch } from "./sessionSwitchGuard";
 import { getSettings, updateSettings, saveSettings } from "../../stores/settingsStore";
-import { useRunningSessions, findRunning } from "../../stores/runningSessionsStore";
+import { useRunningSessions, findRunning, getRunningSnapshot } from "../../stores/runningSessionsStore";
+import { setMirrorTarget } from "./SessionMirrorPanel";
 import { partitionSessions } from "./sessionFavorites";
 import {
   createFolder, renameFolder, deleteFolder, moveFolder, assignSession, unassignSession, moveSessions,
@@ -26,6 +27,7 @@ import { SessionMessageEditor } from "./SessionMessageEditor";
 import { t } from "../../i18n";
 import { addStatusMessage } from "../../stores/statusMsgStore";
 import { commandRegistry } from "../../services/windowBus";
+import { addFloatingPanel, bringFloatingToFront, getFloatingPanels } from "../../stores/layoutStore";
 import { Commands } from "../../services/commands";
 import { useEvent } from "../../services/useService";
 import { Events, type ChatStateChangedPayload, type SettingsChangedPayload } from "../../services/events";
@@ -622,6 +624,46 @@ function SessionPanelImpl() {
   // 挂在组件顶层而不是行内：一个轮询源喂全部行，500 个会话也只有一次 invoke。
   const runningSessions = useRunningSessions();
 
+  /**
+   * 打开「只读镜像」浮动面板。
+   *
+   * 只有一个面板实例 —— 点另一个会话就换内容（`setMirrorTarget`），不会开一堆窗。
+   * 关掉面板只是关掉 WS 连接，**不影响被镜像的会话**：它本来就在自己跑。
+   */
+  const openMirror = useCallback((s: Session) => {
+    const r = findRunning(getRunningSnapshot(), s.id);
+    if (!r?.port) {
+      addStatusMessage(t("mirror.noPort"), "warn");
+      return;
+    }
+    setMirrorTarget({
+      sessionId: s.id,
+      title: s.title,
+      port: r.port,
+      pid: r.pid,
+    });
+    // 已经有一个镜像浮窗了 → 只把它提到前面，不重复创建
+    const existing = getFloatingPanels().find((fp) =>
+      fp.group.tabs.some((tb) => tb.panelId === "session-mirror"),
+    );
+    if (existing) {
+      bringFloatingToFront(existing.id);
+      return;
+    }
+    const x = Math.max(20, window.innerWidth - 620);
+    const y = Math.max(60, (window.innerHeight - 560) / 2);
+    addFloatingPanel(
+      {
+        type: "group",
+        id: `session-mirror-float-${crypto.randomUUID()}`,
+        tabs: [{ id: "tab-session-mirror", panelId: "session-mirror", title: t("panel.sessionMirror") }],
+        activeTabId: "tab-session-mirror",
+        tabStyle: "tabs",
+      },
+      x, y, 580, 540,
+    );
+  }, []);
+
   const renderSessionRow = (
     s: Session,
     opts?: { showTime?: number; showFolder?: boolean; showLastMessage?: boolean },
@@ -639,6 +681,11 @@ function SessionPanelImpl() {
       onClick={() => {
         if (selectMode) {
           toggleSelect(s.id);
+        } else if (running) {
+          // 后台在跑的会话：点它 = **只读围观**，不是接管。
+          // 接管会抢走它的运行权（并把这个进程的回合打断），而用户此刻
+          // 往往只是想看看它在干什么。真要接管走右键菜单/切过去。
+          openMirror(s);
         } else if (openElsewhere.length > 0 && !isCurrent) {
           // 已在另一窗口打开（且不是当前会话）→ 软警告，用户确认才切换（best-effort）
           setConfirmOpenElsewhere(s);

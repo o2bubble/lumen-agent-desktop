@@ -308,6 +308,13 @@ const en: Locale = {
     tipShortcuts: "Press F1 / {mod}Shift+P for the command palette · Switch workspace from the top toolbar",
   },
   sessions: {
+  mirror: {
+    live: "Live mirror",
+    disconnected: "Disconnected (session may have ended)",
+    readOnlyHint: "Read-only · switch to it to send messages",
+    noTarget: "Click a running session in the list to mirror it",
+    connectFailed: "Cannot reach the background session (it may have ended)",
+  },
     openedInNewWindow: "Session opened in new window",
     targetOpened: "Target session opened in new window",
     openFailed: "Cannot open in new window (server unavailable)",
@@ -1195,6 +1202,7 @@ const en: Locale = {
     pluginDetail: "Plugin Details",
     superDesktop: "Super Desktop",
     question: "Question",
+    sessionMirror: "Session mirror",
     item: "Item",
     notes: "Notes",
     quickPrompts: "Quick Prompts",

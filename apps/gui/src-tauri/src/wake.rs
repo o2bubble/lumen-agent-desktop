@@ -51,6 +51,9 @@ struct SessionRecord {
     waiting_for: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
+    /// IDE 模式 WS 端口 —— 前端据此连上去做只读镜像。
+    #[serde(rename = "idePort", default)]
+    ide_port: Option<u16>,
 }
 
 /// 一条「本机正在跑的会话」（给会话列表做状态标记用）。
@@ -64,6 +67,8 @@ pub struct RunningSession {
     #[serde(rename = "waitingFor")]
     pub waiting_for: Option<String>,
     pub cwd: String,
+    /// 只读镜像要连的端口；没有（老版本 / 非 IDE 模式）则为空。
+    pub port: Option<u16>,
 }
 
 /// 心跳多久没刷新就算已死。CLI 侧 60s 一次，取 3 倍余量。
@@ -129,6 +134,7 @@ pub fn list_running_sessions() -> Vec<RunningSession> {
             state: state.to_string(),
             waiting_for: rec.waiting_for,
             cwd: rec.cwd.unwrap_or_default(),
+            port: rec.ide_port,
         });
     }
 

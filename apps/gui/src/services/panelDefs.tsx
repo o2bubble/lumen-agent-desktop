@@ -16,6 +16,7 @@ import { SettingsPanel } from "../components/chat/SettingsPanel";
 import TerminalPanel from "../components/TerminalPanel";
 import { SkillDialogFloating } from "../components/chat/SkillDialogFloating";
 import { AskQuestionFloating } from "../components/chat/AskQuestionFloating";
+import { SessionMirrorPanel } from "../components/chat/SessionMirrorPanel";
 import { SuperDesktopPanel } from "../components/desktop/SuperDesktopPanel";
 import { DesktopItemViewer } from "../components/desktop/DesktopItemViewer";
 import QuickPromptPanel from "../components/chat/QuickPromptPanel";
@@ -101,6 +102,12 @@ export const ALL_PANEL_DEFS: PanelDefinition[] = [
   {
     id: "super-desktop", title: t("panel.superDesktop"), icon: "superDesktop", defaultView: "main",
     views: [{ id: "main", title: t("panel.superDesktop"), render: () => withError("SuperDesktop", <SuperDesktopPanel />) }],
+  },
+  {
+    // 只读镜像后台会话。userManaged: false —— 它由「点会话列表的后台会话」打开，
+    // 不该出现在工具栏面板下拉里（放进去用户会点开一个空面板）。
+    id: "session-mirror", title: t("panel.sessionMirror"), icon: "messages", userManaged: false, defaultView: "main",
+    views: [{ id: "main", title: t("panel.sessionMirror"), render: () => withError("SessionMirror", <SessionMirrorPanel />) }],
   },
   {
     id: "ask-question", title: t("panel.question"), icon: "askQuestion", userManaged: false, defaultView: "main",
