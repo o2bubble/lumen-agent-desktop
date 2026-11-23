@@ -563,8 +563,11 @@ function SessionPanelImpl() {
     //（前者会开第二个界面看同一个会话，后者会撞会话锁）。
     const isCurrentHere = s.isActive || s.id === chatState.sessionId;
     const elsewhere = getSessionOpenElsewhere(s.id, getSettings().workDir ?? "");
-    const bg = findRunning(runningSessions, s.id);
-    const isOpenAnywhere = isCurrentHere || elsewhere.length > 0 || !!bg;
+    const running = findRunning(runningSessions, s.id);
+    // 只有"有进程但没 GUI 报告"才算真·后台。转为前台后 openElsewhere 非空，
+    // 它就是普通 GUI 会话了 —— 不该再给「转为前台」。
+    const bg = running && elsewhere.length === 0 ? running : null;
+    const isOpenAnywhere = isCurrentHere || elsewhere.length > 0 || !!running;
 
     const items: ContextMenuItem[] = [
       {
@@ -735,16 +738,30 @@ function SessionPanelImpl() {
     // 本机正在跑这个会话的进程（含「在后台唤醒」的无界面会话）。
     // 当前会话当然是自己在跑 —— 那种情况已有自己的圆点，不再重复标记。
     const running = isCurrent ? null : findRunning(runningSessions, s.id);
+    // **真·后台**：有进程，但**没有 GUI 在报告它**。
+    //
+    // 「转为前台」之后，那个会话由一个新 GUI 接管（它走正常的
+    // session_status_report 上报）→ 出现在 openElsewhere 里。
+    // 这时它已经和普通 GUI 会话**平权**了：显示 ↗ 而不是后台标记，
+    // 点击走正常切换流程而不是镜像。
+    //
+    // 判据用 openElsewhere 而不是别的字段：`kind` 在记录里永远是
+    // "interactive"，区分不了 GUI 与无界面，而"有没有 GUI 在报告"
+    // 恰好是这二者的真实差别。
+    const bgOnly = running && openElsewhere.length === 0 ? running : null;
     return (
     <div
       key={s.id}
       onClick={() => {
         if (selectMode) {
           toggleSelect(s.id);
-        } else if (running) {
-          // 后台在跑的会话：点它 = **只读围观**，不是接管。
+        } else if (bgOnly) {
+          // **真·后台**（没有窗口开着）：点它 = 只读围观，不是接管。
           // 接管会抢走它的运行权（并把这个进程的回合打断），而用户此刻
-          // 往往只是想看看它在干什么。真要接管走右键菜单/切过去。
+          // 往往只是想看看它在干什么。真要接管走右键菜单「转为前台」。
+          //
+          // 注意用 bgOnly 而不是 running：已经转为前台的会话会出现在
+          // openElsewhere 里，那种情况走下面的常规分支。
           openMirror(s);
         } else if (openElsewhere.length > 0 && !isCurrent) {
           // 已在另一窗口打开（且不是当前会话）→ 软警告，用户确认才切换（best-effort）
@@ -817,7 +834,7 @@ function SessionPanelImpl() {
         />
       )}
       {/* 运行标记：当前会话 / 其他 GUI 实例打开 / 本机后台唤醒 —— 三处共用同一个圆点 */}
-      {(isCurrent || openElsewhere.length > 0 || running) && (
+      {(isCurrent || openElsewhere.length > 0 || bgOnly) && (
         <span
           className="session-status-marker"
           title={
@@ -825,15 +842,15 @@ function SessionPanelImpl() {
               ? chatState.streaming
                 ? t("sessions.statusWorking")
                 : t("sessions.statusIdle")
-              : running
-                ? running.state === "waiting"
+              : bgOnly
+                ? bgOnly.state === "waiting"
                   ? t("sessions.statusWaitingApproval", {
-                      what: running.waitingFor || "",
-                      pid: String(running.pid),
+                      what: bgOnly.waitingFor || "",
+                      pid: String(bgOnly.pid),
                     })
-                  : running.state === "running"
-                    ? t("sessions.statusRunningBackground", { pid: String(running.pid) })
-                    : t("sessions.statusIdleBackground", { pid: String(running.pid) })
+                  : bgOnly.state === "running"
+                    ? t("sessions.statusRunningBackground", { pid: String(bgOnly.pid) })
+                    : t("sessions.statusIdleBackground", { pid: String(bgOnly.pid) })
                 : t("sessions.openElsewhere")
           }
           style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, marginRight: 1 }}
@@ -841,18 +858,18 @@ function SessionPanelImpl() {
           <span
             className="session-status-dot"
             data-working={
-              (isCurrent ? chatState.streaming : running ? running.state !== "idle" : elsewhereWorking)
+              (isCurrent ? chatState.streaming : bgOnly ? bgOnly.state !== "idle" : elsewhereWorking)
                 ? "1"
                 : "0"
             }
-            data-waiting={running?.state === "waiting" ? "1" : undefined}
+            data-waiting={bgOnly?.state === "waiting" ? "1" : undefined}
             style={{ width: 8, height: 8, borderRadius: "50%", display: "inline-block" }}
           />
           {/* 后台会话不像其他窗口那样可点过去 —— 用终端图标区分「它是无界面的」 */}
-          {running && !isCurrent && (
+          {bgOnly && !isCurrent && (
             <Terminal size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />
           )}
-          {!isCurrent && !running && <ArrowUpRight size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />}
+          {!isCurrent && !bgOnly && <ArrowUpRight size={11} style={{ color: "var(--fg-secondary)", opacity: 0.75 }} />}
         </span>
       )}
       <span

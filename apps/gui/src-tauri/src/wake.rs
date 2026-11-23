@@ -321,6 +321,34 @@ pub fn promote_session_to_foreground(
     Ok(pid)
 }
 
+/// 监听某个端口的那个会话进程的 PID。
+///
+/// attach 模式用它把后端**接管**过来：拿到 PID 后写进 `BackendState.backend_pid`，
+/// 退出时 `backend::kill` 就会连树一起杀 —— 与普通 GUI 会话平权。
+///
+/// 不查"谁在监听这个端口"的系统 API：会话记录里已经写了 `idePort`，
+/// 按端口反查同一条记录里的 `pid` 最直接 —— 记录由 CLI 自己写，
+/// 端口与 PID 天然成对，也不会被端口复用误导。
+pub fn pid_listening_on(port: u16) -> Option<u32> {
+    let dir = sessions_dir();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else { continue };
+        if rec.ide_port != Some(port) {
+            continue;
+        }
+        if !process_alive(rec.pid) {
+            continue;
+        }
+        return Some(rec.pid);
+    }
+    None
+}
+
 /// 某个会话当前跑着的后端端口。没在跑返回 None。
 fn running_port_of(session_id: &str) -> Option<u16> {
     let dir = sessions_dir();

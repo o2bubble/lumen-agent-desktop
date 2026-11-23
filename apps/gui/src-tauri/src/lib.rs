@@ -2657,15 +2657,27 @@ fn bind_workspace_internal(app: &tauri::AppHandle, path: &str) -> Result<u16, St
             .ok()
             .and_then(|mut g| g.take());
         if let Some(port) = attach {
+            // 接管那个后端的**进程**：把它的 PID 记进 backend_pid，
+            // 退出时 `backend::kill` 就会连树一起杀 —— 与普通 GUI 会话完全一致
+            // （用户明确要求平权：转前台之后它就是普通会话，关窗口就该停）。
+            //
+            // 拿不到 PID 时（记录里没有 / 进程已退出）仍按端口 attach，
+            // 但这时关窗口不会杀任何东西 —— 那种情况会话实际上已经没了。
+            let owned_pid = crate::wake::pid_listening_on(port);
             let bs = app.state::<Mutex<backend::BackendState>>();
             let mut b = bs.lock().map_err(|e| format!("Lock error: {}", e))?;
-            b.process = None; // 不拥有该进程 → 关窗时 backend::kill 是 no-op
-            b.backend_pid = None;
+            b.process = None; // 没有 Child 句柄（不是本进程 spawn 的）
+            b.backend_pid = owned_pid; // 但记下 PID → 退出时照样能杀
             b.port = Some(port);
             b.work_dir = path.to_string();
             b.spawning = false;
             drop(b);
-            log::info!("Attached to existing IDE backend on port {} (workspace {})", port, path);
+            log::info!(
+                "Attached to existing IDE backend on port {} (workspace {}, adopted pid={:?})",
+                port,
+                path,
+                owned_pid
+            );
             add_to_workspaces(path);
             return Ok(port);
         }
