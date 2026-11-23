@@ -88,7 +88,17 @@ const STALE_MS: u64 = 3 * 60_000;
 /// 而 PID 文件是 CLI 自己写的，任何形态的会话都有（TUI / GUI / 后台唤醒）。
 #[tauri::command]
 pub fn list_running_sessions() -> Vec<RunningSession> {
-    let Ok(dir) = std::fs::read_dir(sessions_dir()) else {
+    scan_sessions(&sessions_dir(), &locks_dir())
+}
+
+/// 扫描会话目录的核心逻辑。
+///
+/// 目录显式传参（而不是内部读 `user_home()`）—— 这样测试能用临时目录
+/// 验"孤儿到底会不会被回收"，而不必改进程级环境变量。
+///
+/// 顺序很关键，见下面两段注释。
+fn scan_sessions(dir: &std::path::Path, locks: &std::path::Path) -> Vec<RunningSession> {
+    let Ok(dir) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let now = std::time::SystemTime::now();
@@ -99,17 +109,6 @@ pub fn list_running_sessions() -> Vec<RunningSession> {
         let Some(stem) = name.strip_suffix(".json") else { continue };
         let Ok(_pid) = stem.parse::<u32>() else { continue };
 
-        // 心跳陈旧 = 已死（PID 可能被回收给了别的进程，光看存活会误判）
-        let Ok(meta) = entry.metadata() else { continue };
-        let Ok(mtime) = meta.modified() else { continue };
-        let age_ms = now
-            .duration_since(mtime)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        if age_ms > STALE_MS {
-            continue;
-        }
-
         let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
         let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else { continue };
         // 只认会心跳的新版本记录：老记录没有状态字段，标了也是错的
@@ -117,7 +116,29 @@ pub fn list_running_sessions() -> Vec<RunningSession> {
             continue;
         }
         let Some(sid) = rec.session_id else { continue };
+
+        // 死进程的孤儿记录：回收掉，**不管它多老**。
+        //
+        // ⚠️ 这一段必须在下面的"心跳陈旧"过滤**之前**。之前把它放在后面，
+        // 结果升级留下的孤儿（都是很久以前死的）先被 STALE 过滤 continue 掉，
+        // 永远走不到回收 —— 用真实残留实测才发现的（合成测试全绿也没用）。
+        //
+        // 回收是有必要的：孤儿锁会让「唤醒」误以为有人持有而拒绝。
         if !process_alive(rec.pid) {
+            log::info!("[reap] 回收已死会话的残留: session={} pid={}", sid, rec.pid);
+            reap_dead_session(&lock_path_in(locks, &sid), &entry.path(), rec.pid);
+            continue;
+        }
+
+        // 进程活着但心跳陈旧 → 不显示（PID 可能被回收给了别的进程，
+        // 光看存活会误判）。**不删** —— 进程确实还在，记录是它的。
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(mtime) = meta.modified() else { continue };
+        let age_ms = now
+            .duration_since(mtime)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if age_ms > STALE_MS {
             continue;
         }
 
@@ -166,7 +187,11 @@ fn sessions_dir() -> PathBuf {
 }
 
 fn lock_path(session_id: &str) -> PathBuf {
-    locks_dir().join(format!("session-{}.lock", sanitize_session_id(session_id)))
+    lock_path_in(&locks_dir(), session_id)
+}
+
+fn lock_path_in(dir: &std::path::Path, session_id: &str) -> PathBuf {
+    dir.join(format!("session-{}.lock", sanitize_session_id(session_id)))
 }
 
 /// 这个会话现在有没有**活进程**在用它。
@@ -319,6 +344,30 @@ pub fn promote_session_to_foreground(
         session_id, port, pid
     );
     Ok(pid)
+}
+
+/// 回收一个已死会话留下的记录与锁。
+///
+/// 调用前**必须已确认进程不在** —— 这里不再检查，它只负责删。
+///
+/// 路径由调用方给（而不是内部拼 `user_home()`）：既是纯粹的文件操作，
+/// 也让测试能用临时目录跑，不用动进程级环境变量。
+///
+/// 锁只在内容里的 pid 对得上时才删：万一这个会话刚被新进程接管
+/// （旧记录还没被覆盖），那把锁属于新的持有者，不能动。
+fn reap_dead_session(
+    lock_path: &std::path::Path,
+    record_path: &std::path::Path,
+    dead_pid: u32,
+) {
+    if let Ok(raw) = std::fs::read_to_string(lock_path) {
+        if let Ok(l) = serde_json::from_str::<SessionLock>(&raw) {
+            if l.pid == dead_pid {
+                let _ = std::fs::remove_file(lock_path);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(record_path);
 }
 
 /// 杀进程前的最后一道核对：**记录里的 PID 必须等于调用方要杀的 PID**。
@@ -478,6 +527,122 @@ mod tests {
             sanitize_session_id("a/b"),
             sanitize_session_id("a_b")
         );
+    }
+
+    /// **回归：死进程的孤儿无论多老都要回收。**
+    ///
+    /// 第一版把回收放在"心跳陈旧就跳过"之后 —— 而升级留下的孤儿
+    /// 恰恰都是几十分钟前死的，于是被那条 continue 挡在门外，永远回收不了。
+    /// 用真实残留实测才发现（当时合成的测试全绿）。
+    ///
+    /// 这条测试真的建目录、真的把 mtime 改旧、真的跑扫描函数。
+    #[test]
+    fn old_dead_orphan_is_reaped() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("scan-{}", std::process::id()));
+        let sessions = root.join("sessions");
+        let locks = root.join("locks");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&locks).unwrap();
+
+        // 一个**已死**的 PID（用 4_000_000 这种基本不会存在的）
+        let dead_pid: u32 = 4_000_000;
+        let rec = sessions.join(format!("{dead_pid}.json"));
+        let body = format!(
+            r#"{{"pid":{dead_pid},"sessionId":"OLD","cwd":"/w","heartbeat":true,"status":"idle"}}"#
+        );
+        std::fs::File::create(&rec).unwrap().write_all(body.as_bytes()).unwrap();
+        let lk = locks.join("session-OLD.lock");
+        let lock_body = format!(
+            r#"{{"sessionId":"OLD","pid":{dead_pid},"cwd":"/w","startedAt":0}}"#
+        );
+        std::fs::File::create(&lk).unwrap().write_all(lock_body.as_bytes()).unwrap();
+
+        // 把记录改成 10 分钟前 —— 模拟"升级时被杀、之后一直没人碰"
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let f = std::fs::OpenOptions::new().write(true).open(&rec).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+
+        let list = scan_sessions(&sessions, &locks);
+
+        assert!(list.is_empty(), "死进程不该出现在列表里");
+        assert!(!rec.exists(), "**老**孤儿记录也必须被回收（回归点）");
+        assert!(!lk.exists(), "老孤儿对应的锁也必须被回收");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 活着但心跳很旧的记录：不显示，但**绝不能删**（进程还在，那是它的记录）。
+    #[test]
+    fn alive_but_stale_record_is_kept() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("scan2-{}", std::process::id()));
+        let sessions = root.join("sessions");
+        let locks = root.join("locks");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&locks).unwrap();
+
+        // 用当前测试进程自己的 PID —— 保证是活的
+        let live = std::process::id();
+        let rec = sessions.join(format!("{live}.json"));
+        let body = format!(
+            r#"{{"pid":{live},"sessionId":"LIVE","cwd":"/w","heartbeat":true,"status":"idle"}}"#
+        );
+        std::fs::File::create(&rec).unwrap().write_all(body.as_bytes()).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let f = std::fs::OpenOptions::new().write(true).open(&rec).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+
+        let list = scan_sessions(&sessions, &locks);
+
+        assert!(list.is_empty(), "心跳陈旧的不显示");
+        assert!(rec.exists(), "进程还活着 → 记录不能删");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reap_removes_record_and_matching_lock() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("reap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("1234.json");
+        let lk = dir.join("session-S.lock");
+
+        std::fs::File::create(&rec).unwrap().write_all(b"{}").unwrap();
+        std::fs::File::create(&lk)
+            .unwrap()
+            .write_all(br#"{"sessionId":"S","pid":1234,"cwd":"/w","startedAt":0}"#)
+            .unwrap();
+
+        reap_dead_session(&lk, &rec, 1234);
+
+        assert!(!rec.exists(), "记录应被回收");
+        assert!(!lk.exists(), "pid 对得上的锁应被回收");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reap_keeps_lock_held_by_another_pid() {
+        // 会话刚被新进程接管（记录还没被覆盖）→ 那把锁不属于死者，不能删。
+        // 删了会让两个进程同时写同一份 transcript。
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("reap2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("999.json");
+        let lk = dir.join("session-S.lock");
+
+        std::fs::File::create(&rec).unwrap().write_all(b"{}").unwrap();
+        std::fs::File::create(&lk)
+            .unwrap()
+            .write_all(br#"{"sessionId":"S","pid":5555,"cwd":"/w","startedAt":0}"#)
+            .unwrap();
+
+        reap_dead_session(&lk, &rec, 999);
+
+        assert!(!rec.exists(), "死者的记录仍该删");
+        assert!(lk.exists(), "锁属于 5555（活的），不能删");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
