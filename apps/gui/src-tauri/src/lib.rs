@@ -3926,6 +3926,12 @@ fn open_chat_widget(
                 // Alt+F4 / 隐藏主窗连带销毁的，Destroyed 时再读 outer_position 可能
                 // 已经拿不到有效值。事件里读最稳。
                 // 写入走 merge_gui_patch（全局设置），与主窗 window_* 的存法同一套路。
+                //
+                // ⚠️ **必须防抖**（2026-11-23）：拖动/缩放时这两个事件每秒触发几十上百次，
+                // 每次都把整个 settings.json（本机 32KB）读-改-写一遍 —— 既浪费，
+                // 又把「读和写之间的窗口」放大到几乎必然被并发写入撞上。
+                // 这里只记最新值，等指针停下 500ms 再落盘一次。
+                let geom_debounce = settings::GeometryDebounce::new();
                 let win_geom = win.clone();
                 win.on_window_event(move |event| {
                     if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
@@ -3936,11 +3942,10 @@ fn open_chat_widget(
                         if pos.x <= -30000 || pos.y <= -30000 {
                             return;
                         }
-                        let patch = serde_json::json!({
+                        geom_debounce.touch(serde_json::json!({
                             "widgetX": pos.x, "widgetY": pos.y,
                             "widgetWidth": size.width, "widgetHeight": size.height,
-                        });
-                        let _ = settings::merge_gui_patch(&settings::global_settings_path(), &patch);
+                        }));
                     }
                     if matches!(event, tauri::WindowEvent::Destroyed) {
                         // 🔴 主窗恢复放在 **Rust 侧**，不依赖被隐藏页的 JS：

@@ -886,7 +886,95 @@ pub fn write_gui_section(path: &std::path::Path, gui: &serde_json::Value) -> Res
         std::fs::create_dir_all(parent).ok();
     }
     let json = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    std::fs::write(path, &json).map_err(|e| e.to_string())
+    write_json_atomic(path, &json)
+}
+
+/// 原子写：先写同目录的临时文件，再 `rename` 覆盖目标。
+///
+/// **为什么不能用 `fs::write`**：它先截断再写。写到一半崩溃/断电，留下的
+/// 就是一个空文件或半截 JSON —— settings.json 里存着用户的全部配置，
+/// 这个代价太大。`rename` 在同一分区上是原子的：要么是旧内容，要么是新内容，
+/// 不存在中间态。
+///
+/// 临时文件必须和目标**同目录**（同一分区），否则 rename 会跨盘失败。
+fn write_json_atomic(path: &std::path::Path, json: &str) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("写临时文件失败: {e}"))?;
+    // 直接 rename 覆盖 —— Rust 的 `fs::rename` 在 Windows 上走
+    // `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，目标存在也能覆盖。
+    //
+    // ⚠️ 不要写成「先 remove 再 rename」：那样会重新造出一个"文件不存在"的
+    // 窗口期，恰好崩溃的话设置就整个没了 —— 比原来更糟。rename 是原子的，
+    // 要么旧内容要么新内容。
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换失败: {e}"))
+}
+
+/// 窗口几何的**写盘防抖**。
+///
+/// 拖动/缩放窗口时 Moved/Resized 每秒触发几十上百次。每次都读-改-写整个
+/// settings.json（本机 32KB）不仅浪费，还让「读与写之间的窗口」大到几乎
+/// 必然被并发写入撞上（另一个 GUI 实例、或同进程的其它设置保存）。
+///
+/// 做法：事件里只更新内存里的最新值；后台线程每 150ms 看一次，
+/// 距最后一次事件满 `QUIET_MS` 才落盘一次。结果：一次拖动 = 一次写入。
+pub struct GeometryDebounce;
+
+#[derive(Default)]
+struct GeometryState {
+    pending: Option<serde_json::Value>,
+    last_touch: Option<std::time::Instant>,
+}
+
+/// 进程级单例。挂件窗口可以反复开关，每次都起一个刷盘线程会慢慢泄漏 ——
+/// 全进程只需要一个。
+static GEOM_STATE: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<GeometryState>>> =
+    std::sync::OnceLock::new();
+
+impl GeometryDebounce {
+    const QUIET_MS: u64 = 500;
+
+    pub fn new() -> Self {
+        GEOM_STATE.get_or_init(|| {
+            let inner = std::sync::Arc::new(std::sync::Mutex::new(GeometryState::default()));
+            let flush_handle = inner.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let patch = {
+                    let Ok(mut g) = flush_handle.lock() else { continue };
+                    match g.last_touch {
+                        Some(t) if t.elapsed().as_millis() as u64 >= Self::QUIET_MS => {
+                            g.last_touch = None;
+                            g.pending.take()
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(p) = patch {
+                    if let Err(e) = merge_gui_patch(&global_settings_path(), &p) {
+                        log::warn!("窗口几何写盘失败: {e}");
+                    }
+                }
+            });
+            inner
+        });
+        Self
+    }
+
+    /// 记录一次最新几何。不落盘 —— 等指针停下来再写。
+    pub fn touch(&self, patch: serde_json::Value) {
+        if let Some(inner) = GEOM_STATE.get() {
+            if let Ok(mut g) = inner.lock() {
+                g.pending = Some(patch);
+                g.last_touch = Some(std::time::Instant::now());
+            }
+        }
+    }
+}
+
+impl Default for GeometryDebounce {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub fn app_settings_to_gui(s: &AppSettings) -> serde_json::Value {
@@ -1980,6 +2068,47 @@ mod tests {
         let s: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(c.join("settings.json")).unwrap()).unwrap();
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1, "不重复注册");
+    }
+
+    /// 原子写必须能**覆盖已存在的文件**，且不留下临时文件。
+    ///
+    /// 这条锁的是 Windows 上的一个前提：Rust 的 `fs::rename` 走
+    /// `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，目标存在也能替换。
+    /// 如果哪天改成"先删再改名"，这里会先失败，不会等到用户丢设置才发现。
+    #[test]
+    fn write_json_atomic_replaces_existing() {
+        let dir = std::env::temp_dir().join(format!("atomic_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        std::fs::write(&path, r#"{"old":true}"#).unwrap();
+        write_json_atomic(&path, r#"{"new":true}"#).unwrap();
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content, r#"{"new":true}"#, "目标文件必须被替换");
+
+        let tmp = path.with_extension("json.tmp");
+        assert!(!tmp.exists(), "临时文件不该留在磁盘上");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文件内容是坏 JSON 时，write_gui_section 仍然能写出一份合法的、带 gui 段的文件
+    /// （读不出来就当空对象重来 —— 不能因为旧文件坏了就永远写不进去）。
+    #[test]
+    fn write_gui_section_recovers_from_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("corrupt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ this is not json").unwrap();
+
+        write_gui_section(&path, &serde_json::json!({"theme": "dark"})).unwrap();
+
+        let s: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(s["gui"]["theme"], "dark");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // MCP 迁移测试已随函数移至 src/migrations.rs

@@ -265,21 +265,38 @@ export async function reloadSettings(): Promise<AppSettings> {
 // target file: "workspace" (default) → the bound workspace's .claude/settings.local.json,
 // "global" → ~/.claude/settings.json gui. Callers that manage global-only fields
 // (theme, language, …) pass "global" explicitly.
+/**
+ * 串行化设置写入。
+ *
+ * `save_app_settings` 在 Rust 侧是读-改-写（无锁）。同一窗口内连续两次保存
+ * 若并发进入 Rust，两个读到的可能是同一份旧快照 —— 后写的那个会把先写的
+ * 字段覆盖掉。这里排成队列，保证「发出去的下一次」一定在上一次返回之后。
+ *
+ * 只做前端排队，不做合并：合并会掩盖调用方的逻辑错误，而设置写入本来就
+ * 不频繁。
+ */
+let saveQueue: Promise<void> = Promise.resolve();
+
 export async function saveSettings(
   patch: Partial<AppSettings>,
   scope?: "global" | "workspace",
 ): Promise<void> {
   settings = { ...settings, ...patch };
   if (isTauri()) {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("save_app_settings", { patch, scope: scope ?? "workspace" });
-      // 跨 GUI 同步：任意设置(收藏/快捷提示/主题/工作区覆盖)保存后广播给其他实例，
-      // 对方 reloadSettings 重读共享文件。收藏(workspace)与快捷提示(global)都走这里。
-      invoke("notify_settings_changed").catch(() => {});
-    } catch (e) {
-      console.error("saveSettings failed:", e);
-    }
+    const run = saveQueue.then(async () => {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("save_app_settings", { patch, scope: scope ?? "workspace" });
+        // 跨 GUI 同步：任意设置(收藏/快捷提示/主题/工作区覆盖)保存后广播给其他实例，
+        // 对方 reloadSettings 重读共享文件。收藏(workspace)与快捷提示(global)都走这里。
+        invoke("notify_settings_changed").catch(() => {});
+      } catch (e) {
+        console.error("saveSettings failed:", e);
+      }
+    });
+    // 队列本身不能因为某次失败而卡死 —— 把 run 的错误吞掉再挂回队列
+    saveQueue = run.catch(() => {});
+    await run;
   } else {
     localStorage.setItem("claude-code-settings", JSON.stringify(settings));
   }
