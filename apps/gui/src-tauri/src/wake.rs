@@ -321,6 +321,97 @@ pub fn promote_session_to_foreground(
     Ok(pid)
 }
 
+/// 杀进程前的最后一道核对：**记录里的 PID 必须等于调用方要杀的 PID**。
+///
+/// 前端那个数字来自 2 秒轮询，会过期；而 PID 会被系统复用 —— 照着一个
+/// 过期的数字杀，可能杀掉一个完全无关的进程。宁可报错让用户重试。
+fn verify_pid_matches(record_pid: u32, requested_pid: u32) -> Result<(), String> {
+    if record_pid == requested_pid {
+        Ok(())
+    } else {
+        Err(format!(
+            "会话状态已变化（记录里是 PID {record_pid}，请求是 {requested_pid}），请重试"
+        ))
+    }
+}
+
+/// 按 sessionId 找它的运行记录（进程 PID + 记录文件路径）。没在跑返回 None。
+fn record_for_session(session_id: &str) -> Option<(u32, std::path::PathBuf)> {
+    let dir = sessions_dir();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else { continue };
+        if rec.session_id.as_deref() != Some(session_id) {
+            continue;
+        }
+        if rec.heartbeat != Some(true) || !process_alive(rec.pid) {
+            continue;
+        }
+        return Some((rec.pid, entry.path()));
+    }
+    None
+}
+
+/// 关闭一个**后台**会话：杀掉它的进程树，清掉它留下的记录与锁。
+///
+/// 只用于「真·后台」（没有任何 GUI 打开着它）。被窗口打开着的会话不该走这里 ——
+/// 那个进程是窗口的后端，应该关窗口，让窗口走自己的 kill 流程，
+/// 否则窗口会连着一个已经死掉的后端。
+///
+/// ## 为什么必须核对 PID
+///
+/// 前端那个 pid 来自 2 秒一次的轮询，可能已经过期（会话刚重启过）。
+/// 更糟的是 **PID 会被系统复用** —— 直接照着前端给的数字杀，可能杀掉
+/// 一个完全无关的进程。所以先按 sessionId 读记录，两边对上了才动手。
+#[tauri::command]
+pub fn terminate_background_session(session_id: String, pid: u32) -> Result<(), String> {
+    if session_id.trim().is_empty() {
+        return Err("session_id 不能为空".into());
+    }
+    let (record_pid, record_path) = record_for_session(&session_id)
+        .ok_or_else(|| "这个会话当前没有在运行".to_string())?;
+    verify_pid_matches(record_pid, pid)?;
+
+    log::info!(
+        "terminate_background_session: session={} pid={}",
+        session_id,
+        pid
+    );
+    crate::kill_process_tree(pid);
+
+    // 等它真的退出再清文件：先删记录会让列表立刻显示"已关闭"，
+    // 而进程可能还在写 transcript。
+    let mut dead = false;
+    for _ in 0..30 {
+        if !process_alive(pid) {
+            dead = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !dead {
+        // 记录**保留** —— 让列表继续显示它还活着，而不是假装关掉了
+        return Err("进程没有在预期时间内退出".to_string());
+    }
+
+    // 正常退出时 CLI 自己会清这两样；被强杀就不会，所以这里补上。
+    let _ = std::fs::remove_file(&record_path);
+    let lock = lock_path(&session_id);
+    if let Ok(raw) = std::fs::read_to_string(&lock) {
+        if let Ok(l) = serde_json::from_str::<SessionLock>(&raw) {
+            // 只删属于这个进程的锁 —— 万一会话刚被别的进程接管，不能误删
+            if l.pid == pid {
+                let _ = std::fs::remove_file(&lock);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 监听某个端口的那个会话进程的 PID。
 ///
 /// attach 模式用它把后端**接管**过来：拿到 PID 后写进 `BackendState.backend_pid`，
@@ -387,6 +478,16 @@ mod tests {
             sanitize_session_id("a/b"),
             sanitize_session_id("a_b")
         );
+    }
+
+    #[test]
+    fn pid_mismatch_is_refused() {
+        // 记录里是 100，前端要杀 200 → 必须拒绝。
+        // 防的是：前端 2s 轮询拿到过期 PID + 系统把该 PID 复用给了别的进程，
+        // 照着数字杀就会杀掉无关进程。
+        assert!(verify_pid_matches(100, 100).is_ok());
+        let e = verify_pid_matches(100, 200).unwrap_err();
+        assert!(e.contains("请重试"), "错误信息要告诉用户可重试: {e}");
     }
 
     #[test]

@@ -34,6 +34,8 @@ function menuFlags(s: {
     showOpenInNewWindow: !isOpenAnywhere,
     showWakeInBackground: !isOpenAnywhere,
     showPromoteToForeground: !!background,
+    // 「关闭后台会话」与「转为前台」同一条判据：只对真·后台有意义
+    showTerminateBackground: !!background,
     /** 列表标记：none / self / otherWindow(↗) / background(>_) */
     marker: s.isCurrentHere
       ? "self"
@@ -69,6 +71,7 @@ describe("resolveSessionOpenState — 菜单与标记", () => {
       showOpenInNewWindow: true,
       showWakeInBackground: true,
       showPromoteToForeground: false,
+      showTerminateBackground: false,
       marker: "none",
       clickOpensMirror: false,
     });
@@ -82,6 +85,7 @@ describe("resolveSessionOpenState — 菜单与标记", () => {
     expect(f.showOpenInNewWindow).toBe(false);
     expect(f.showWakeInBackground).toBe(false);
     expect(f.showPromoteToForeground).toBe(false);
+    expect(f.showTerminateBackground).toBe(false);
     expect(f.marker).toBe("self");
     expect(f.clickOpensMirror).toBe(false);
   });
@@ -100,6 +104,7 @@ describe("resolveSessionOpenState — 菜单与标记", () => {
     expect(f.showOpenInNewWindow).toBe(false);
     expect(f.showWakeInBackground).toBe(false);
     expect(f.showPromoteToForeground).toBe(true);
+    expect(f.showTerminateBackground).toBe(true);
     expect(f.marker).toBe("background");
     expect(f.clickOpensMirror).toBe(true);
   });
@@ -120,6 +125,7 @@ describe("resolveSessionOpenState — 菜单与标记", () => {
     expect(before.showPromoteToForeground).toBe(true);
     expect(after.marker).toBe("otherWindow");
     expect(after.showPromoteToForeground).toBe(false);
+    expect(after.showTerminateBackground).toBe(false);
   });
 
   it("没有进程、也没有 GUI 开着 → 不显示任何标记", () => {

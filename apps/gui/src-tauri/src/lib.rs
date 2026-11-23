@@ -915,6 +915,7 @@ pub fn run() {
             wake::wake_session,
             wake::list_running_sessions,
             wake::promote_session_to_foreground,
+            wake::terminate_background_session,
             session_status_report,
             get_session_statuses,
             db_save_plan,
@@ -7167,6 +7168,41 @@ async fn note_get_all_tag_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 「关闭后台会话」依赖 `kill_process_tree` 真能把目标干掉。
+    ///
+    /// 这条测试**真的起一个进程再杀它** —— 这是那个功能里唯一有破坏性的
+    /// 那一步，光靠"代码看着对"不够。用 `bun -e` 起一个不干活的常驻进程
+    /// （与真实会话同样是 bun 跑的），杀完断言它确实没了。
+    #[test]
+    #[cfg(windows)]
+    fn kill_process_tree_really_kills() {
+        use std::process::{Command, Stdio};
+        use std::os::windows::process::CommandExt;
+
+        let mut child = Command::new("bun")
+            .args(["-e", "setTimeout(() => {}, 60000)"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .spawn()
+            .expect("起测试进程失败（需要 bun 在 PATH）");
+        let pid = child.id();
+        assert!(crate::process_alive(pid), "刚起的进程应当是活的");
+
+        crate::kill_process_tree(pid);
+
+        let mut dead = false;
+        for _ in 0..50 {
+            if !crate::process_alive(pid) {
+                dead = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.wait(); // 回收句柄，别留僵尸
+        assert!(dead, "kill_process_tree 之后进程仍然活着（pid={pid}）");
+    }
 
     /// **重复绑定同一工作区必须仍算"首个实例"**（2026-10-21 用户实测
     /// "进入工作区后不自动加载最近会话"）。

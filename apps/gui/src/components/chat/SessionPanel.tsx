@@ -213,6 +213,8 @@ function SessionPanelImpl() {
   /** 「编辑消息」弹窗的目标会话（null = 关闭） */
   const [editTarget, setEditTarget] = useState<{ id: string; title: string } | null>(null);
   const [confirmOpenElsewhere, setConfirmOpenElsewhere] = useState<Session | null>(null);
+  /** 「关闭后台会话」的确认目标（null = 关闭） */
+  const [terminateTarget, setTerminateTarget] = useState<Session | null>(null);
   const [confirmBusySwitch, setConfirmBusySwitch] = useState<Session | null>(null);
   const [batchDeleteCount, setBatchDeleteCount] = useState(0);
   /** 会话搜索：标题 + 文件夹名，简单包含匹配（见 sessionSearch.ts）。 */
@@ -627,13 +629,20 @@ function SessionPanelImpl() {
               action: () => void wakeInBackground(s.id),
             },
           ]),
-      // 后台在跑 → 给一个「转为前台」：开个窗口挂到那个已经在跑的后端上
-      //（不是重新打开 —— 那会被会话锁拒绝）。
+      // 后台在跑 → 两个只对「真·后台」有意义的操作：
+      //   · 转为前台：开个窗口挂到那个已经在跑的后端上（不是重新打开）
+      //   · 关闭后台会话：杀掉那个进程 —— 否则用户只能去任务管理器
+      //     （或被这俩功能逼得关掉整个 GUI）
       ...(bg
         ? [
             {
               label: t("sessions.promoteToForeground"),
               action: () => void promoteToForeground(s.id),
+            },
+            {
+              label: t("sessions.terminateBackground"),
+              action: () => setTerminateTarget(s),
+              danger: true,
             },
           ]
         : []),
@@ -674,6 +683,39 @@ function SessionPanelImpl() {
       );
     }
   }, []);
+
+  /**
+   * 关闭后台会话：杀掉那个进程。
+   *
+   * PID 从**当前快照**重新取，而不是确认框弹开时存下来的 —— 那之间可能有
+   * 几秒，会话重启过的话 PID 就变了。Rust 侧还会再核对一次记录里的 PID，
+   * 防止系统把旧 PID 复用给无关进程后误杀。
+   */
+  const handleTerminateBackground = useCallback(async () => {
+    const target = terminateTarget;
+    if (!target) return;
+    setTerminateTarget(null);
+    const r = findRunning(getRunningSnapshot(), target.id);
+    if (!r) {
+      addStatusMessage(t("sessions.terminateGone"), "info");
+      return;
+    }
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("terminate_background_session", {
+        sessionId: target.id,
+        pid: r.pid,
+      });
+      addStatusMessage(t("sessions.terminateDone", { pid: String(r.pid) }), "info");
+    } catch (e) {
+      addStatusMessage(
+        t("sessions.terminateFailed", {
+          reason: e instanceof Error ? e.message : String(e),
+        }),
+        "warn",
+      );
+    }
+  }, [terminateTarget]);
 
   /**
    * 打开「只读镜像」浮动面板。
@@ -1147,6 +1189,36 @@ function SessionPanelImpl() {
                 style={dialogBtn("var(--semantic-error)", "none", "var(--fg-inverse)")}
               >
                 {t("sessions.openAnyway")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 关闭后台会话确认：会杀掉那个进程，正在跑的回合会中断 */}
+      {terminateTarget && (
+        <div
+          onClick={() => setTerminateTarget(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ backgroundColor: "var(--bg-root)", borderRadius: 8, boxShadow: "0 8px 32px rgba(0,0,0,0.2)", padding: 20, minWidth: 280, maxWidth: 400, fontFamily: "var(--font-sans)" }}>
+            <div style={{ color: "var(--fg-primary)", fontWeight: 600, marginBottom: 8 }}>{t("sessions.terminateTitle")}</div>
+            <div style={{ color: "var(--fg-secondary)", marginBottom: 14 }}>
+              {t("sessions.terminateWarn", {
+                title: terminateTarget.title,
+                pid: String(
+                  findRunning(runningSessions, terminateTarget.id)?.pid ?? "?",
+                ),
+              })}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" onClick={() => setTerminateTarget(null)} style={dialogBtn("var(--bg-root)", "var(--border-medium)", "var(--fg-primary)")}>{t("sessions.cancel")}</button>
+              <button
+                type="button"
+                onClick={() => void handleTerminateBackground()}
+                style={dialogBtn("var(--semantic-error)", "none", "var(--fg-inverse)")}
+              >
+                {t("sessions.terminateConfirm")}
               </button>
             </div>
           </div>
