@@ -1659,9 +1659,19 @@ server.on("error", (err) => {
     log("运行期 server 错误:", err && err.message);
     return;
   }
-  if (err.code === "EADDRINUSE" && !retriedWithSystemPort) {
+  // `EACCES` 也必须退到系统端口 —— Windows 有**系统保留端口段**
+  // （Hyper-V / WSL2 / Docker 的动态范围，`netsh interface ipv4 show excludedportrange
+  // protocol=tcp` 可查），撞上时 Node 报的是 `EACCES: permission denied` 而**不是**
+  // `EADDRINUSE`。只判后者的话启动会直接失败，宿主显示"错误"（2026-11-23 用户实测：
+  // 41000 正好落在保留段 40919–41018 里）。
+  // 这个坑 pointer 插件里也记过一笔，结论相同：别信固定端口，退到 `listen(0)`。
+  if ((err.code === "EADDRINUSE" || err.code === "EACCES") && !retriedWithSystemPort) {
     retriedWithSystemPort = true;
-    log(`端口 ${requestedPort || DEFAULT_PORT} 被占用（多开 GUI 时正常）→ 改用系统分配端口`);
+    log(
+      err.code === "EACCES"
+        ? `端口 ${requestedPort || DEFAULT_PORT} 在系统保留段内（Hyper-V/WSL/Docker）→ 改用系统分配端口`
+        : `端口 ${requestedPort || DEFAULT_PORT} 被占用（多开 GUI 时正常）→ 改用系统分配端口`,
+    );
     server.listen(0, "127.0.0.1");
     return;
   }

@@ -1518,8 +1518,11 @@ server.listen(preferred, "127.0.0.1", () => {
 });
 
 server.on("error", (e) => {
-  // 端口被占：换随机端口再试一次
-  if (e && e.code === "EADDRINUSE" && !started) {
+  // 端口不可用：换系统分配端口再试一次。
+  // `EACCES` 也要认 —— Windows 的系统保留端口段（Hyper-V/WSL2/Docker）会报
+  // `EACCES: permission denied` 而不是 `EADDRINUSE`，只判后者会直接启动失败。
+  // 本插件默认 listen(0)，只有手动设了 SCREENSHOT_PORT 才可能撞上，但一样会挂。
+  if (e && (e.code === "EADDRINUSE" || e.code === "EACCES") && !started) {
     server.listen(0, "127.0.0.1");
   } else {
     log("server error:", e && e.message);
