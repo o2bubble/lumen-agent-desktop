@@ -111,10 +111,18 @@ export function SessionMirrorPanel() {
       // 历史是 `session_messages` 形状，chatReduce 认的是 `session_loaded`
       // （里面带 messages 数组）。包一层复用同一条合并/渲染路径。
       if (msg.type === "session_messages") {
+        // 只喂对话条目。`load_session_messages` 返回的是**原始 transcript 条目**，
+        // 里面混着 queue-operation / file-history-snapshot / last-prompt。
+        // 不过滤的话 mergeSessionMessages 会把它们当成消息 —— 实测
+        // queue-operation（带着用户原话）变成一条"assistant 消息"，
+        // 于是同一个「说 ok」在面板里出现两次（深色卡片 + 蓝色气泡各一）。
+        const messages = (msg.entries ?? []).filter(
+          (e: { type?: string }) => e?.type === "user" || e?.type === "assistant",
+        );
         const { nextState } = chatReduce(stateRef.current, {
           type: "session_loaded",
           session_id: msg.session_id,
-          messages: msg.entries ?? [],
+          messages,
         });
         setState(nextState);
         return;
@@ -207,7 +215,11 @@ export function SessionMirrorPanel() {
         </div>
       )}
 
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+      {/* 不要把 MessageList 套进 overflow:auto 的外层 —— MessageList 自己
+          维护滚动容器并"跟随底部"，外层一旦能滚，滚动就发生在外面，
+          内部的跟随逻辑失效：新消息来了面板不自动往下走（实测踩到，
+          镜像最核心的「实时跟着看」就废了）。 */}
+      <div style={{ flex: 1, minHeight: 0 }}>
         <MessageList messages={state.messages} scrollTarget={null} />
       </div>
     </div>

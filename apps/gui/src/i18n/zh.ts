@@ -307,7 +307,6 @@ const zh = {
     connLocalBadge: "选择后建立",
     tipShortcuts: "按 F1 / {mod}Shift+P 打开命令面板 · 顶部工具栏可切换工作区",
   },
-  sessions: {
   mirror: {
     live: "实时镜像中",
     disconnected: "连接已断开（会话可能已结束）",
@@ -315,6 +314,7 @@ const zh = {
     noTarget: "在会话列表里点一个后台运行的会话即可镜像查看",
     connectFailed: "连不上后台会话（可能已结束）",
   },
+  sessions: {
     openedInNewWindow: "已在新窗口打开会话",
     targetOpened: "新窗口已打开目标会话",
     openFailed: "无法在新窗口打开（server 不可用）",

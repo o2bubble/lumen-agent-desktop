@@ -307,7 +307,6 @@ const en: Locale = {
     connLocalBadge: "Established after selection",
     tipShortcuts: "Press F1 / {mod}Shift+P for the command palette · Switch workspace from the top toolbar",
   },
-  sessions: {
   mirror: {
     live: "Live mirror",
     disconnected: "Disconnected (session may have ended)",
@@ -315,6 +314,7 @@ const en: Locale = {
     noTarget: "Click a running session in the list to mirror it",
     connectFailed: "Cannot reach the background session (it may have ended)",
   },
+  sessions: {
     openedInNewWindow: "Session opened in new window",
     targetOpened: "Target session opened in new window",
     openFailed: "Cannot open in new window (server unavailable)",
