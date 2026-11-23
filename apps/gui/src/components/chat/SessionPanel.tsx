@@ -5,7 +5,7 @@ import { getChatState } from "../../stores/chatStore";
 import { isBackendBusy } from "../../chat/chatReduce";
 import { shouldConfirmSwitch } from "./sessionSwitchGuard";
 import { getSettings, updateSettings, saveSettings } from "../../stores/settingsStore";
-import { useRunningSessions, findRunning, getRunningSnapshot } from "../../stores/runningSessionsStore";
+import { useRunningSessions, findRunning, getRunningSnapshot, resolveSessionOpenState } from "../../stores/runningSessionsStore";
 import { setMirrorTarget } from "./SessionMirrorPanel";
 import { partitionSessions } from "./sessionFavorites";
 import {
@@ -561,13 +561,14 @@ function SessionPanelImpl() {
     //   · 后台无界面进程在跑（running）
     // 只要占了任意一种，「新窗口打开」和「后台唤醒」都没有意义
     //（前者会开第二个界面看同一个会话，后者会撞会话锁）。
-    const isCurrentHere = s.isActive || s.id === chatState.sessionId;
     const elsewhere = getSessionOpenElsewhere(s.id, getSettings().workDir ?? "");
-    const running = findRunning(runningSessions, s.id);
-    // 只有"有进程但没 GUI 报告"才算真·后台。转为前台后 openElsewhere 非空，
-    // 它就是普通 GUI 会话了 —— 不该再给「转为前台」。
-    const bg = running && elsewhere.length === 0 ? running : null;
-    const isOpenAnywhere = isCurrentHere || elsewhere.length > 0 || !!running;
+    // 判定统一走 resolveSessionOpenState（与列表标记共用同一份逻辑，
+    // 避免"标记对了、菜单错了"这种只错一半的情况）。
+    const { isOpenAnywhere, background: bg } = resolveSessionOpenState({
+      isCurrentHere: s.isActive || s.id === chatState.sessionId,
+      elsewhereCount: elsewhere.length,
+      running: findRunning(runningSessions, s.id),
+    });
 
     const items: ContextMenuItem[] = [
       {
@@ -735,20 +736,18 @@ function SessionPanelImpl() {
     const isCurrent = s.isActive || s.id === chatState.sessionId;
     const openElsewhere = getSessionOpenElsewhere(s.id, getSettings().workDir ?? "");
     const elsewhereWorking = openElsewhere.some((e) => e.state === "working");
-    // 本机正在跑这个会话的进程（含「在后台唤醒」的无界面会话）。
-    // 当前会话当然是自己在跑 —— 那种情况已有自己的圆点，不再重复标记。
-    const running = isCurrent ? null : findRunning(runningSessions, s.id);
-    // **真·后台**：有进程，但**没有 GUI 在报告它**。
+    // 打开状态判定走共享函数 —— 与右键菜单同一份逻辑。
+    // bgOnly 是「真·后台」（有进程但没有 GUI 打开着它），只有它才显示
+    // 后台标记、点击才开只读镜像。
     //
-    // 「转为前台」之后，那个会话由一个新 GUI 接管（它走正常的
-    // session_status_report 上报）→ 出现在 openElsewhere 里。
-    // 这时它已经和普通 GUI 会话**平权**了：显示 ↗ 而不是后台标记，
-    // 点击走正常切换流程而不是镜像。
-    //
-    // 判据用 openElsewhere 而不是别的字段：`kind` 在记录里永远是
-    // "interactive"，区分不了 GUI 与无界面，而"有没有 GUI 在报告"
-    // 恰好是这二者的真实差别。
-    const bgOnly = running && openElsewhere.length === 0 ? running : null;
+    // 判据为什么用 openElsewhere 而不是记录里的 `kind`：`kind` 永远是
+    // "interactive"，区分不了 GUI 与无界面；"有没有 GUI 打开着"
+    // 恰好是二者的真实差别。
+    const { background: bgOnly } = resolveSessionOpenState({
+      isCurrentHere: isCurrent,
+      elsewhereCount: openElsewhere.length,
+      running: isCurrent ? null : findRunning(runningSessions, s.id),
+    });
     return (
     <div
       key={s.id}

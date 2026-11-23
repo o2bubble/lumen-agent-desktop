@@ -96,6 +96,41 @@ export function getRunningSnapshot(): RunningSession[] {
   return cache;
 }
 
+/**
+ * 一个会话"现在处于什么打开状态"—— 会话列表的标记与右键菜单都由它决定。
+ *
+ * 抽成纯函数而不是散在组件里，是因为它错一次就同时错两处（标记 + 菜单），
+ * 而且**测试必须测到真正跑的那份代码**，不能手抄一份镜像逻辑。
+ *
+ * ⚠️ `isCurrentHere` 必须参与 `background` 的判定：
+ * 本实例自己的状态被 `sessionStatusStore` 过滤掉了（self 不回灌），
+ * 所以**当前会话的 `elsewhereCount` 恒为 0**。只看 elsewhere 的话，
+ * 一个正摆在眼前的会话会被判成"在后台"，菜单里冒出「转为前台」
+ * （2026-11-23 用户实测报出）。
+ */
+export type SessionOpenState = {
+  /** 本窗口当前显示的会话 */
+  isCurrentHere: boolean;
+  /** 有多少个**其他** GUI 实例开着它 */
+  elsewhereCount: number;
+  /** 本机有没有进程在跑它 */
+  running: RunningSession | null;
+};
+
+export type SessionOpenFlags = {
+  /** 任何形式已打开（含本窗口）—— 决定「新窗口打开」「后台唤醒」是否显示 */
+  isOpenAnywhere: boolean;
+  /** 真·后台：有进程，但**没有任何 GUI 打开着**它 */
+  background: RunningSession | null;
+};
+
+export function resolveSessionOpenState(s: SessionOpenState): SessionOpenFlags {
+  const isOpenAnywhere = s.isCurrentHere || s.elsewhereCount > 0 || !!s.running;
+  const background =
+    s.running && s.elsewhereCount === 0 && !s.isCurrentHere ? s.running : null;
+  return { isOpenAnywhere, background };
+}
+
 /** 某个会话现在的运行状态；没在跑返回 null。 */
 export function findRunning(
   list: RunningSession[],
