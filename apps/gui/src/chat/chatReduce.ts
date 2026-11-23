@@ -624,6 +624,29 @@ export function chatReduce(state: ChatState, msg: WireMessage, ctx: ReduceCtx = 
         error: inner.error,
       });
       break;
+    // 同机另一个 Claude 会话发来的消息（后端注入的，不是用户打的）。
+    //
+    // 为什么单开一个事件类型：正常情况下用户消息由 GUI 自己发出、界面已加过，
+    // 所以 `case "user"` 只处理 tool_result、不往列表里加。跨会话消息没有这个
+    // 前提 —— 没人加过，必须由这里推进来，否则要重载会话才看得见。
+    // （2026-11-23 用户实测：窗口开着时只看到 AI 的回复，不见这条用户消息。）
+    case "cross_session_message": {
+      const from = String(inner.from ?? "");
+      const text = String(inner.text ?? "");
+      // 内容形状与 transcript 里的一致 —— 实时渲染和重载后的渲染
+      // 走同一套解析（MessageItem 里按 <cross-session-message> 识别）。
+      const content =
+        typeof inner.content === "string" && inner.content
+          ? inner.content
+          : `<cross-session-message from="${from}">\n${text}\n</cross-session-message>`;
+      pushMessage({
+        id: `xsession-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        role: "user",
+        content,
+        timestamp: Date.now(),
+      });
+      break;
+    }
     case "user": {
       const content = inner.message?.content;
       if (Array.isArray(content)) {

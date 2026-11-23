@@ -3,6 +3,7 @@ import type { ChatMessage, MetaKind } from "../../stores/chatStore";
 import { dedupTools } from "../../utils/dedupTools";
 import { isDeliverTool } from "../../services/deliverSpec";
 import { DeliverCard } from "./DeliverCard";
+import { CrossSessionMessage, parseCrossSessionMessage } from "./CrossSessionMessage";
 import { parseReferences } from "../../utils/referenceParser";
 import { ReferenceLink } from "./ReferenceLink";
 import { activatePanel } from "../../stores/layoutStore";
@@ -386,6 +387,10 @@ export function MessageItem({ message, animateIn = true }: MessageItemProps) {
   const mdRef = useRef<HTMLDivElement>(null);
   const text = stripSystemReminder(message.content || "");
 
+  // 同机其他会话发来的消息 —— 角色是 user，但**不是用户本人打的**。
+  // 用普通蓝气泡渲染会冒充用户发言，还会把 XML 标签露出来。
+  const crossSession = useMemo(() => parseCrossSessionMessage(text), [text]);;
+
   // Parse references for inline rendering in user messages
   const contentSegments = useMemo(() => {
     const refs = parseReferences(text);
@@ -486,7 +491,7 @@ export function MessageItem({ message, animateIn = true }: MessageItemProps) {
       style={{
         display: "flex",
         flexDirection: "column",
-        alignItems: isUser ? "flex-end" : "flex-start",
+        alignItems: crossSession || !isUser ? "flex-start" : "flex-end",
         marginBottom: 12,
         animation: animateIn ? "msg-fade-in var(--transition-normal)" : "none",
       }}
@@ -725,8 +730,13 @@ export function MessageItem({ message, animateIn = true }: MessageItemProps) {
         );
       })}
 
+      {/* 跨会话来信：走独立卡片，不用用户气泡（否则冒充用户发言 + 漏 XML 标签） */}
+      {crossSession && (
+        <CrossSessionMessage from={crossSession.from} body={crossSession.body} />
+      )}
+
       {/* Message content */}
-      {text && (
+      {text && !crossSession && (
         <div
           style={{
             padding: "8px 14px",

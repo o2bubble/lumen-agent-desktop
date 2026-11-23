@@ -1056,6 +1056,8 @@ const en: Locale = {
   },
 
   message: {
+    crossSessionFrom: "From another session",
+    crossSessionUnknownSender: "Unknown session",
     metaInterrupt: "Interrupted",
     metaInterruptHint: "Where you pressed Esc to interrupt. Claude Code writes this marker to keep the conversation well-formed; it isn't text you typed",
     metaStallWake: "Auto wake",

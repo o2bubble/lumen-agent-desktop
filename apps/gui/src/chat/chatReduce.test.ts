@@ -782,3 +782,36 @@ describe("stream_heartbeat 的语义：还活着 ≠ 有进展", () => {
     expect(r.nextState.backendWaitMs).toBe(0);
   });
 });
+
+// ── 跨会话来信（2026-11-23）──
+//
+// 这类消息由后端注入，不是用户在界面上打的 —— GUI 从来没加过它，
+// 必须由 reducer 推进列表，否则窗口开着时只看到 AI 的回复，
+// 要重载会话才看得见那条用户消息（用户实测）。
+describe("chatReduce — cross_session_message", () => {
+  it("把来信追加成一条 user 消息，内容是 transcript 里的同一形状", () => {
+    const r = reduce({
+      type: "cross_session_message",
+      from: "session-30704",
+      text: "收到，第二次链路测试通过",
+      content: '<cross-session-message from="session-30704">\n收到，第二次链路测试通过\n</cross-session-message>',
+    });
+    expect(r.nextState.messages).toHaveLength(1);
+    const m = r.nextState.messages[0];
+    expect(m.role).toBe("user");
+    expect(m.content).toContain('<cross-session-message from="session-30704">');
+    expect(m.content).toContain("收到，第二次链路测试通过");
+  });
+
+  it("后端没给 content 时按同一规则自己拼（形状必须一致，否则重载后渲染会变）", () => {
+    const r = reduce({ type: "cross_session_message", from: "session-1", text: "hi" });
+    expect(r.nextState.messages[0].content).toBe(
+      '<cross-session-message from="session-1">\nhi\n</cross-session-message>',
+    );
+  });
+
+  it("不影响流式状态（进来的是用户回合，不是 assistant 输出）", () => {
+    const r = reduce({ type: "cross_session_message", from: "session-1", text: "hi" });
+    expect(r.nextState.streaming).toBe(false);
+  });
+});

@@ -1055,6 +1055,8 @@ const zh = {
   },
 
   message: {
+    crossSessionFrom: "来自另一个会话",
+    crossSessionUnknownSender: "未知会话",
     metaInterrupt: "中断标记",
     metaInterruptHint: "这里是你按 Esc 中断的位置。Claude Code 会写入一条这样的标记让对话保持完整，它并不是你打的字",
     metaStallWake: "自动唤醒",
