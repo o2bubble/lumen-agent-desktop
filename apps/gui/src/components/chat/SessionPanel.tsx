@@ -287,6 +287,40 @@ function SessionPanelImpl() {
     }
   }, []);
 
+  /**
+   * 在**后台**接着跑这个会话 —— 不开窗口，用户要的就是"让它继续干活"。
+   *
+   * 想看过程的话自己切过去：它起来后是一个普通的活会话（ListAgents 能看到、
+   * 能给它发消息）。需要审批时请求会投到本窗口弹窗（Rust 挑最近活跃的会话
+   * 当接收方）。
+   *
+   * 同一会话同时只能有一个进程 —— 两个进程写同一份 transcript 会把它写坏。
+   * 已被占用时 Rust 直接报错，这里原样转给用户。
+   */
+  const wakeInBackground = useCallback(async (sessionId: string) => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const workDir = getSettings().workDir ?? "";
+      const r = await invoke<{ pid?: number; originator?: string }>("wake_session", {
+        sessionId,
+        workDir,
+      });
+      addStatusMessage(
+        t("sessions.wakeStarted", { pid: String(r?.pid ?? "?") }),
+        "info",
+      );
+      // 不刷新列表：会话项的内容（id/title/时间）没变，变的只是"多了一个
+      // 活进程"。后台运行状态是另一个待做的展示（读 sessions/<pid>.json）。
+    } catch (e) {
+      addStatusMessage(
+        t("sessions.wakeFailed", {
+          reason: e instanceof Error ? e.message : String(e),
+        }),
+        "warn",
+      );
+    }
+  }, []);
+
   // ── 会话文件夹（设置开关开启时生效；工作区作用域，同收藏）──
   const foldersEnabled = getSettings().sessionFolders ?? false;
   const folderTree: SessionFolderTree = getSettings().sessionFolderTree ?? { folders: [], assignments: {} };
@@ -553,6 +587,12 @@ function SessionPanelImpl() {
       {
         label: t("sessions.openInNewWindow"),
         action: () => void openInNewWindow(s.id),
+      },
+      {
+        // 与「新窗口打开」的区别：那个弹一个界面给你操作，这个**不开界面**，
+        // 直接把会话跑起来继续干活。需要审批时请求会投到本窗口。
+        label: t("sessions.wakeInBackground"),
+        action: () => void wakeInBackground(s.id),
       },
       { separator: true },
       {

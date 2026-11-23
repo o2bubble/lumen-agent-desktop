@@ -39,6 +39,7 @@ mod settings;
 mod plugin_pubkey;
 mod plugin_signature;
 mod skill_hash;
+mod wake;
 
 /// Holds the SQLite connection and the workspace it was opened for.
 struct DbState {
@@ -76,7 +77,7 @@ static IS_FIRST_INSTANCE: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
 
 /// pid 进程是否存活（Windows）。
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -97,7 +98,7 @@ fn process_alive(pid: u32) -> bool {
 /// 走 `process_start_time_ms` 同一套实现 —— 它能区分僵尸进程，且不需要
 /// 为「只是看看活着没有」再写一份 syscall。返回 None（取不到）即当死。
 #[cfg(not(windows))]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     crate::instances::process_start_time_ms(pid).is_some()
 }
 
@@ -888,6 +889,7 @@ pub fn run() {
             is_first_instance,
             notify_sessions_changed,
             notify_settings_changed,
+            wake::wake_session,
             session_status_report,
             get_session_statuses,
             db_save_plan,
@@ -4603,7 +4605,7 @@ fn fix_restart_ide_backend(
 
 // ── IDE backend spawning ──
 
-fn strip_extended_prefix(path: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn strip_extended_prefix(path: &std::path::Path) -> std::path::PathBuf {
     let s = path.to_string_lossy();
     if s.starts_with("\\\\?\\") {
         std::path::PathBuf::from(&s[4..])
@@ -4801,7 +4803,7 @@ fn probe_mcp(port: u16) -> bool {
 /// Build the IDE backend Command for a workspace — does the slow pre-spawn
 /// work (embedded docs, MCP registration + readiness wait, profile, env) on
 /// the spawn thread. The process lifecycle itself lives in backend.rs.
-fn build_ide_backend_command(work_dir: &str) -> Result<Command, String> {
+pub(crate) fn build_ide_backend_command(work_dir: &str) -> Result<Command, String> {
     let script = find_ide_script()?;
     let script = strip_extended_prefix(&script);
     log::info!("Starting IDE backend: {} (CWD={})", script.display(), work_dir);
