@@ -168,6 +168,45 @@ description: "READ THIS BEFORE DRIVING THE DESKTOP — practical, hard-won habit
 **代价**：需要应用跑在可连调试的环境（dev server / CDP 端口）。
 拿不到时再退回截图，但**优先争取 DOM 测量**。
 
+### 估读之外：`scripts/locate.py`（模板匹配）
+
+你从截图里估一个坐标是**主观读数**：没有误差条，估偏了也不知道。
+`scripts/locate.py` 把它变成**可复算的数**（分数、精确位置、有没有歧义）。
+
+```bash
+# ① 从截图裁一块后续要复用的目标（坐标来自你这次估读）
+python scripts/locate.py crop shot.png --rect 700,196,60,20 --out btn.png
+
+# ② 在大图里找它 —— 给出中心点、NCC 分数、原始像素差、是否歧义
+python scripts/locate.py match shot.png --template btn.png --json
+#  → {"found":true,"score":1.0,"mae":0.0,"cx":730,"cy":206, "peaks":[…]}
+
+# ③ 操作后比对（action 到底生效没有）
+python scripts/locate.py diff before.png after.png --json
+#  → {"changed":true,"bbox":{"x":20,"y":18,"w":44,"h":26},"maxDelta":65}
+```
+
+**三个必须知道的事实**（都是实测出来的）：
+
+1. **它不能修正你的估读误差**。裁模板时估偏 20px，模板本身就偏 20px，
+   匹配会精确找回那个偏的位置 —— 自证循环。它的价值从**第二次**开始：
+   重新定位（窗口移动/滚动/换分辨率）、操作校验、以及"我有多确定"。
+
+2. **`score` 高不代表对。** NCC 对亮度线性变换不变：实测微信「发送」按钮，
+   真位置 `MAE=0.00`，两个假位置 `MAE=33.9 / 24.9`，而 NCC 全是 **0.99x**。
+   所以工具给两段判据 —— **NCC 找候选，MAE 验真伪**（默认 MAE ≤ 20）。
+   返回 `"reason":"shape_only"` = 形状像但内容不是（按钮变灰、换主题都会这样）。
+
+3. **`ambiguous: true` 时别直接点。** 画面里有两处内容完全相同的东西
+   （列表里重复的行、并排的两个按钮）—— 先用 `--search` 限定区域排除。
+
+**退出码**：`0` 找到 / `1` 没找到 / `2` 歧义 / `3` 参数或文件错误。
+
+**性能**：1920×1080 全屏搜索约 **240ms**，比一次截图（~1s）便宜得多。
+
+**它替代什么**：以前"点完再截一张、肉眼比对"的循环。`diff` 直接告诉你
+变了多少像素、变在哪 —— 那才是"操作生效了"的证据。
+
 ---
 
 ## 三、先让目标出现：启动程序与找窗口
@@ -582,12 +621,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/window-bounds.ps1 -H
 
 ## 十、辅助脚本
 
-两个脚本都**已设置 DPI 感知**（坐标与截屏插件同一空间），输出为 ASCII。
+这些脚本都**已设置 DPI 感知**（坐标与截屏插件同一空间），输出为 ASCII。
 
 | 脚本 | 用途 |
 |---|---|
 | `scripts/find-window.ps1` | 按进程名/PID 枚举顶层窗口：hwnd、class、标题、**精确 rect**、visible/iconic/zoomed、dpi。多实例分不清时用它 |
 | `scripts/window-bounds.ps1` | 还原（退出最大化/最小化）→ 调整位置尺寸 → 激活到前台 → **打印前后矩形对比** |
+| `scripts/locate.py` | 模板匹配：`crop` 存目标 / `match` 定位（NCC + MAE 双判据 + 歧义检测）/ `diff` 验证操作生效。见第二节 |
 
 ```powershell
 # 1) 先找到目标窗口（多实例时看 rect 区分）
