@@ -44,8 +44,22 @@ import argparse
 import json
 import sys
 
-import numpy as np
-from PIL import Image
+# 依赖只有两个，但**必须真的存在**。缺了就给一条照着能跑的安装命令，
+# 而不是让调用方对着 `ModuleNotFoundError: No module named 'numpy'` 猜。
+#
+# 用 Pillow 而不是 OpenCV：OpenCV 要装 ~40MB 的轮子，而这里只用到
+# 「读图 + 存图 + 转灰度」，Pillow 够了。
+try:
+    import numpy as np
+    from PIL import Image
+except ImportError as _e:
+    _missing = "numpy" if "numpy" in str(_e) else "Pillow"
+    sys.stderr.write(
+        f"缺少依赖: {_missing}\n"
+        f"安装: {sys.executable} -m pip install {_missing}\n"
+        f"两者一起装: {sys.executable} -m pip install numpy Pillow\n"
+    )
+    sys.exit(3)
 
 
 # ── 图像载入 ──────────────────────────────────────────────────────

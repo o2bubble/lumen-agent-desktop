@@ -173,6 +173,19 @@ description: "READ THIS BEFORE DRIVING THE DESKTOP — practical, hard-won habit
 你从截图里估一个坐标是**主观读数**：没有误差条，估偏了也不知道。
 `scripts/locate.py` 把它变成**可复算的数**（分数、精确位置、有没有歧义）。
 
+**依赖：`numpy` + `Pillow`（两个 Python 包）。缺了脚本会自己说，照着它给的命令装：**
+
+```bash
+python scripts/locate.py match shot.png --template btn.png
+#  缺少依赖: numpy
+#  安装: <当前解释器> -m pip install numpy
+#  两者一起装: <当前解释器> -m pip install numpy Pillow
+```
+
+**装之前先确认用哪个解释器** —— 用 `python` 跑就得给**同一个** `python` 装（`python -m pip install ...`，
+不要用裸 `pip`，那可能装到另一个解释器上，然后脚本还是找不到）。
+首次使用前建议先跑一次 `python -c "import numpy, PIL; print('ok')"` 确认。
+
 ```bash
 # ① 从截图裁一块后续要复用的目标（坐标来自你这次估读）
 python scripts/locate.py crop shot.png --rect 700,196,60,20 --out btn.png
