@@ -163,7 +163,7 @@ def find_peaks(score_map, template_shape, top_k=5, suppress_ratio=0.5):
 
 
 def pixel_mae(image, template, x, y):
-    """该位置与模板的**原始像素**平均绝对差。
+    """该位置与模板的像素差。返回 `(raw, demeaned, brightness_offset)`。
 
     ## 为什么 NCC 高分还不够（实测教训）
 
@@ -172,12 +172,32 @@ def pixel_mae(image, template, x, y):
     实测微信「发送」按钮：真位置 MAE=0.00，两个假位置 MAE=33.9 / 24.9，
     NCC 全都是 0.99x —— 光看 NCC 分不出真假。
 
-    所以两段式：NCC 负责**找候选**（抗亮度变化），
-    MAE 负责**验真伪**（区分"同一个像素"和"形状像"）。
+    ## 为什么主判据用 **去均值** MAE 而不是原始 MAE（2026-11-24 实测）
+
+    原始 MAE 对**全局亮度变化**过敏 —— 用户换个主题（整屏变亮/变暗），
+    所有匹配都会因 MAE 超标而失败，而那明明是同一个元素。
+
+    扣除整体亮度差再比，四种情形的实测值：
+
+    | 场景 | 原始 MAE | 去均值 MAE |
+    |---|---|---|
+    | 真位置 | 0.00 | 0.00 |
+    | 主题变化（整体 +20 亮度） | 20.00（会误杀） | **0.00** |
+    | 形状像的假位置 A | 33.93 | **47.78** |
+    | 形状像的假位置 B | 24.91 | **35.08** |
+
+    去均值在**两个方向上都更好**：主题切换不再误杀，
+    形状相似的假位置反而被推得更高、更容易拒掉。
+
+    原始 MAE 仍然输出（诊断用）：它和 `brightnessOffset` 一起能说明
+    "分数低是因为变亮了，还是因为内容真的不同"。
     """
     th, tw = template.shape
     win = image[y:y + th, x:x + tw]
-    return float(np.abs(win - template).mean())
+    raw = float(np.abs(win - template).mean())
+    offset = float(win.mean() - template.mean())
+    demeaned = float(np.abs((win - offset) - template).mean())
+    return raw, demeaned, offset
 
 
 # ── 子命令 ────────────────────────────────────────────────────────
@@ -206,16 +226,22 @@ def cmd_match(args):
         return 1
 
     th, tw = template.shape
-    # 第二段：给每个候选算原始像素 MAE（区分"同一个像素"与"形状像"）
+    # 第二段：给每个候选算像素差。主判据是**去均值** MAE（对主题/亮度变化免疫），
+    # 原始 MAE 与亮度差一并输出，用于诊断"到底是哪里不像"。
     for p in peaks:
-        p["mae"] = pixel_mae(image, template, p["x"], p["y"])
+        raw, demeaned, offset = pixel_mae(image, template, p["x"], p["y"])
+        p["mae"] = demeaned          # 判据用去均值
+        p["maeRaw"] = raw            # 诊断用
+        p["brightnessOffset"] = offset
 
     best = peaks[0]
     result = {
-        # found 要求两段都过：NCC 够高**并且**像素真的一致
+        # found 要求两段都过：NCC 够高**并且**形状真的一致（去均值后）
         "found": best["score"] >= args.threshold and best["mae"] <= args.max_mae,
         "score": round(best["score"], 4),
         "mae": round(best["mae"], 2),
+        "maeRaw": round(best["maeRaw"], 2),
+        "brightnessOffset": round(best["brightnessOffset"], 2),
         "x": best["x"] + ox,
         "y": best["y"] + oy,
         "w": tw,
@@ -227,7 +253,8 @@ def cmd_match(args):
         "maxMae": args.max_mae,
         "peaks": [
             {"x": p["x"] + ox, "y": p["y"] + oy,
-             "score": round(p["score"], 4), "mae": round(p["mae"], 2)}
+             "score": round(p["score"], 4), "mae": round(p["mae"], 2),
+             "maeRaw": round(p["maeRaw"], 2)}
             for p in peaks
         ],
     }
@@ -245,7 +272,8 @@ def cmd_match(args):
             result["ambiguous"] = True
             result["ambiguousWith"] = [
                 {"x": p["x"] + ox, "y": p["y"] + oy,
-                 "score": round(p["score"], 4), "mae": round(p["mae"], 2)}
+                 "score": round(p["score"], 4), "mae": round(p["mae"], 2),
+                 "maeRaw": round(p["maeRaw"], 2)}
                 for p in rivals
             ]
     elif best["score"] >= args.threshold:
@@ -256,7 +284,8 @@ def cmd_match(args):
         print(json.dumps(result, ensure_ascii=False))
     else:
         status = "找到" if result["found"] else ("形状像但内容不同" if result.get("reason") == "shape_only" else "没找到")
-        print(f"{status} NCC={result['score']} MAE={result['mae']} "
+        diag = "" if abs(result["brightnessOffset"]) < 1 else f" 亮度差={result['brightnessOffset']:+.1f}"
+        print(f"{status} NCC={result['score']} MAE={result['mae']}{diag} "
               f"中心=({result['cx']},{result['cy']}) 框=({result['x']},{result['y']},{tw},{th})")
         if result.get("ambiguous"):
             print(f"  ⚠ 有 {len(result['ambiguousWith'])} 处内容完全相同的位置，先确认再点")
