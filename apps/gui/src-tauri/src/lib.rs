@@ -1476,6 +1476,16 @@ fn list_plugin_manifests(app: tauri::AppHandle) -> Result<serde_json::Value, Str
         if name.starts_with('.') {
             continue; // 隐藏目录跳过
         }
+        // 备份目录不是插件：`computer-use.bak-0.1.7` 里的 plugin.json 与正常
+        // 插件**同名**但版本旧。当成插件读会带来两个问题：
+        //   ① 插件列表出现重复项（同名两条）
+        //   ② 自动更新误判"有新版本"，而安装只覆盖正常目录 → 每次启动都报
+        //      "已更新"、实际什么都没变（2026-11-24 用户报的那个循环）
+        // 前端 `pickUpdateCandidates` 也做了同名去重（不依赖磁盘干净），
+        // 这里过滤是为了列表本身不出现噪音。
+        if name.contains(".bak") {
+            continue;
+        }
         let manifest_path = dir.join("plugin.json");
         let Ok(contents) = std::fs::read_to_string(&manifest_path) else {
             continue; // 缺 plugin.json → 跳过(前端容错同名逻辑)

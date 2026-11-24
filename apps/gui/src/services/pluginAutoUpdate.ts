@@ -84,7 +84,25 @@ export function pickUpdateCandidates(
   const marketBySlug = new Map(market.map((p) => [p.slug, p]));
   const out: UpdateCandidate[] = [];
 
+  // 同一个 pluginName 只按**版本最高**的那条判定。
+  //
+  // 为什么需要：插件目录里可能同时存在同名条目 —— 备份目录
+  // （`computer-use.bak-0.1.7`）里的 plugin.json 与正常插件**同名**但版本旧。
+  // 不过这一步的话，备份会被当成"有更新"，而安装只会覆盖正常的那个目录，
+  // 备份永远停在旧版本 → **每次启动都报"已更新"，实际什么都没变**。
+  // （2026-11-24 用户报「每次进去都提示更新」，就是这个循环。）
+  //
+  // 用 Map 的插入顺序保住"已装顺序"：第一次见到某个 name 时占位，
+  // 之后只在遇到更高版本时原地替换（位置不变）。
+  const newestByName = new Map<string, InstalledPluginInfo>();
   for (const inst of installed) {
+    const cur = newestByName.get(inst.name);
+    if (!cur || isPluginUpdateAvailable(cur.version, inst.version)) {
+      newestByName.set(inst.name, inst);
+    }
+  }
+
+  for (const inst of newestByName.values()) {
     // ③ AI 指导类：永不自动更新
     if (inst.installType === "ai-guided") continue;
     // 本机平台不支持的：不更新（装了也跑不起来）

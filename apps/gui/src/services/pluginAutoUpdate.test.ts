@@ -111,4 +111,64 @@ describe("pickUpdateCandidates", () => {
     );
     expect(out.map((c) => c.slug)).toEqual(["c", "a", "b"]);
   });
+
+  // ── 同名条目的去重（2026-11-24 用户报「每次进去都提示更新」）──
+  //
+  // 插件目录里可能有备份（`computer-use.bak-0.1.7`），它的 plugin.json 与正常
+  // 插件同名但版本旧。不过滤的话：备份被当成"有更新" → 安装只覆盖正常目录
+  // （本来就是新版）→ 备份永远旧 → **每次启动都报更新过，实际没变**。
+  describe("同名插件（如 .bak 备份目录）", () => {
+    it("备份在前：按最高版本判定，不产生候选", () => {
+      expect(
+        pickUpdateCandidates(
+          [inst("computer-use", "0.1.7"), inst("computer-use", "0.1.10")],
+          [{ slug: "computer-use", version: "0.1.10" }],
+          "windows",
+        ),
+      ).toEqual([]);
+    });
+
+    it("正常目录在前：同样是空（顺序不能影响结果）", () => {
+      expect(
+        pickUpdateCandidates(
+          [inst("computer-use", "0.1.10"), inst("computer-use", "0.1.7")],
+          [{ slug: "computer-use", version: "0.1.10" }],
+          "windows",
+        ),
+      ).toEqual([]);
+    });
+
+    it("两条都旧 → 只产生一个候选，from 取较高的那个", () => {
+      const out = pickUpdateCandidates(
+        [inst("x", "0.1.0"), inst("x", "0.2.0")],
+        [{ slug: "x", version: "0.3.0" }],
+        "windows",
+      );
+      expect(out).toHaveLength(1);
+      expect(out[0]).toEqual({ slug: "x", fromVersion: "0.2.0", toVersion: "0.3.0" });
+    });
+
+    it("正常目录已最新、备份更旧 → 不更新（就是这个 bug 的真实场景）", () => {
+      expect(
+        pickUpdateCandidates(
+          [inst("config-export", "0.4.1"), inst("config-export", "0.3.0")],
+          [{ slug: "config-export", version: "0.4.1" }],
+          "windows",
+        ),
+      ).toEqual([]);
+    });
+
+    it("去重后仍保持已装顺序", () => {
+      const out = pickUpdateCandidates(
+        [inst("c", "0.1.0"), inst("a", "0.1.0"), inst("c", "0.0.9"), inst("b", "0.1.0")],
+        [
+          { slug: "a", version: "0.2.0" },
+          { slug: "b", version: "0.2.0" },
+          { slug: "c", version: "0.2.0" },
+        ],
+        "windows",
+      );
+      expect(out.map((x) => x.slug)).toEqual(["c", "a", "b"]);
+    });
+  });
 });
