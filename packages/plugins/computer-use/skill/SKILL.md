@@ -636,6 +636,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/window-bounds.ps1 -H
 
 这些脚本都**已设置 DPI 感知**（坐标与截屏插件同一空间），输出为 ASCII。
 
+**依赖情况**：两个 `.ps1` 只用 Windows 自带 PowerShell + 系统 DLL（P/Invoke），
+**不需要安装任何东西**；`locate.py` 需要 `numpy` + `Pillow`，见第二节。
+
 | 脚本 | 用途 |
 |---|---|
 | `scripts/find-window.ps1` | 按进程名/PID 枚举顶层窗口：hwnd、class、标题、**精确 rect**、visible/iconic/zoomed、dpi。多实例分不清时用它 |
