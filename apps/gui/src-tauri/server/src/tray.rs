@@ -333,6 +333,37 @@ struct DynamicItems {
     /// 「关闭所有实例窗口」—— 有实例时可用、没实例时置灰。
     /// 必须每帧重建：`muda` 的 MenuItem 不是 Send，拿不到就改不了 enabled。
     kill_all: Option<muda::MenuItem>,
+    /// 上一帧菜单内容的指纹。相同就**跳过重建**（见 `menu_signature`）。
+    last_signature: Option<String>,
+    /// 重建次数。**仅测试用** —— 断言「内容没变时真的跳过了」。
+    ///
+    /// 为什么不能靠"菜单项数"来验：重建会 drain 再 insert，项数前后一样，
+    /// 那种断言即使 bug 还在也会绿。
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+/// 菜单内容的指纹 —— 一样就不需要重建。
+///
+/// ## 为什么不能无脑每帧重建（2026-11-24 用户反馈「实例开多了切不到前台」）
+///
+/// 重建 = 把动态项全部 `remove` 再 `prepend`。**菜单正显示着的时候这么做，
+/// Windows 会把点击投递给已经销毁的菜单项** —— 表现就是用户点了
+/// 「切换到前台」毫无反应，而 GUI 侧日志里连一条记录都没有（消息根本没发出）。
+/// 实例越多重建越慢，撞上这个窗口期的概率越大。
+///
+/// 现在只有内容真的变了才重建：有实例时倒计时不出现，`instances` 一变一帧，
+/// 菜单开着的时候基本不会再被搅动。
+fn menu_signature(state: &TrayMenuState) -> String {
+    let mut s = String::new();
+    for rec in &state.instances {
+        s.push_str(&rec.pid.to_string());
+        s.push('|');
+        s.push_str(&instance_label(rec));
+        s.push('\n');
+    }
+    s.push_str(&format!("idle={:?}", state.idle_remaining_secs));
+    s
 }
 
 /// 处理一条消息（或一次 channel 更新）。返回 false = 该退出了。
@@ -373,6 +404,17 @@ fn pump_one_message(
 #[cfg(windows)]
 fn rebuild(menu: &muda::Menu, dyn_items: &mut DynamicItems, state: TrayMenuState) {
     use muda::{MenuItem, Submenu};
+
+    // 内容没变就别动菜单 —— 菜单打开期间重建会吞掉点击（见 menu_signature）
+    let sig = menu_signature(&state);
+    if dyn_items.last_signature.as_deref() == Some(sig.as_str()) {
+        return;
+    }
+    dyn_items.last_signature = Some(sig);
+    #[cfg(test)]
+    {
+        dyn_items.rebuilds += 1;
+    }
 
     // 先摘掉上一帧的全部动态项（漏一个就会叠加，见 DynamicItems 的注释）
     for (_pid, sub) in dyn_items.instances.drain() {
@@ -622,6 +664,52 @@ mod tests {
         let hits = joined.matches("自动退出").count();
         assert_eq!(hits, 1, "倒计时项恒为一条，且显示最新时间:\n{joined}");
         assert!(joined.contains("1分58秒"), "应显示最后一次的剩余时间:\n{joined}");
+    }
+
+    /// **内容没变就不重建** —— 菜单打开期间重建会吞掉点击。
+    ///
+    /// 2026-11-24 用户反馈「实例开多了，托盘里切不到前台」。托盘原来每 2 秒
+    /// 无条件 remove + prepend，菜单正显示时点击会投给已销毁的项；
+    /// 实例越多重建越慢，撞上的概率越大。修法是内容不变就不动菜单。
+    #[cfg(windows)]
+    #[test]
+    fn identical_state_does_not_rebuild() {
+        use muda::Menu;
+        let menu = Menu::new();
+        let mut dyns = DynamicItems::default();
+        let state = || TrayMenuState {
+            instances: vec![rec(7001, "C:/a"), rec(7002, "C:/b")],
+            idle_remaining_secs: None,
+        };
+
+        rebuild(&menu, &mut dyns, state());
+        let sig_after_first = dyns.last_signature.clone();
+        assert_eq!(dyns.rebuilds, 1, "第一次必须重建");
+
+        // 第二次：完全相同的状态 → 应直接返回，不做任何 remove/prepend。
+        // 用重建计数器断言 —— 菜单项数在"重建"和"跳过"两种情况下都一样，
+        // 拿它做判据抓不到这个 bug。
+        rebuild(&menu, &mut dyns, state());
+        assert_eq!(dyns.rebuilds, 1, "相同状态必须跳过重建（否则菜单打开时点击会被吞）");
+        assert_eq!(dyns.last_signature, sig_after_first, "相同状态不该改变签名");
+
+        // 有变化 → 必须重建（新实例出现）
+        rebuild(&menu, &mut dyns, TrayMenuState {
+            instances: vec![rec(7001, "C:/a"), rec(7002, "C:/b"), rec(7003, "C:/c")],
+            idle_remaining_secs: None,
+        });
+        assert_ne!(dyns.last_signature, sig_after_first, "内容变了签名必须变");
+        assert!(menu_text(&menu).contains("c"), "新实例应出现在菜单里");
+    }
+
+    /// 签名对"标签变化"也要敏感 —— 同一个 pid 换了工作区，菜单项文字要更新。
+    #[test]
+    fn signature_changes_when_label_changes() {
+        let a = TrayMenuState { instances: vec![rec(7001, "C:/a")], idle_remaining_secs: None };
+        let b = TrayMenuState { instances: vec![rec(7001, "C:/b")], idle_remaining_secs: None };
+        let c = TrayMenuState { instances: vec![rec(7001, "C:/a")], idle_remaining_secs: None };
+        assert_ne!(menu_signature(&a), menu_signature(&b), "同 pid 不同工作区要重建");
+        assert_eq!(menu_signature(&a), menu_signature(&c), "完全相同应稳定");
     }
 
     /// 有实例时**绝不**显示倒计时 —— 即使 server 自己一个 GUI 都没连。
