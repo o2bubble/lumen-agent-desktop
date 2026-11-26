@@ -2,7 +2,7 @@ import type { IconKey, LayoutNode, SplitNode, TabGroup, TabInstance, FloatingWin
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
-import { getPanel } from "./panelRegistry";
+import { getPanel, type PanelArea } from "./panelRegistry";
 // ── 默认布局树 — 替换旧的固定四槽位 ──
 
 function pt(panelId: string): string {
@@ -700,12 +700,37 @@ const DEFAULT_PANEL_GROUPS: Record<string, string> = {
   "plugin-market-detail": "editor-area",
 };
 
-/** 面板是否已打开：tree/floating/tauri 中存在 tab 且所在组未隐藏 */
+/** 面板声明的区域 → 布局树里的组 id。`floating` 不在这张表里（走浮窗）。 */
+const AREA_TO_GROUP: Record<Exclude<PanelArea, "floating">, string> = {
+  sidebar: "sidebar-left",
+  center: "editor-area",
+  bottom: "bottom-panel",
+};
+
+/** 面板所在的浮窗（没有则 null）。 */
+function findFloatingByPanelId(panelId: string): FloatingWindow | null {
+  for (const fp of floatingPanels) {
+    if (fp.group.tabs.some((t) => t.panelId === panelId)) return fp;
+  }
+  return null;
+}
+
+/** 面板是否已打开：布局树 / 浮窗 / 原生窗口里存在 tab 且所在组未隐藏。
+ *
+ *  ⚠️ 早先只查布局树 —— 浮动形态的面板在工具栏下拉里永远显示「未打开」，
+ *  点一下会**再开一个**。插件能声明默认浮动之后这个洞就会常被踩到。 */
 export function isPanelOpenInTree(panelId: string): boolean {
   const found = findTabByPanelId(getTree(), panelId);
-  if (!found) return false;
-  const g = findGroup(getTree(), found.groupId);
-  return g ? g.visibility !== "hidden" : true;
+  if (found) {
+    const g = findGroup(getTree(), found.groupId);
+    return g ? g.visibility !== "hidden" : true;
+  }
+  const fp = findFloatingByPanelId(panelId);
+  if (fp) return fp.group.visibility !== "hidden";
+  for (const tw of tauriWindows) {
+    if (findTabByPanelId(tw.group, panelId)) return tw.group.visibility !== "hidden";
+  }
+  return false;
 }
 
 /** 切换面板开关（Toolbar 面板下拉 & 命令面板共用）：
@@ -724,6 +749,12 @@ export function togglePanelInTree(panelId: string): boolean {
     }
     return true;
   }
+  // 浮窗形态：开着就整个关掉（与树里的「再点一次收起」同语义）
+  const fp = findFloatingByPanelId(panelId);
+  if (fp) {
+    removeFloatingPanel(fp.id);
+    return true;
+  }
   return openPanelInTree(panelId);
 }
 
@@ -739,7 +770,49 @@ export function openPanelInTree(panelId: string): boolean {
     setActiveTab(existing.groupId, existing.tabId);
     return true;
   }
-  const targetGroupId = DEFAULT_PANEL_GROUPS[panelId] || "sidebar-left";
+  // 已在浮窗里 → 激活并置顶，不另开一个
+  const existingFloat = findFloatingByPanelId(panelId);
+  if (existingFloat) {
+    existingFloat.group.visibility = "expanded";
+    const t = existingFloat.group.tabs.find((x) => x.panelId === panelId);
+    if (t) existingFloat.group.activeTabId = t.id;
+    bringFloatingToFront(existingFloat.id);
+    return true;
+  }
+
+  // 落点优先级：面板自己声明 > 宿主内置硬编码表 > 侧边栏。
+  // 插件面板声明 `defaultArea: "center"` 就是靠这一步离开侧边栏的。
+  if (panel.defaultArea === "floating") {
+    const size = panel.defaultSize ?? { width: 560, height: 460 };
+    // 非浏览器上下文（单测在 node 里跑）没有 window —— 用视口兜底值，
+    // 否则这里会 ReferenceError 把整个打开流程炸掉。
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const w = Math.min(size.width, Math.max(320, vw - 80));
+    const h = Math.min(size.height, Math.max(240, vh - 80));
+    addFloatingPanel(
+      {
+        type: "group",
+        id: `float-${crypto.randomUUID()}`,
+        tabs: [{
+          id: `tab-${panelId}-${crypto.randomUUID().slice(0, 8)}`,
+          panelId,
+          title: panel.title,
+          icon: panel.icon,
+        }],
+        activeTabId: "",
+        tabStyle: "tabs",
+      },
+      Math.max(20, (vw - w) / 2),
+      Math.max(20, (vh - h) / 2),
+      w, h,
+    );
+    return true;
+  }
+
+  // 上面已把 floating 分支 return 掉，这里的类型只剩三种停靠区
+  const areaGroup = panel.defaultArea ? AREA_TO_GROUP[panel.defaultArea] : undefined;
+  const targetGroupId = areaGroup || DEFAULT_PANEL_GROUPS[panelId] || "sidebar-left";
   const target = findGroup(getTree(), targetGroupId) ?? findFirstGroup(getTree());
   if (!target) return false;
   addTab(target.id, {

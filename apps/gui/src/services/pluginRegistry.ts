@@ -8,6 +8,7 @@
 
 // 类型专用导入（shortcuts 不反向依赖本模块，无环）
 import type { PluginHotkeyDecl } from "./shortcuts";
+import type { PanelArea } from "../stores/panelRegistry";
 
 // ─── 类型（PRD §5 plugin.json）───
 
@@ -38,6 +39,10 @@ export interface PluginPanel {
   content?: PluginContent;
   /** 关联的后台进程 id（manifest processes[].id）——iframe URL 注入 ?port=<进程端口> */
   process?: string;
+  /** 首次打开落在哪个区域。缺省 sidebar（见 PanelArea）。 */
+  defaultArea?: PanelArea;
+  /** defaultArea=floating 时的初始尺寸。缺省 560×460。 */
+  defaultSize?: { width: number; height: number };
 }
 
 export interface PluginCommand {
@@ -423,6 +428,24 @@ export function parseFileTypes(raw: unknown, panels: PluginPanel[]): PluginFileT
   return out;
 }
 
+const PANEL_AREAS: readonly PanelArea[] = ["sidebar", "center", "bottom", "floating"];
+
+function parsePanelArea(v: unknown): PanelArea | undefined {
+  return typeof v === "string" && (PANEL_AREAS as readonly string[]).includes(v)
+    ? (v as PanelArea)
+    : undefined;
+}
+
+/** 浮窗初始尺寸：两个数都得是正数且合理，否则整份忽略（不半信半疑）。 */
+function parsePanelSize(v: unknown): { width: number; height: number } | undefined {
+  if (!isRecord(v)) return undefined;
+  const w = v.width, h = v.height;
+  if (typeof w !== "number" || typeof h !== "number") return undefined;
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return undefined;
+  if (w < 200 || h < 150 || w > 4000 || h > 3000) return undefined;
+  return { width: Math.round(w), height: Math.round(h) };
+}
+
 function parsePanels(raw: unknown): PluginPanel[] | null {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) return null;
@@ -438,6 +461,10 @@ function parsePanels(raw: unknown): PluginPanel[] | null {
       id,
       title,
       panelKind,
+      // 非法值静默忽略（退回默认 sidebar），**不让整个 manifest 失败** ——
+      // 这个字段是后加的，写错一个词不该让整个插件都装不上。
+      defaultArea: parsePanelArea(p.defaultArea),
+      defaultSize: parsePanelSize(p.defaultSize),
       views: Array.isArray(p.views)
         ? (p.views as unknown[]).filter(isRecord).map((v) => ({
             id: asString(v.id) ?? `${id}.view`,

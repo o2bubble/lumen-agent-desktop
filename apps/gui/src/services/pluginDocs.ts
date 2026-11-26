@@ -31,7 +31,13 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 
 字段要点:
 - pluginName: 必填非空，决定安装目录名与全部命名空间（plugin:<name>:<id> 前缀）
-- contributes 全部可选；panels[].panelKind ∈ in-main | floating（第一版等价，均可开浮窗）
+- contributes 全部可选；panels[].panelKind ∈ in-main | floating（目前两者都出现在工具栏下拉，
+  是否浮动由 defaultArea 决定）
+- panels[].defaultArea（可选）∈ sidebar | center | bottom | floating —— **首次打开落在哪**，
+  缺省 sidebar。内容宽的面板（表格 / 编辑器 / 画布）请显式声明 center，
+  否则会挤在 240px 的侧边栏里。只影响首次打开，用户拖过之后以实际位置为准。
+- panels[].defaultSize（可选）{ "width": 900, "height": 600 } —— 仅 defaultArea=floating 时有效，
+  缺省 560×460，会被视口夹住
 - contributes.events 只接受 GUI Events 枚举值（如 chat.stateChanged, backend.stateChanged），
   未知名被静默忽略
 - contributes.skills（可选）: [{ "name": "my-skill", "path": "skill" }] ——

@@ -304,6 +304,49 @@ describe("aggregateRuntimePaths — PATH 聚合纯函数", () => {
 
 // ── GV-T1: content 声明解析（iframe 内容源）──
 
+describe("parsePluginManifest — 面板默认落点声明", () => {
+  const withPanel = (extra: Record<string, unknown>) => JSON.stringify({
+    pluginName: "probe", version: "0.1.0",
+    contributes: { panels: [{ id: "p", title: "P", panelKind: "in-main", ...extra }] },
+  });
+  const panelOf = (json: string) => {
+    const r = parsePluginManifest(json, "probe");
+    if (!r.ok) throw new Error("manifest not ok: " + r.error);
+    return r.manifest.contributes.panels[0];
+  };
+
+  it("接受四个合法区域", () => {
+    for (const area of ["sidebar", "center", "bottom", "floating"]) {
+      expect(panelOf(withPanel({ defaultArea: area })).defaultArea).toBe(area);
+    }
+  });
+
+  it("非法值静默忽略，退回 undefined（= sidebar），**不让整个 manifest 失败**", () => {
+    // 这个字段是后加的；写错一个词不该让插件装不上
+    const json = withPanel({ defaultArea: "middle" });
+    const r = parsePluginManifest(json, "probe");
+    expect(r.ok).toBe(true);
+    expect(panelOf(json).defaultArea).toBeUndefined();
+  });
+
+  it("尺寸：正常值保留", () => {
+    expect(panelOf(withPanel({ defaultArea: "floating", defaultSize: { width: 900, height: 600 } })).defaultSize)
+      .toEqual({ width: 900, height: 600 });
+  });
+
+  it("尺寸：不合理值整份丢弃（不半信半疑）", () => {
+    for (const bad of [
+      { width: 50, height: 600 },        // 太窄
+      { width: 900, height: 50 },        // 太扁
+      { width: 99999, height: 600 },     // 太大
+      { width: "900", height: 600 },     // 类型错
+      { width: 900 },                    // 缺一半
+    ]) {
+      expect(panelOf(withPanel({ defaultArea: "floating", defaultSize: bad })).defaultSize).toBeUndefined();
+    }
+  });
+});
+
 describe("parsePluginManifest — content 声明", () => {
   const withContent = (content: unknown) => JSON.stringify({
     pluginName: "git-viewer", version: "0.1.0",

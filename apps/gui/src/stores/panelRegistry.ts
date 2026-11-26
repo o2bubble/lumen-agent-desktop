@@ -10,6 +10,17 @@ export interface PanelView {
   render: () => ReactNode;
 }
 
+/**
+ * 面板打开时**默认落在哪**。
+ *
+ * 之前这个决定是硬编码的（`DEFAULT_PANEL_GROUPS`），插件不在表里就一律塞
+ * 侧边栏 —— 内容宽的面板（表格、编辑器）挤在 240px 里根本没法看。
+ *
+ * 由面板定义自己声明，打开逻辑照办；用户拖走后以用户的实际位置为准
+ * （这里只影响**首次打开**）。
+ */
+export type PanelArea = "sidebar" | "center" | "bottom" | "floating";
+
 export interface PanelDefinition {
   id: string;
   title: string;
@@ -18,6 +29,10 @@ export interface PanelDefinition {
   views: PanelView[];
   /** If false, hidden from toolbar PanelDropdown — managed by the system (e.g. Settings, AskQuestion) */
   userManaged?: boolean;
+  /** 首次打开落在哪。缺省：内置面板走 DEFAULT_PANEL_GROUPS，插件走 "sidebar"。 */
+  defaultArea?: PanelArea;
+  /** `defaultArea: "floating"` 时的初始尺寸（像素）。缺省 560×460。 */
+  defaultSize?: { width: number; height: number };
 }
 
 const panels = new Map<string, PanelDefinition>();

@@ -7,8 +7,12 @@
   "icon": "grid3x3",
   "category": "tool",
   "installType": "standard",
-  "dependencies": ["nodejs"],
-  "platforms": ["windows"],
+  "dependencies": [
+    "nodejs"
+  ],
+  "platforms": [
+    "windows"
+  ],
   "contributes": {
     "panels": [
       {
@@ -16,8 +20,16 @@
         "title": "数据库工作台",
         "panelKind": "in-main",
         "userManaged": true,
-        "content": { "type": "html", "src": "panel.html" },
-        "process": "dbx-server"
+        "content": {
+          "type": "html",
+          "src": "panel.html"
+        },
+        "process": "dbx-server",
+        "defaultArea": "center",
+        "defaultSize": {
+          "width": 1000,
+          "height": 680
+        }
       }
     ],
     "commands": [],
@@ -39,18 +51,37 @@
         "description": "Save a new database connection. The password is encrypted at rest by the bundled engine and never echoed back. For file-based databases (sqlite/duckdb) put the file path in `host` and leave port at 0 — the file must already exist.",
         "inputSchema": {
           "type": "object",
-          "required": ["name", "dbType"],
+          "required": [
+            "name",
+            "dbType"
+          ],
           "properties": {
-            "name": { "type": "string", "description": "Display name, e.g. \"local dev postgres\"." },
+            "name": {
+              "type": "string",
+              "description": "Display name, e.g. \"local dev postgres\"."
+            },
             "dbType": {
               "type": "string",
               "description": "Engine id as understood by DBX, e.g. postgres, mysql, sqlite, redis, mongodb, clickhouse, sqlserver, oracle, duckdb."
             },
-            "host": { "type": "string", "description": "Hostname, IP, or — for file-based engines — the absolute file path." },
-            "port": { "type": "integer", "description": "Port. 0 for file-based engines." },
-            "username": { "type": "string" },
-            "password": { "type": "string" },
-            "database": { "type": "string", "description": "Default database/schema name (ignored by file-based engines)." }
+            "host": {
+              "type": "string",
+              "description": "Hostname, IP, or — for file-based engines — the absolute file path."
+            },
+            "port": {
+              "type": "integer",
+              "description": "Port. 0 for file-based engines."
+            },
+            "username": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string",
+              "description": "Default database/schema name (ignored by file-based engines)."
+            }
           },
           "additionalProperties": false
         }
@@ -61,9 +92,14 @@
         "description": "Delete a saved connection by id. The stored password is removed with it.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId"],
+          "required": [
+            "connectionId"
+          ],
           "properties": {
-            "connectionId": { "type": "string", "description": "id from dbx_list_sources." }
+            "connectionId": {
+              "type": "string",
+              "description": "id from dbx_list_sources."
+            }
           },
           "additionalProperties": false
         }
@@ -74,9 +110,13 @@
         "description": "List the databases/schemas visible on a connection.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId"],
+          "required": [
+            "connectionId"
+          ],
           "properties": {
-            "connectionId": { "type": "string" }
+            "connectionId": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         }
@@ -87,10 +127,16 @@
         "description": "List tables (and views) in a database. Omit `database` to use the connection default.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId"],
+          "required": [
+            "connectionId"
+          ],
           "properties": {
-            "connectionId": { "type": "string" },
-            "database": { "type": "string" }
+            "connectionId": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         }
@@ -101,12 +147,23 @@
         "description": "Show the columns, types, nullability and keys of one table — read this before writing a query so you use real column names instead of guessing.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId", "table"],
+          "required": [
+            "connectionId",
+            "table"
+          ],
           "properties": {
-            "connectionId": { "type": "string" },
-            "database": { "type": "string" },
-            "schema": { "type": "string" },
-            "table": { "type": "string" }
+            "connectionId": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            },
+            "schema": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         }
@@ -117,17 +174,30 @@
         "description": "Run one SQL statement and return the rows as a table (capped, look at the trailing `(N rows)` line for the true count). Multi-statement scripts are rejected — use dbx_query_batch for those. Statements that modify data need write access, which the user grants per connection in the plugin panel; a blocked write returns SQL_BLOCKED rather than silently doing nothing.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId", "sql"],
+          "required": [
+            "connectionId",
+            "sql"
+          ],
           "properties": {
-            "connectionId": { "type": "string" },
-            "database": { "type": "string" },
-            "sql": { "type": "string", "description": "One statement. Use $1 / ? placeholders only if you also pass params." },
+            "connectionId": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            },
+            "sql": {
+              "type": "string",
+              "description": "One statement. Use $1 / ? placeholders only if you also pass params."
+            },
             "params": {
               "type": "array",
               "description": "Positional bind parameters. Values are passed to the driver, never string-concatenated into the SQL.",
               "items": {}
             },
-            "maxRows": { "type": "integer", "description": "Row cap, default 100, max 1000." }
+            "maxRows": {
+              "type": "integer",
+              "description": "Row cap, default 100, max 1000."
+            }
           },
           "additionalProperties": false
         }
@@ -138,15 +208,27 @@
         "description": "Run several SQL statements in order in one round trip. Use this for scripts (DDL + inserts + a check query). Stops at the first error unless `continueOnError` is true.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId", "statements"],
+          "required": [
+            "connectionId",
+            "statements"
+          ],
           "properties": {
-            "connectionId": { "type": "string" },
-            "database": { "type": "string" },
+            "connectionId": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            },
             "statements": {
               "type": "array",
-              "items": { "type": "string" }
+              "items": {
+                "type": "string"
+              }
             },
-            "continueOnError": { "type": "boolean", "description": "Default false." }
+            "continueOnError": {
+              "type": "boolean",
+              "description": "Default false."
+            }
           },
           "additionalProperties": false
         }
@@ -157,10 +239,16 @@
         "description": "Fetch a compact schema summary (tables + key columns) so you can write a complex query without several round trips. Prefer this over calling dbx_describe_table many times.",
         "inputSchema": {
           "type": "object",
-          "required": ["connectionId"],
+          "required": [
+            "connectionId"
+          ],
           "properties": {
-            "connectionId": { "type": "string" },
-            "database": { "type": "string" }
+            "connectionId": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         }
@@ -171,7 +259,9 @@
     {
       "id": "dbx-server",
       "command": "node",
-      "args": ["server.cjs"],
+      "args": [
+        "server.cjs"
+      ],
       "env": {
         "CLAUDE_PLUGIN_WORKSPACE": "${workspace}"
       },

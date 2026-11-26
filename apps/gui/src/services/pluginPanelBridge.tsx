@@ -1169,6 +1169,10 @@ export function registerPluginPanels(manifests: PluginManifest[]): void {
         defaultView: views[0]?.id ?? "main",
         views,
         userManaged: panel.userManaged !== false,
+        // 首次打开落点 —— 打开逻辑只认这里，不看 manifest
+        // （panelRegistry 是面板定义的单一来源）
+        defaultArea: panel.defaultArea,
+        defaultSize: panel.defaultSize,
       });
     }
   }

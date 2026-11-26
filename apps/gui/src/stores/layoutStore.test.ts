@@ -5,6 +5,7 @@
 import { beforeEach, describe, it, expect } from "vitest";
 import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront } from "./layoutStore";
 import { registerPanel } from "./panelRegistry";
+import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel } from "./layoutStore";
 import type { TabGroup, TabInstance } from "../types/layout";
 
 beforeEach(() => {
@@ -254,5 +255,83 @@ describe("浮窗最小化", () => {
     data.floatingPanels[0].minimized = "yes";
     const restored = deserializeLayout(data);
     expect(restored.floatingPanels[0].minimized).toBeUndefined();
+  });
+});
+
+// ── 面板默认落点（2026-11-26）──
+//
+// 背景：此前打开位置由一张硬编码表决定，插件不在表里就一律塞侧边栏。
+// 内容宽的面板（表格/编辑器）挤在 240px 里没法看。现在面板定义可以自己声明。
+describe("面板默认落点", () => {
+  const mkPanel = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    title: id,
+    icon: "grid3x3" as const,
+    defaultView: "main",
+    views: [{ id: "main", title: "主", render: () => null }],
+    ...extra,
+  });
+
+  it("声明 center → 挂进 editor-area 而不是侧边栏", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-center", { defaultArea: "center" }) as any);
+    expect(openPanelInTree("probe-center")).toBe(true);
+    const g = findGroup(getTree(), "editor-area");
+    expect(g?.tabs.some((t) => t.panelId === "probe-center")).toBe(true);
+    const sidebar = findGroup(getTree(), "sidebar-left");
+    expect(sidebar?.tabs.some((t) => t.panelId === "probe-center")).toBe(false);
+  });
+
+  it("声明 bottom → 挂底部", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-bottom", { defaultArea: "bottom" }) as any);
+    openPanelInTree("probe-bottom");
+    expect(findGroup(getTree(), "bottom-panel")?.tabs.some((t) => t.panelId === "probe-bottom")).toBe(true);
+  });
+
+  it("没声明 → 仍走侧边栏（老插件行为不变）", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-default") as any);
+    openPanelInTree("probe-default");
+    expect(findGroup(getTree(), "sidebar-left")?.tabs.some((t) => t.panelId === "probe-default")).toBe(true);
+  });
+
+  it("声明 floating → 开成浮窗，不进布局树", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-float", {
+      defaultArea: "floating",
+      defaultSize: { width: 900, height: 600 },
+    }) as any);
+    openPanelInTree("probe-float");
+    const fp = getFloatingPanels().find((f) => f.group.tabs.some((t) => t.panelId === "probe-float"));
+    expect(fp).toBeTruthy();
+    expect(fp!.width).toBe(900);
+    expect(findGroup(getTree(), "sidebar-left")?.tabs.some((t) => t.panelId === "probe-float")).toBe(false);
+  });
+
+  it("浮窗形态也算「已打开」——否则工具栏永远显示未开、点一下又开一个", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-float2", { defaultArea: "floating" }) as any);
+    expect(isPanelOpenInTree("probe-float2")).toBe(false);
+    openPanelInTree("probe-float2");
+    expect(isPanelOpenInTree("probe-float2")).toBe(true);
+  });
+
+  it("再点一次浮窗形态 → 关掉（与树里 toggle 同语义）", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-float3", { defaultArea: "floating" }) as any);
+    togglePanelInTree("probe-float3");
+    expect(getFloatingPanels().some((f) => f.group.tabs.some((t) => t.panelId === "probe-float3"))).toBe(true);
+    togglePanelInTree("probe-float3");
+    expect(getFloatingPanels().some((f) => f.group.tabs.some((t) => t.panelId === "probe-float3"))).toBe(false);
+  });
+
+  it("重复打开不会开第二个浮窗", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-float4", { defaultArea: "floating" }) as any);
+    openPanelInTree("probe-float4");
+    openPanelInTree("probe-float4");
+    const count = getFloatingPanels().filter((f) => f.group.tabs.some((t) => t.panelId === "probe-float4")).length;
+    expect(count).toBe(1);
   });
 });
