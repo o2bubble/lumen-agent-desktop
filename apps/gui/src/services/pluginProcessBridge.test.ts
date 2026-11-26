@@ -3,7 +3,7 @@
 // 测试直接调纯函数 (不 mock Tauri listen)。
 
 import { describe, it, expect } from "vitest";
-import { processStatusMeta, isProcessActive, buildPluginProcessEnv, pluginProcessCwd, selectProcessesToStart, selectProcessesToRebind, applyProcessStatus, selectIdleProcesses } from "./pluginProcessBridge";
+import { processStatusMeta, isProcessActive, buildPluginProcessEnv, pluginProcessCwd, selectProcessesToStart, selectProcessesToRebind, applyProcessStatus, selectIdleProcesses, updateStartingSince, findStaleStarting } from "./pluginProcessBridge";
 import type { PluginManifest } from "./pluginRegistry";
 import type { PluginProcessInfo } from "./pluginProcessBridge";
 
@@ -329,5 +329,63 @@ describe("selectIdleProcesses — 空闲回收判定", () => {
       new Map([["lazy", NOW - IDLE * 10]]),
       NOW, IDLE,
     )).toEqual([]);
+  });
+});
+
+// ── 「卡在启动中」的自愈判定（2026-11-26）──
+//
+// 背景：事件通道丢一条 running 事件，store 里那条记录就永远停在 starting，
+// 界面显示「启动中」但进程其实在跑，只能手动点 ↻ 恢复。
+// 这里锁住计时逻辑：什么时候开始计、什么时候清、什么时候算超时。
+describe("updateStartingSince — starting 计时", () => {
+  const NOW = 1_000_000;
+
+  it("首次看到 starting → 记下当前时刻", () => {
+    const m = updateStartingSince(new Map(), [{ processId: "a", status: "starting" }], NOW);
+    expect(m.get("a")).toBe(NOW);
+  });
+
+  it("一直是 starting → 保留最初的时刻（不被刷新，否则永远不超时）", () => {
+    const prev = new Map([["a", NOW]]);
+    const m = updateStartingSince(prev, [{ processId: "a", status: "starting" }], NOW + 25_000);
+    expect(m.get("a")).toBe(NOW);
+  });
+
+  it("变成 running → 删掉（下次再 starting 重新计时）", () => {
+    const prev = new Map([["a", NOW]]);
+    const m = updateStartingSince(prev, [{ processId: "a", status: "running" }], NOW + 1000);
+    expect(m.has("a")).toBe(false);
+  });
+
+  it("进程从列表消失（卸载/forget）→ 删掉，不留僵尸时间戳", () => {
+    const prev = new Map([["a", NOW], ["b", NOW]]);
+    const m = updateStartingSince(prev, [{ processId: "b", status: "starting" }], NOW + 1000);
+    expect(m.has("a")).toBe(false);
+    expect(m.get("b")).toBe(NOW);
+  });
+
+  it("已转 running 的进程不会因为 prev 里有残留而复活", () => {
+    const prev = new Map([["a", NOW]]);
+    const m = updateStartingSince(prev, [{ processId: "a", status: "error" }], NOW + 500);
+    expect(m.size).toBe(0);
+  });
+});
+
+describe("findStaleStarting — 超时判定", () => {
+  it("没超阈值 → 不返回", () => {
+    expect(findStaleStarting(new Map([["a", 1000]]), 1000 + 29_000, 30_000)).toEqual([]);
+  });
+
+  it("超过阈值 → 返回该进程", () => {
+    expect(findStaleStarting(new Map([["a", 1000]]), 1000 + 31_000, 30_000)).toEqual(["a"]);
+  });
+
+  it("多个进程各自计时，只返回超时的那些", () => {
+    const m = new Map([["old", 1000], ["new", 30_000]]);
+    expect(findStaleStarting(m, 32_000, 30_000)).toEqual(["old"]);
+  });
+
+  it("空表 → 空结果", () => {
+    expect(findStaleStarting(new Map(), 999999, 1000)).toEqual([]);
   });
 });

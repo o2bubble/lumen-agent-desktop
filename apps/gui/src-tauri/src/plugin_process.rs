@@ -7,7 +7,7 @@
 use std::io::BufRead;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 /// 运行中的插件事进程描述(状态信息, 无 Child 句柄——Child 由管理线程持有)。
@@ -60,6 +60,40 @@ pub fn parse_plugin_port_line(line: &str) -> Option<u16> {
         return None;
     }
     token.parse().ok()
+}
+
+/// 从 stdout 流里等 `PLUGIN_PORT=`，**绝对截止时间**。
+///
+/// 返回 Some(port) 或 None（到点 / 流关闭）。
+///
+/// ⚠️ 两种写法都错，这里都必须避免：
+///   · `for line in reader.lines() { if elapsed > 20s break }` —— `lines()` 阻塞，
+///     子进程不输出就永远卡在 for 里，超时和后面的 kill 都执行不到。
+///     （2026-11-26 用户报「插件进程一直显示启动中」即此）
+///   · `loop { recv_timeout(20s) }` —— 每收到一行就重新计 20 秒，插件只要持续
+///     打日志（哪怕永远不打端口）就永不超时。
+///
+/// `on_line` 只用于记录日志，不影响判断。
+pub fn wait_for_port_line(
+    rx: &std::sync::mpsc::Receiver<String>,
+    deadline: std::time::Instant,
+    mut on_line: impl FnMut(&str),
+) -> Option<u16> {
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(l) => {
+                on_line(&l);
+                if let Some(p) = parse_plugin_port_line(&l) {
+                    return Some(p);
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 fn emit_status(app: &AppHandle, process_id: &str, status: &str, port: Option<u16>, pid: Option<u32>, error: Option<String>) {
@@ -194,26 +228,52 @@ pub fn spawn_plugin_process(
             });
         }
         let mut found_port = false;
+        // 读 stdout 放进**独立线程**，用 channel 送行 —— 这样"等端口"才有真超时。
+        //
+        // ⚠️ 原实现是 `for line in BufReader::lines() { ...; if elapsed > 20s break }`：
+        // 超时判断在**循环体内**，而 `lines()` 是阻塞迭代器 —— 进程只要不输出第一行，
+        // `for` 就卡在那儿，超时永远不触发，`kill_process_tree` 也永远不执行
+        // （它在循环之后）。表现是进程表永久停在 "starting"，且那个进程不会被清理。
+        // 2026-11-26 用户报「插件进程有时起不来，一直显示启动中」即此处。
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
         if let Some(so) = stdout {
-            let start = Instant::now();
-            for line in std::io::BufReader::new(so).lines() {
-                match &line {
-                    Ok(l) => {
-                        log::info!("[plugin:{pid_str} stdout] {l}");
-                        if !found_port {
-                            if let Some(p) = parse_plugin_port_line(l) {
-                                registry().ports.lock().unwrap().insert(pid_str.clone(), p);
-                                set_status(&pid_str, "running");
-                                emit_status(&app, &pid_str, "running", Some(p), Some(pid), None);
-                                found_port = true;
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(so).lines() {
+                    match line {
+                        Ok(l) => {
+                            // 接收端 drop 了就退出（主线程已经找到端口且不再需要）
+                            if tx.send(l).is_err() {
                                 break;
                             }
                         }
+                        Err(_) => break,
                     }
-                    Err(_) => break,
                 }
-                if start.elapsed() > Duration::from_secs(20) { break; }
-            }
+            });
+        }
+        // 等端口：**真正的 20 秒超时**，不管子进程有没有输出（见 wait_for_port_line）。
+        const PORT_WAIT: Duration = Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + PORT_WAIT;
+        let mut drain_rx = None;
+        if let Some(p) = wait_for_port_line(&rx, deadline, |l| {
+            log::info!("[plugin:{pid_str} stdout] {l}");
+        }) {
+            registry().ports.lock().unwrap().insert(pid_str.clone(), p);
+            set_status(&pid_str, "running");
+            emit_status(&app, &pid_str, "running", Some(p), Some(pid), None);
+            found_port = true;
+            // 找到端口后**继续排空** stdout：原实现直接 break，
+            // 之后没人读管道 —— 插件若继续往 stdout 写，缓冲区填满后
+            // 它的 write 会阻塞，整个进程假死（表现为"跑着但没响应"）。
+            drain_rx = Some(rx);
+        }
+        if let Some(rx) = drain_rx {
+            let drain_pid = pid_str.clone();
+            std::thread::spawn(move || {
+                while let Ok(l) = rx.recv() {
+                    log::info!("[plugin:{drain_pid} stdout] {l}");
+                }
+            });
         }
         // 等待进程退出(maintenance/崩溃监控)。
         // 超时未报告端口时先杀(否则 wait 会阻塞到进程自己退出 → 永久挂住线程)。
@@ -348,6 +408,73 @@ mod tests {
         assert_eq!(parse_plugin_port_line("PLUGIN_PORT=8300"), Some(8300));
         assert_eq!(parse_plugin_port_line("some log PLUGIN_PORT= 8301 tail"), Some(8301));
         assert_eq!(parse_plugin_port_line("no port here"), None);
+    }
+
+    // ── wait_for_port_line ──
+    //
+    // 这一组锁住的是「卡在启动中」那个 bug 的两个变体，任何一个漏掉
+    // 都会让进程表永久停在 starting。
+
+    #[test]
+    fn wait_returns_port_when_line_arrives() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send("booting".to_string());
+            let _ = tx.send("PLUGIN_PORT=4567".to_string());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(wait_for_port_line(&rx, deadline, |_| {}), Some(4567));
+    }
+
+    #[test]
+    fn wait_returns_none_when_sender_drops_without_port() {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        drop(tx); // 进程退出/管道关闭
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(wait_for_port_line(&rx, deadline, |_| {}), None);
+    }
+
+    /// ⚠️ 关键回归：插件**持续输出**但不报端口时，必须按绝对截止时间超时，
+    /// 不能因为"又收到一行"就重新计时。
+    ///
+    /// 错误写法 `loop { recv_timeout(20s) }` 在这里会永远挂住 —— 本测试就是
+    /// 用持续滴日志把那种写法钉死。
+    #[test]
+    fn wait_times_out_even_while_lines_keep_coming() {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        std::thread::spawn(move || {
+            // 每 20ms 滴一行，持续 3 秒——远超下面的 300ms 截止时间
+            for _ in 0..150 {
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) || tx.send("noise".to_string()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = std::time::Instant::now();
+        let deadline = started + Duration::from_millis(300);
+        let got = wait_for_port_line(&rx, deadline, |_| {});
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let elapsed = started.elapsed();
+
+        assert_eq!(got, None, "持续输出不该被当成端口");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "必须按截止时间返回，实际耗时 {elapsed:?}（说明每行都在重新计时）",
+        );
+    }
+
+    /// 截止时间已过 → 立刻返回，不读也不等。
+    #[test]
+    fn wait_returns_immediately_when_deadline_already_passed() {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let _keep = tx; // 保持发送端存活，确保不是靠 Disconnected 返回
+        let deadline = std::time::Instant::now() - Duration::from_secs(1);
+        let started = std::time::Instant::now();
+        assert_eq!(wait_for_port_line(&rx, deadline, |_| {}), None);
+        assert!(started.elapsed() < Duration::from_millis(200));
     }
 
     /// 序列化契约回归锁: list_plugin_processes invoke 返回必须 camelCase(processId),

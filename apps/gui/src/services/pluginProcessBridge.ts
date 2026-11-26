@@ -63,6 +63,75 @@ export function applyProcessStatus(list: PluginProcessInfo[], info: PluginProces
   return next;
 }
 
+/**
+ * 「卡在启动中」的自愈。
+ *
+ * 事件通道正常情况下是可靠的，但**丢掉一条 running 事件**的后果很严重：
+ * store 里那条记录会永远停在 "starting"，界面上显示「启动中」、点开面板也
+ * 连不上，只能手动点 ↻ 才能恢复（2026-11-26 用户实测报「有时启动不起来」）。
+ *
+ * Rust 侧的端口超时是 20 秒，所以**30 秒还停在 starting 一定不正常**：
+ * 要么进程真的卡死了（Rust 会把它杀掉并报 error），要么事件丢了。
+ * 两种情况下 `refreshPluginProcesses()`（拉 Rust 权威状态）都能把界面拉回真实值。
+ */
+const _startingSince = new Map<string, number>();
+const STALE_STARTING_MS = 30_000;
+let _healTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * 维护「每个进程从什么时候开始处于 starting」。**纯函数**，便于单测。
+ *
+ * 三条规则：
+ *   · 首次看到 starting → 记下 now
+ *   · 已不是 starting（running/error/killed）→ 删掉（下次重新计时）
+ *   · 从列表里消失（forget/卸载）→ 删掉，否则时间戳永远留着、
+ *     后续同名进程一出现就被判成"早就超时"
+ */
+export function updateStartingSince(
+  prev: ReadonlyMap<string, number>,
+  list: readonly Pick<PluginProcessInfo, "processId" | "status">[],
+  now: number,
+): Map<string, number> {
+  const next = new Map<string, number>();
+  for (const p of list) {
+    if (p.status !== "starting") continue;
+    next.set(p.processId, prev.get(p.processId) ?? now);
+  }
+  return next;
+}
+
+/** 哪些进程 starting 已经超时。纯函数。 */
+export function findStaleStarting(
+  since: ReadonlyMap<string, number>,
+  now: number,
+  thresholdMs: number = STALE_STARTING_MS,
+): string[] {
+  const out: string[] = [];
+  for (const [id, at] of since) {
+    if (now - at > thresholdMs) out.push(id);
+  }
+  return out;
+}
+
+function noteStarting(): void {
+  const next = updateStartingSince(_startingSince, getPluginProcesses(), Date.now());
+  _startingSince.clear();
+  for (const [k, v] of next) _startingSince.set(k, v);
+}
+
+function startHealTimer(): void {
+  if (_healTimer) return;
+  _healTimer = setInterval(() => {
+    const stale = findStaleStarting(_startingSince, Date.now());
+    if (stale.length === 0) return;
+    // 拉一次权威状态；如果 Rust 那边也还是 starting，说明进程真的没起来，
+    // 那次 refresh 同样是有价值的（至少不会让界面显示假信息）。
+    // 先重置计时再 refresh，避免 5 秒后又触发一轮。
+    for (const id of stale) _startingSince.set(id, Date.now());
+    void refreshPluginProcesses();
+  }, 5000);
+}
+
 /** 订阅 Rust 的 plugin-process-status 事件（幂等, 一次） */
 let _listenStarted = false;
 export async function startPluginProcessListener(): Promise<void> {
@@ -73,10 +142,14 @@ export async function startPluginProcessListener(): Promise<void> {
       const info = event.payload;
       if (info.status !== "starting") _spawning.delete(info.processId);
       processes = applyProcessStatus(processes, info);
+      noteStarting();
       notify();
     });
+    startHealTimer();
   } catch {
-    // 非 Tauri 环境 / 命令缺失 —— 状态保持空
+    // ⚠️ 必须重置：否则首次 listen 失败（窗口重建/时序问题）后，
+    // 这个模块**整个会话**都收不到状态事件，所有进程永远显示初始态。
+    _listenStarted = false;
   }
 }
 
@@ -90,6 +163,7 @@ export async function refreshPluginProcesses(): Promise<void> {
     processes = Array.isArray(list)
       ? list.map((p) => ({ ...p, processId: p.processId ?? (p as any).process_id ?? "" }))
       : [];
+    noteStarting();
     notify();
   } catch {
     // 非 Tauri 环境
