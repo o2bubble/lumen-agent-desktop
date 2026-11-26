@@ -25,7 +25,7 @@
           "src": "panel.html"
         },
         "process": "dbx-server",
-        "defaultArea": "center",
+        "defaultArea": "floating",
         "defaultSize": {
           "width": 1000,
           "height": 680
