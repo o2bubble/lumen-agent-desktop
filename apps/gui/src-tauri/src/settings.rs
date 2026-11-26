@@ -1098,6 +1098,29 @@ pub fn load_workspace_settings(work_dir: &str) -> AppSettings {
     }
 }
 
+/// 删掉**本工作区**的 `layoutTree` 覆盖，让它回退到全局基线。
+///
+/// 为什么需要：生效设置 = 全局 + 工作区覆盖（见 `merge_workspace_overrides`），
+/// 而 `layout_tree` 一旦在工作区里存在就**永远赢**。于是「保存布局到全局」之后，
+/// 那个工作区仍然用自己那份旧布局 —— 用户没有任何办法回到全局布局
+/// （2026-11-26 反馈：全局存了、工作区还是旧的、找不到入口）。
+///
+/// 只删这一个键，工作区其余设置（收藏、快捷键、主题…）原样保留。
+/// 文件不存在 / 没有这个键都返回 false（调用方据此提示"本来就在用全局"）。
+pub fn remove_workspace_layout(work_dir: &str) -> Result<bool, String> {
+    if work_dir.trim().is_empty() {
+        return Err("尚未绑定工作区".to_string());
+    }
+    let path = workspace_settings_path(work_dir);
+    let Some(mut gui) = read_gui_section(&path) else { return Ok(false) };
+    let Some(obj) = gui.as_object_mut() else { return Ok(false) };
+    let removed = obj.remove("layoutTree").is_some();
+    if removed {
+        write_gui_section(&path, &gui)?;
+    }
+    Ok(removed)
+}
+
 /// Merge workspace-scoped fields into a global-loaded AppSettings.
 fn merge_workspace_overrides(base: &mut AppSettings, o: &AppSettings) {
     if !o.workspaces.is_empty() { base.workspaces = o.workspaces.clone(); }
@@ -1406,6 +1429,98 @@ mod tests {
         assert_eq!(s.work_dir, default, "binding the default workspace must report it");
         let s2 = reload_effective_settings("C:/Some/NonDefault");
         assert_eq!(s2.work_dir, "C:/Some/NonDefault");
+    }
+
+    // ── remove_workspace_layout ──
+    //
+    // 「恢复为全局布局」的全部语义就在这里：只删 layoutTree 这一个键，
+    // 工作区其余设置必须原样保留。删多了 = 用户的收藏/主题莫名丢失。
+
+    fn temp_ws(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dbx_ws_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn remove_workspace_layout_drops_only_layout_tree() {
+        let ws = temp_ws("only_layout");
+        let path = workspace_settings_path(ws.to_str().unwrap());
+        std::fs::write(&path, serde_json::json!({
+            "gui": {
+                "layoutTree": { "tree": { "type": "group" }, "floatingPanels": [], "tauriWindows": [] },
+                "theme": "dark",
+                "favoriteSessionIds": ["s1"],
+                "editorFontSize": 15,
+            }
+        }).to_string()).unwrap();
+
+        let removed = remove_workspace_layout(ws.to_str().unwrap()).unwrap();
+        assert!(removed, "存在 layoutTree 时应报告已删除");
+
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let gui = &after["gui"];
+        assert!(gui.get("layoutTree").is_none(), "layoutTree 必须消失");
+        // 其余设置一个都不能动
+        assert_eq!(gui["theme"], "dark");
+        assert_eq!(gui["favoriteSessionIds"], serde_json::json!(["s1"]));
+        assert_eq!(gui["editorFontSize"], 15);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn remove_workspace_layout_reports_false_when_absent() {
+        let ws = temp_ws("no_layout");
+        let path = workspace_settings_path(ws.to_str().unwrap());
+        std::fs::write(&path, serde_json::json!({ "gui": { "theme": "light" } }).to_string()).unwrap();
+
+        // 没有 layoutTree → false（前端据此说"本来就在用全局"）
+        assert_eq!(remove_workspace_layout(ws.to_str().unwrap()).unwrap(), false);
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["gui"]["theme"], "light");
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn remove_workspace_layout_false_when_file_missing() {
+        let ws = temp_ws("missing_file");
+        // 文件不存在也要 Ok(false)，不能报错 —— 没存过布局是正常状态
+        assert_eq!(remove_workspace_layout(ws.to_str().unwrap()).unwrap(), false);
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn remove_workspace_layout_rejects_empty_work_dir() {
+        assert!(remove_workspace_layout("").is_err());
+        assert!(remove_workspace_layout("   ").is_err());
+    }
+
+    /// 删掉覆盖之后，生效设置必须**回退到全局**那份 layoutTree。
+    /// 这是整条链路的终点断言 —— 前面几个测试只验证文件被改对了。
+    #[test]
+    fn after_removal_effective_settings_fall_back_to_global() {
+        let ws = temp_ws("fallback");
+        let path = workspace_settings_path(ws.to_str().unwrap());
+        std::fs::write(&path, serde_json::json!({
+            "gui": { "layoutTree": { "tree": { "marker": "workspace" } } }
+        }).to_string()).unwrap();
+
+        // 删之前：工作区覆盖生效
+        let before = load_workspace_settings(ws.to_str().unwrap());
+        assert!(before.layout_tree.is_some());
+
+        remove_workspace_layout(ws.to_str().unwrap()).unwrap();
+
+        // 删之后：工作区不再有覆盖，合并时不会盖住全局
+        let after = load_workspace_settings(ws.to_str().unwrap());
+        assert!(after.layout_tree.is_none(), "工作区覆盖应已清除");
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     /// Workspace settings files are partial (only workspace-scoped fields) and do

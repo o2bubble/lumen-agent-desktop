@@ -928,8 +928,108 @@ function WorkspaceButton({ workDir, fallbackLabel }: { workDir: string; fallback
   );
 }
 
+/**
+ * 把当前工作区的布局**重置为全局基线**。
+ *
+ * 生效设置 = 全局 + 工作区覆盖，而 layoutTree 一旦在工作区里存在就永远赢。
+ * 于是「保存布局到全局」之后，那个工作区仍然用自己那份旧布局，用户没有任何
+ * 入口回到全局（2026-11-26 反馈）。这里删掉工作区那份覆盖，加载链就会自然
+ * 回退到全局 —— 不需要把全局布局拷过来（那会立刻又写回工作区，等于没删）。
+ *
+ * 返回值用于给用户准确反馈，不要笼统说"已恢复"：
+ *   applied  —— 删掉了覆盖，已应用全局布局
+ *   same     —— 本来就没覆盖（一直在用全局）
+ *   no-global—— 覆盖删了，但全局也没存过布局
+ */
+async function restoreGlobalLayout(): Promise<"applied" | "same" | "no-global" | "error"> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const removed = await invoke<boolean>("reset_workspace_layout");
+    if (!removed) return "same";
+    // Rust 侧已刷新内存态，这里重读 + 应用
+    const { reloadSettings } = await import("../stores/settingsStore");
+    const s = await reloadSettings();
+    if (!s.layoutTree) return "no-global";
+    const { restoreLayout } = await import("../stores/layoutStore");
+    restoreLayout(s.layoutTree);
+    return "applied";
+  } catch (e) {
+    console.error("[layout] 恢复全局布局失败:", e);
+    return "error";
+  }
+}
+
+/** 「使用全局布局」的确认框 —— 与预设应用同样走**居中模态**，避免误触。 */
+function RestoreGlobalDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  if (!open) return null;
+  const run = async () => {
+    setBusy(true);
+    const r = await restoreGlobalLayout();
+    setBusy(false);
+    onClose();
+    const { addStatusMessage } = await import("../stores/statusMsgStore");
+    if (r === "applied") addStatusMessage(t("toolbar.useGlobalLayoutDone"), "success");
+    else if (r === "same") addStatusMessage(t("toolbar.useGlobalLayoutSame"), "info");
+    else if (r === "no-global") addStatusMessage(t("toolbar.useGlobalLayoutNone"), "warn");
+  };
+  return (
+    <div
+      {...DROPDOWN_MENU_ATTRS}
+      style={{
+        position: "fixed", inset: 0, background: "rgba(0,0,0,0.35)",
+        zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center",
+      }}
+      onClick={onClose}
+    >
+      <div
+        style={{
+          background: "var(--bg-root)",
+          border: "1px solid var(--border-medium)",
+          borderRadius: 10, padding: "18px 20px", width: 360,
+          boxShadow: "0 10px 30px rgba(0,0,0,0.2)",
+          fontFamily: "var(--font-sans)",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 8, color: "var(--fg-primary)" }}>
+          {t("toolbar.useGlobalLayoutTitle")}
+        </div>
+        <div style={{ fontSize: 12, color: "var(--fg-muted)", marginBottom: 16, lineHeight: 1.5 }}>
+          {t("toolbar.useGlobalLayoutMsg")}
+        </div>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <button type="button" onClick={onClose} disabled={busy}
+            style={{
+              border: "1px solid var(--border-medium)", borderRadius: 6, padding: "6px 14px",
+              fontSize: 12, fontFamily: "var(--font-sans)", cursor: busy ? "default" : "pointer",
+              background: "transparent", color: "var(--fg-primary)", opacity: busy ? 0.5 : 1,
+            }}>
+            {t("toolbar.layoutCancel")}
+          </button>
+          <button type="button" onClick={run} disabled={busy}
+            style={{
+              border: "none", borderRadius: 6, padding: "6px 14px",
+              fontSize: 12, fontFamily: "var(--font-sans)", cursor: busy ? "default" : "pointer",
+              background: "var(--accent)", color: "var(--fg-inverse)", fontWeight: 600,
+              opacity: busy ? 0.6 : 1,
+            }}>
+            {t("toolbar.useGlobalLayout")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 预设预览网格 —— **下拉与居中浮层共用**（内容单一来源）。 */
-function PresetGrid({ onPick }: { onPick: (p: (typeof LAYOUT_PRESETS)[number]) => void }) {
+function PresetGrid({
+  onPick,
+  onRestoreGlobal,
+}: {
+  onPick: (p: (typeof LAYOUT_PRESETS)[number]) => void;
+  onRestoreGlobal: () => void;
+}) {
   return (
     <>
       {LAYOUT_PRESETS.map((p) => (
@@ -957,6 +1057,34 @@ function PresetGrid({ onPick }: { onPick: (p: (typeof LAYOUT_PRESETS)[number]) =
           </div>
         </div>
       ))}
+      {/* 特殊项：不是"套用某个预设"，而是**丢弃本工作区的布局覆盖**。
+          视觉上要能和上面三个预设区分开 —— 它不是一种布局，是一个动作。 */}
+      <div
+        onClick={onRestoreGlobal}
+        style={{
+          width: 150,
+          border: "1px dashed var(--border-medium)",
+          borderRadius: 8,
+          padding: 6,
+          cursor: "pointer",
+          background: "transparent",
+          fontFamily: "var(--font-sans)",
+        }}
+      >
+        <div style={{
+          height: 70, borderRadius: 4,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          background: "var(--bg-surface)", color: "var(--fg-muted)",
+        }}>
+          <LayoutTemplate size={26} style={{ opacity: 0.55 }} />
+        </div>
+        <div style={{ fontSize: 12, fontWeight: 600, marginTop: 5, color: "var(--fg-primary)" }}>
+          {t("toolbar.useGlobalLayout")}
+        </div>
+        <div style={{ fontSize: 9, color: "var(--fg-muted)", marginTop: 1, lineHeight: 1.3 }}>
+          {t("toolbar.useGlobalLayoutDesc")}
+        </div>
+      </div>
     </>
   );
 }
@@ -1051,6 +1179,7 @@ function PresetConfirmDialog({
 function LayoutPresetDropdown() {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState<(typeof LAYOUT_PRESETS)[number] | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useClickOutside(ref, open, () => setOpen(false));
   // 弹层很宽（~520px）：按钮靠右时翻左展开；两边都放不下时靠 maxWidth 收缩
@@ -1088,11 +1217,15 @@ function LayoutPresetDropdown() {
               maxWidth,
             }}
           >
-            <PresetGrid onPick={(p) => { setConfirming(p); setOpen(false); }} />
+            <PresetGrid
+              onPick={(p) => { setConfirming(p); setOpen(false); }}
+              onRestoreGlobal={() => { setOpen(false); setRestoring(true); }}
+            />
           </div>
         )}
       </div>
       <PresetConfirmDialog preset={confirming} onClose={() => setConfirming(null)} />
+      <RestoreGlobalDialog open={restoring} onClose={() => setRestoring(false)} />
     </>
   );
 }
@@ -1106,6 +1239,7 @@ function LayoutPresetDropdown() {
  */
 export function PresetPickerModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [confirming, setConfirming] = useState<(typeof LAYOUT_PRESETS)[number] | null>(null);
+  const [restoring, setRestoring] = useState(false);
   if (!open) return null;
   return (
     <>
@@ -1137,11 +1271,12 @@ export function PresetPickerModal({ open, onClose }: { open: boolean; onClose: (
             {t("toolbar.layoutPicker")}
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 10, maxWidth: 500 }}>
-            <PresetGrid onPick={setConfirming} />
+            <PresetGrid onPick={setConfirming} onRestoreGlobal={() => setRestoring(true)} />
           </div>
         </div>
       </div>
       <PresetConfirmDialog preset={confirming} onClose={() => setConfirming(null)} />
+      <RestoreGlobalDialog open={restoring} onClose={() => setRestoring(false)} />
     </>
   );
 }

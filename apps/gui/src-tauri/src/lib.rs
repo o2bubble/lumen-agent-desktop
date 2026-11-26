@@ -959,6 +959,7 @@ pub fn run() {
             cleanup_history,
             get_app_settings,
             save_app_settings,
+            reset_workspace_layout,
             diagnostics::run_env_diagnostics,
             diagnostics::run_network_diagnostics,
             diagnostics::run_workspace_diagnostics,
@@ -2501,6 +2502,21 @@ fn is_first_instance() -> bool {
         return true;
     }
     IS_FIRST_INSTANCE.lock().map(|v| *v).unwrap_or(true)
+}
+
+/// 把当前工作区的布局重置为**全局基线**（删掉工作区的 layoutTree 覆盖）。
+///
+/// 返回 true = 确实删掉了覆盖；false = 本来就没有（一直在用全局）。
+#[tauri::command]
+fn reset_workspace_layout(
+    state: tauri::State<Mutex<settings::AppSettings>>,
+) -> Result<bool, String> {
+    let bound_wd = settings::bound_work_dir();
+    let removed = settings::remove_workspace_layout(&bound_wd)?;
+    // 内存里的 effective 也要跟着刷新，否则前端 reloadSettings 拿到的还是旧值
+    let mut s = state.lock().map_err(|e| format!("Lock error: {}", e))?;
+    *s = settings::reload_effective_settings(&bound_wd);
+    Ok(removed)
 }
 
 #[tauri::command]
