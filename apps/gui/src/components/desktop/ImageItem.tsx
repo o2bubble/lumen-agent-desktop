@@ -13,7 +13,9 @@ export function ImageItem({ item }: Props) {
   const [error, setError] = useState(false);
   // 内部缩放（Ctrl/Cmd+滚轮）—— ref 用 callback 形式挂外层容器（不含 transform，
   // 且容器是"图片加载完才渲染"的条件分支，见 useContentZoom 的 ref 说明）
-  const cz = useContentZoom();
+  // origin=center：与 FilePreview 同理 —— transform 加在铺满的 flex 居中容器上，
+  // 原点在左上角时缩小会让图片向左上漂。
+  const cz = useContentZoom({ origin: "center" });
 
   useEffect(() => {
     let cancelled = false;

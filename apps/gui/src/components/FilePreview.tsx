@@ -27,7 +27,9 @@ export default function FilePreview({ path, name }: Props) {
   // 缩放/平移复用超级桌面那套 hook，但参数不同：
   //  - requireCtrl: false —— 这是**独立查看器面板**，没有外层画布，裸滚轮才符合习惯
   //  - panAlways: true    —— 1:1 时图片常大于视口，任何时候都该能拖
-  const cz = useContentZoom({ requireCtrl: false, panAlways: true, min: 0.05, max: 20 });
+  // origin=center：transform 加在铺满视口的 flex 居中容器上，Fit 后 zoom<1，
+  // 原点若在左上角整张图会向左上缩（看着就是"不居中"）。见 useContentZoom 注释。
+  const cz = useContentZoom({ requireCtrl: false, panAlways: true, min: 0.05, max: 20, origin: "center" });
   const { zoomTo, reset } = cz;
 
   useEffect(() => {

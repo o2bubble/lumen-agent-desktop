@@ -44,6 +44,29 @@ export interface ContentZoom {
   svgTransform: string;
 }
 
+/**
+ * 缩放时光标锚定：算出新的平移量，使**光标下的那个点**在缩放前后停在原地。
+ *
+ * 变换式（原点 O、平移 pan、缩放 z）：`s = O + pan + z·(q − O)`
+ * → 光标处 `q = O + (m − O − pan)/z`
+ * → 缩放后要保持 `s' = m`，得 `pan' = d − (z'/z)·(d − pan)`，其中 `d = m − O`
+ *
+ * 原点在左上角时 `O = 0`，退化成 `pan' = m − (m − pan)·(z'/z)`
+ * （与最初实现逐字一致 —— 那边不能变）。
+ *
+ * **纯函数**，便于单测：这里的符号错一个，缩放就会"追不上光标"。
+ */
+export function anchorPan(
+  pan: { x: number; y: number },
+  cursor: { x: number; y: number },
+  originOffset: { x: number; y: number },
+  ratio: number,
+): { x: number; y: number } {
+  const dx = cursor.x - originOffset.x;
+  const dy = cursor.y - originOffset.y;
+  return { x: dx - (dx - pan.x) * ratio, y: dy - (dy - pan.y) * ratio };
+}
+
 export function useContentZoom(
   opts: {
     min?: number;
@@ -55,12 +78,24 @@ export function useContentZoom(
      *  （裸滚轮要留给画布）；false = 裸滚轮直接缩放，用于**独立的查看器面板**——
      *  那里没有外层画布，裸滚轮才符合图片查看器的习惯。 */
     requireCtrl?: boolean;
+    /**
+     * 缩放原点。
+     *
+     * `"top-left"`（默认，兼容 SVG `<g>` 语义）：translate/scale 都以左上角为基准。
+     *
+     * `"center"`：以内容中心为基准。**独立查看器必须用这个** ——
+     * 那边把 transform 加在铺满视口的 flex 居中容器上，Fit 之后 zoom < 1，
+     * 若原点在左上角，整个容器会向左上收缩，图片看着就"偏了"
+     * （2026-11-26 用户反馈「图片预览不居中」）。
+     */
+    origin?: "top-left" | "center";
   } = {},
 ): ContentZoom {
   const min = opts.min ?? 0.2;
   const max = opts.max ?? 8;
   const panAlways = opts.panAlways ?? false;
   const requireCtrl = opts.requireCtrl ?? true;
+  const origin = opts.origin ?? "top-left";
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -78,14 +113,16 @@ export function useContentZoom(
       if (requireCtrl && !(e.ctrlKey || e.metaKey)) return; // 裸滚轮留给画布
       e.preventDefault();                    // 拦 webview 页面缩放
       const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
+      const cursor = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const originOffset = {
+        x: origin === "center" ? rect.width / 2 : 0,
+        y: origin === "center" ? rect.height / 2 : 0,
+      };
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       setZoom((z) => {
         const nz = Math.min(max, Math.max(min, z * factor));
         if (nz === z) return z;
-        // 光标锚定：让光标下的点在缩放前后停在原地
-        setPan((p) => ({ x: mx - (mx - p.x) * (nz / z), y: my - (my - p.y) * (nz / z) }));
+        setPan((p) => anchorPan(p, cursor, originOffset, nz / z));
         return nz;
       });
     };
@@ -94,7 +131,7 @@ export function useContentZoom(
     const listener = onWheel as EventListener;
     el.addEventListener("wheel", listener, { passive: false });
     return () => el.removeEventListener("wheel", listener);
-  }, [el, min, max, requireCtrl]);
+  }, [el, min, max, requireCtrl, origin]);
 
   const onMouseDown = useCallback((e: React.MouseEvent) => {
     // 未放大时默认不平移（图片/Mermaid 没有可平移余量，且会吃掉点击）
@@ -136,7 +173,10 @@ export function useContentZoom(
     onDoubleClick: reset,
     reset,
     zoomTo,
-    style: { transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: "0 0" },
+    style: {
+      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+      transformOrigin: origin === "center" ? "50% 50%" : "0 0",
+    },
     svgTransform: `translate(${pan.x},${pan.y}) scale(${zoom})`,
   };
 }
