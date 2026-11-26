@@ -1523,6 +1523,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 
+    /// ⚠️ **契约**：这个功能只处理布局，`windowWidth/windowHeight` 必须原封不动。
+    ///
+    /// 用户明确要求「用全局布局可以，但别动我的窗口大小」（2026-11-26）。
+    /// 早先前端实现里带了一次 `reloadSettings()`，会把全局的窗口尺寸一起灌进来。
+    /// 现在命令只返回 layoutTree —— 本测试从**数据层**守住这条：
+    /// 删除覆盖不得触碰任何窗口字段。
+    #[test]
+    fn removing_layout_does_not_touch_window_geometry() {
+        let ws = temp_ws("geom");
+        let path = workspace_settings_path(ws.to_str().unwrap());
+        std::fs::write(&path, serde_json::json!({
+            "gui": {
+                "layoutTree": { "tree": { "marker": "workspace" } },
+                "windowWidth": 1600.0,
+                "windowHeight": 900.0,
+                "windowX": 120.0,
+                "windowY": 80.0,
+                "windowMaximized": false,
+            }
+        }).to_string()).unwrap();
+
+        remove_workspace_layout(ws.to_str().unwrap()).unwrap();
+
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let gui = &after["gui"];
+        assert!(gui.get("layoutTree").is_none(), "布局该删");
+        // 窗口几何逐项原值 —— 少一个字段或被改成 null 都算破坏契约
+        assert_eq!(gui["windowWidth"], 1600.0, "窗口宽度不得被改动");
+        assert_eq!(gui["windowHeight"], 900.0, "窗口高度不得被改动");
+        assert_eq!(gui["windowX"], 120.0);
+        assert_eq!(gui["windowY"], 80.0);
+        assert_eq!(gui["windowMaximized"], false);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
     /// Workspace settings files are partial (only workspace-scoped fields) and do
     /// NOT contain `isFirstLaunch` — the parse must not fail or layoutTree is lost.
     #[test]

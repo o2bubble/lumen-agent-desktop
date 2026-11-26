@@ -944,14 +944,15 @@ function WorkspaceButton({ workDir, fallbackLabel }: { workDir: string; fallback
 async function restoreGlobalLayout(): Promise<"applied" | "same" | "no-global" | "error"> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    const removed = await invoke<boolean>("reset_workspace_layout");
-    if (!removed) return "same";
-    // Rust 侧已刷新内存态，这里重读 + 应用
-    const { reloadSettings } = await import("../stores/settingsStore");
-    const s = await reloadSettings();
-    if (!s.layoutTree) return "no-global";
+    // ⚠️ 只拿布局，**不调 reloadSettings()**。
+    // 后者会把整份生效设置替换掉并广播 SETTINGS_CHANGED —— 那意味着全局的
+    // 窗口宽高、主题、字号也会跟着进来。用户要求得很明确：
+    // 「用全局布局可以，但别动我的窗口大小」（2026-11-26）。
+    const r = await invoke<{ removed: boolean; globalLayout: unknown }>("reset_workspace_layout");
+    if (!r.removed) return "same";
+    if (!r.globalLayout) return "no-global";
     const { restoreLayout } = await import("../stores/layoutStore");
-    restoreLayout(s.layoutTree);
+    restoreLayout(r.globalLayout);
     return "applied";
   } catch (e) {
     console.error("[layout] 恢复全局布局失败:", e);

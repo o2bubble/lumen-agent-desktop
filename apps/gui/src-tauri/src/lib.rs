@@ -2504,19 +2504,32 @@ fn is_first_instance() -> bool {
     IS_FIRST_INSTANCE.lock().map(|v| *v).unwrap_or(true)
 }
 
+/// 「使用全局布局」的结果。
+///
+/// **只回布局本身，不回整份设置** —— 调用方要的是"换成全局的布局"，
+/// 不该顺带把全局的窗口尺寸、主题、字体也应用上去。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResetLayoutResult {
+    /// 是否真的删掉了工作区的 layoutTree 覆盖（false = 本来就没有）。
+    removed: bool,
+    /// 全局基线里的布局。None = 全局也没存过，调用方据此提示用户。
+    global_layout: Option<serde_json::Value>,
+}
+
 /// 把当前工作区的布局重置为**全局基线**（删掉工作区的 layoutTree 覆盖）。
 ///
-/// 返回 true = 确实删掉了覆盖；false = 本来就没有（一直在用全局）。
+/// ⚠️ 只动 `layoutTree` 这一个键，且**只返回布局**。
+/// 早先这里让前端 `reloadSettings()` 重读整份生效设置 —— 那会把全局的
+/// `windowWidth/windowHeight`、主题、字号一起灌进内存并广播出去。
+/// 用户明确要求「用全局布局可以，但别动我的窗口大小」（2026-11-26）。
 #[tauri::command]
-fn reset_workspace_layout(
-    state: tauri::State<Mutex<settings::AppSettings>>,
-) -> Result<bool, String> {
+fn reset_workspace_layout() -> Result<ResetLayoutResult, String> {
     let bound_wd = settings::bound_work_dir();
     let removed = settings::remove_workspace_layout(&bound_wd)?;
-    // 内存里的 effective 也要跟着刷新，否则前端 reloadSettings 拿到的还是旧值
-    let mut s = state.lock().map_err(|e| format!("Lock error: {}", e))?;
-    *s = settings::reload_effective_settings(&bound_wd);
-    Ok(removed)
+    // 删完再读全局那份（不是 reload_effective —— 那会把整份设置一起带出来）
+    let global_layout = settings::load_global_settings().layout_tree;
+    Ok(ResetLayoutResult { removed, global_layout })
 }
 
 #[tauri::command]
