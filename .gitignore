@@ -94,3 +94,8 @@ node_modules/
 # ⚠️ 但**发布时绝不能省**：无签名的包在市场上是 signed=false，
 # 用户拿不到「安装」按钮（2026-11-07 事故）。签名由 pack-plugins.py 自动完成。
 packages/plugins/*/*.sig
+
+# 插件的**运行时目录**：加密密钥（secret.key）和本地库（dbx.db）。
+# 里面是用户自己的连接凭据 —— 进仓库就是凭据泄露；打包时也已经排除
+# （见 pack-plugins.py 的 SKIP_DIRS）。
+packages/plugins/*/.data/
