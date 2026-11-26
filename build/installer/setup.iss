@@ -1,4 +1,4 @@
-; Claude Code Haha 安装程序脚本
+﻿; Claude Code Haha 安装程序脚本
 ; 需要 Inno Setup 6+ (https://jrsoftware.org/isdl.php)
 ;
 ; 用法（**推荐**经 installer\build.ps1 调用，它会从 dist\manifest.json 读版本）：
@@ -30,7 +30,9 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
-OutputDir=..\dist
+; 本 .iss 在 build\installer\ 下，产物在仓库根 dist\ —— 要上溯两层。
+; （少一层会去 build\dist 找，编译报 Source file ... does not exist）
+OutputDir=..\..\dist
 OutputBaseFilename=ClaudeCodeHaha_Setup_v{#MyAppVersion}
 ; 让 exe 的「文件版本」也有值 —— 不写的话 Windows 属性对话框里那一栏是空的
 ; （Inno 只从 AppVersion 写 ProductVersion，不自动填 FileVersion）。
@@ -68,21 +70,21 @@ Name: "addpath"; Description: "将 Claude Code 添加到系统 PATH（推荐）"
 
 [Files]
 ; Core executables at root (always installed)
-Source: "..\dist\claude-code-gui.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: gui
-Source: "..\dist\claude-gui-server.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: gui
-Source: "..\dist\Update.exe";          DestDir: "{app}"; Flags: ignoreversion; Components: gui
-Source: "..\dist\claude.exe";          DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\bun.exe";             DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\manifest.json";        DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\*.cmd";               DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\claude-code-gui.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: gui
+Source: "..\..\dist\claude-gui-server.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: gui
+Source: "..\..\dist\Update.exe";          DestDir: "{app}"; Flags: ignoreversion; Components: gui
+Source: "..\..\dist\claude.exe";          DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\bun.exe";             DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\manifest.json";        DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\*.cmd";               DestDir: "{app}"; Flags: ignoreversion
 ; CLI tools in bin/
-Source: "..\dist\bin\*";      DestDir: "{app}\bin";         Flags: ignoreversion
-Source: "..\dist\scripts\*";  DestDir: "{app}\scripts";     Flags: ignoreversion
-Source: "..\dist\extensions\*"; DestDir: "{app}\extensions"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\bin\*";      DestDir: "{app}\bin";         Flags: ignoreversion
+Source: "..\..\dist\scripts\*";  DestDir: "{app}\scripts";     Flags: ignoreversion
+Source: "..\..\dist\extensions\*"; DestDir: "{app}\extensions"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Optional: Git Bash + Git repo tools (both go to {app}\git, merged at install time)
-Source: "..\dist\git\*";      DestDir: "{app}\git";    Flags: ignoreversion recursesubdirs createallsubdirs; Components: gitbash git
+Source: "..\..\dist\git\*";      DestDir: "{app}\git";    Flags: ignoreversion recursesubdirs createallsubdirs; Components: gitbash git
 ; Optional: Python 3.12
-Source: "..\dist\python\*";   DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: python
+Source: "..\..\dist\python\*";   DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: python
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Components: gui

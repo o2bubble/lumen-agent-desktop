@@ -15,8 +15,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 # ── Read version from dist\manifest.json ──
+# 本脚本在 build\installer\ 下，仓库根要上溯**两层**（installer → build → 根）。
+# 少一层会去 build\dist 找 manifest（2026-11-26 实测踩到）。
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = Split-Path -Parent $scriptDir
+$repoRoot = Split-Path -Parent (Split-Path -Parent $scriptDir)
 $manifestPath = Join-Path $repoRoot "dist\manifest.json"
 
 if (-not (Test-Path $manifestPath)) {
