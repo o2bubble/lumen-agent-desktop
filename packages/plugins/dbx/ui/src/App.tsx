@@ -4,6 +4,8 @@ import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
 import { useResultStore } from "./state/resultStore";
 import { useEditStore } from "./state/editStore";
+import { usePlanStore } from "./state/planStore";
+import { PlanView } from "./components/plan/PlanView";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ErPane } from "./components/ErPane";
@@ -49,6 +51,14 @@ export function App() {
 
   const runQuery = useResultStore((s) => s.run);
   const resultPhase = useResultStore((s) => s.phase);
+
+  const loadPlan = usePlanStore((s) => s.load);
+  const resetPlan = usePlanStore((s) => s.reset);
+  const planPhase = usePlanStore((s) => s.status);
+  const plan = usePlanStore((s) => s.plan);
+  const planError = usePlanStore((s) => s.error);
+  /** 结果区当前标签。执行查询**不**自动切走 —— 用户自己选。 */
+  const [resultTab, setResultTab] = useState<"result" | "plan">("result");
 
   const openedTable = useConnectionStore((s) => s.openedTable);
   const prepareEdit = useEditStore((s) => s.prepare);
@@ -109,6 +119,12 @@ export function App() {
     // 故意不依赖 openedTable —— 它只在点表名时变，重复 prepare 会清掉用户已有的改动
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resultPhase]);
+
+  // 换连接/换库 → 清掉已有计划：它属于上一个连接/库，留着就是张冠李戴。
+  // 在途请求由 planStore 的守卫作废（reset 会推进序号）。
+  useEffect(() => {
+    resetPlan();
+  }, [currentId, currentDb, resetPlan]);
 
   // 有未提交改动时，切连接/切库要提示（数据会指向另一张表）
   const dirtyCount = (() => {
@@ -233,22 +249,70 @@ export function App() {
                 void runQuery(currentId, text, currentDb);
                 if (tabId === activeId) bindConnection(currentId, currentDb);
               }}
+              onExplain={(tabId, sql, selected) => {
+                const text = (selected || sql).trim();
+                if (!text || !currentId) return;
+                // 只看计划，**不执行**；也不自动切标签，由用户点「执行计划」标签
+                void loadPlan({ connectionId: currentId, database: currentDb, sql: text });
+                if (tabId === activeId) bindConnection(currentId, currentDb);
+              }}
             />
           )}
         </main>
 
         <section className="pane pane-result">
-          <div className="pane-head">结果</div>
+          <div className="pane-head" style={{ display: "flex", gap: 4, padding: 0 }}>
+            {/* 结果 / 执行计划 两个标签：不覆盖结果集（规格 D5） */}
+            {(
+              [
+                ["result", "结果"],
+                ["plan", "执行计划"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                onClick={() => setResultTab(id)}
+                style={{
+                  padding: "6px 10px",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  border: "none",
+                  borderBottom: resultTab === id ? "2px solid var(--accent)" : "2px solid transparent",
+                  background: "transparent",
+                  color: resultTab === id ? "var(--fg-primary)" : "var(--fg-muted)",
+                  cursor: "pointer",
+                }}
+              >
+                {label}
+                {id === "plan" && planPhase === "loading" ? " …" : ""}
+              </button>
+            ))}
+          </div>
           <div className="pane-body pane-body-grid">
-            <ResultPane
-              onCommitted={() => {
-                // 提交成功后**重跑原查询**：表格要给的是库里的真实状态，
-                // 不是本地算出来的"应该长这样"
-                if (!currentId) return;
-                const sql = (active?.sql ?? "").trim();
-                if (sql) void runQuery(currentId, sql, currentDb);
-              }}
-            />
+            {resultTab === "result" ? (
+              <ResultPane
+                onCommitted={() => {
+                  // 提交成功后**重跑原查询**：表格要给的是库里的真实状态，
+                  // 不是本地算出来的"应该长这样"
+                  if (!currentId) return;
+                  const sql = (active?.sql ?? "").trim();
+                  if (sql) void runQuery(currentId, sql, currentDb);
+                }}
+              />
+            ) : planPhase === "loading" ? (
+              <div className="pane-placeholder">正在获取执行计划…</div>
+            ) : planPhase === "error" ? (
+              <div
+                className="pane-placeholder"
+                style={{ color: "var(--semantic-error)", whiteSpace: "pre-wrap" }}
+              >
+                {planError}
+              </div>
+            ) : plan ? (
+              <PlanView plan={plan} />
+            ) : (
+              <div className="pane-placeholder">在上方点「执行计划」查看当前 SQL 的计划</div>
+            )}
           </div>
         </section>
       </div>
