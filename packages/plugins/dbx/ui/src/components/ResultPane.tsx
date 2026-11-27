@@ -6,6 +6,9 @@ import {
   type TableResult,
 } from "../state/resultStore";
 import { useEditStore } from "../state/editStore";
+import { useConnectionStore } from "../state/connectionStore";
+import { CopyMenu, ExportMenu } from "./CopyExportMenus";
+import { dialectOf as dialectOfCjs } from "../lib/clipboard-formats.cjs";
 
 /** 单页行数选项。下限 20 是服务端的 clampPageSize 决定的。 */
 const PAGE_SIZES = [50, 100, 200, 500, 1000];
@@ -164,6 +167,27 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
   const [detail, setDetail] = useState<unknown>(null);
   const [showFilters, setShowFilters] = useState(false);
 
+  // ── 行选择（复制 / 导出的作用对象）──
+  // 空集合 = 没选 = 「作用于当前页全部」，这是最常用的默认
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+
+  const toggleRow = (idx: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+  const toggleAll = () => {
+    setSelected((prev) =>
+      prev.size === result.rows.length ? new Set() : new Set(result.rows.map((_, i) => i)),
+    );
+  };
+  /** 复制/导出实际作用的行：有选中用选中，否则当前页全部。 */
+  const effectiveRows = selected.size > 0 ? result.rows.filter((_, i) => selected.has(i)) : result.rows;
+
+
   // ── 编辑态 ──
   const target = useEditStore((s) => s.target);
   const schema = useEditStore((s) => s.schema);
@@ -227,6 +251,25 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
 
   const hasView = sort.length > 0 || filters.length > 0;
 
+  /**
+   * 复制/导出的上下文。
+   *
+   * `table` / `dialect` 只在结果来自「点表名打开」时才有值；
+   * `pkCols` 还要表有主键。缺任何一项，SQL 类格式禁用 ——
+   * 手写 SQL 的结果不知道来自哪张表，生成出来的 SQL 可能是错的。
+   */
+  const connType = useConnectionStore((s) =>
+    s.connections.find((c) => c.id === target?.connectionId)?.type,
+  );
+  const copyCtx = {
+    columns: result.columns,
+    rows: effectiveRows,
+    cacheId: result.cacheId,
+    table: target?.table ?? null,
+    dialect: target ? dialectOfCjs(connType) : null,
+    pkCols: schema?.pk ?? [],
+  };
+
   return (
     <>
       <div className="result-toolbar">
@@ -265,6 +308,14 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
             只读
           </span>
         )}
+
+        <CopyMenu ctx={copyCtx} />
+        <ExportMenu ctx={copyCtx} />
+        {selected.size > 0 && (
+          <span className="rows-info" style={{ color: "var(--accent)" }}>
+            已选 {selected.size} 行
+          </span>
+        )}
         <span style={{ flex: 1 }} />
         <select
           value={result.pageSize}
@@ -293,7 +344,15 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
         <table className="result-grid">
           <thead>
             <tr>
-              <th className="row-num">#</th>
+              <th className="row-num">
+                <input
+                  type="checkbox"
+                  checked={selected.size > 0 && selected.size === result.rows.length}
+                  onChange={toggleAll}
+                  title="全选当前页"
+                  style={{ margin: 0, cursor: "pointer" }}
+                />
+              </th>
               {result.columns.map((c) => {
                 const s = sortOf(c.name);
                 return (
@@ -314,7 +373,16 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
           <tbody>
             {result.rows.map((row, ri) => (
               <tr key={ri}>
-                <td className="row-num">{result.rowOffset + ri + 1}</td>
+                <td className="row-num">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(ri)}
+                    onChange={() => toggleRow(ri)}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ margin: 0, cursor: "pointer" }}
+                  />
+                  <span style={{ marginLeft: 4 }}>{result.rowOffset + ri + 1}</span>
+                </td>
                 {result.columns.map((c, ci) => {
                   const pending = pendingOf(row);
                   // 有未提交改动时显示**改后的值**，否则显示库里的值
