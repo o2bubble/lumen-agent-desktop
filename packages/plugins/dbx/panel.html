@@ -116,7 +116,21 @@ th {
 td { font-family: var(--font-mono); }
 td.null { color: var(--fg-muted); font-style: italic; }
 tr:hover td { background: var(--bg-hover); }
-.rows { font-size: 11px; color: var(--fg-muted); padding: 6px 10px; }
+.rows {
+  font-size: 11px; color: var(--fg-muted); padding: 6px 10px;
+  display: flex; align-items: center; gap: 10px;
+  position: sticky; bottom: 0; background: var(--bg-surface);
+  border-top: 1px solid var(--border-light);
+}
+.rows button {
+  padding: 2px 8px; font-size: 11px;
+  background: var(--bg-surface); color: var(--fg-primary);
+  border: 1px solid var(--border-medium); border-radius: 4px; cursor: pointer;
+}
+.rows button:hover:not(:disabled) { background: var(--bg-hover); }
+.rows button:disabled { opacity: .4; cursor: default; }
+.rows .pg { font-family: var(--font-mono); }
+.rows .warn { color: var(--semantic-warning); margin-left: auto; }
 
 /* ── 对话框（WebView2 里原生 alert/confirm/prompt 全部静默失效，必须自绘）── */
 .dlg-mask {
@@ -548,10 +562,10 @@ function runQuery(sqlText) {
   api("/api/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ connectionId: currentId, sql: text }),
+    body: JSON.stringify({ connectionId: currentId, sql: text, pageSize: pageSize }),
   }).then(function (d) {
     if (!d.ok) { showError(d.error); return; }
-    showResult(d.text);
+    showResult(d.result);
   }).catch(function (e) {
     showError(e.message);
   }).finally(function () {
@@ -565,35 +579,91 @@ function showError(msg) {
   $result.innerHTML = '<div class="result-msg result-err">' + esc(msg) + "</div>";
 }
 
-/** 把 dbx 返回的 markdown 表格渲染成 HTML 表格。 */
-function showResult(text) {
-  var lines = String(text).split("\n");
-  var tableLines = lines.filter(function (l) { return l.trim().startsWith("|"); });
-  var meta = lines.filter(function (l) { return !l.trim().startsWith("|") && l.trim(); });
+/** 结果分页状态。翻页走 /api/result-page（从服务端缓存切片，不重查库）。 */
+var pageState = null;   // { cacheId, page, pageSize, page, totalPages, totalRows, rowOffset }
+var pageSize = 200;
 
-  if (tableLines.length < 2) {
-    $result.innerHTML = '<div class="result-msg">' + esc(text || "(无输出)") + "</div>";
+function showResult(r) {
+  if (!r) { $result.innerHTML = '<div class="result-msg">(无输出)</div>'; return; }
+
+  // 非查询语句（DDL / 写入）：服务端回 kind:"message"
+  if (r.kind === "message") {
+    $result.innerHTML = '<div class="result-msg">' + esc(r.text || "(无输出)") + "</div>";
+    pageState = null;
     return;
   }
 
-  var cells = function (l) { return l.split("|").slice(1, -1).map(function (c) { return c.trim(); }); };
-  var head = cells(tableLines[0]);
-  var rows = tableLines.slice(2).map(cells);
+  pageState = r;
+  renderTablePage();
+}
+
+function renderTablePage() {
+  if (!pageState) return;
+  var cols = pageState.columns || [];
+  var rows = pageState.rows || [];
 
   var html = "<table><thead><tr>";
-  head.forEach(function (h) { html += "<th>" + esc(h) + "</th>"; });
+  cols.forEach(function (c) {
+    html += "<th title='" + esc(c.type || "") + "'>" + esc(c.name) + "</th>";
+  });
   html += "</tr></thead><tbody>";
-  rows.forEach(function (r) {
+  rows.forEach(function (row) {
     html += "<tr>";
-    r.forEach(function (v) {
-      var isNull = !v || v === "NULL" || v === "(null)";
-      html += '<td class="' + (isNull ? "null" : "") + '">' + esc(isNull ? "NULL" : v) + "</td>";
-    });
+    for (var i = 0; i < cols.length; i++) {
+      var v = row[i];
+      // 结构化结果里 null 就是 null —— 不用再猜字面量 "NULL"
+      var isNull = v === null || v === undefined;
+      html += '<td class="' + (isNull ? "null" : "") + '">' +
+              esc(isNull ? "NULL" : formatCell(v)) + "</td>";
+    }
     html += "</tr>";
   });
   html += "</tbody></table>";
-  if (meta.length) html += '<div class="rows">' + esc(meta.join("  ")) + "</div>";
+
+  // 底部：页码 + 真实总数 + 截断提示
+  var from = pageState.totalRows === 0 ? 0 : pageState.rowOffset + 1;
+  var to = pageState.rowOffset + rows.length;
+  var info = "第 " + from + "–" + to + " 行 / 共 " + pageState.totalRows + " 行";
+  var nav = "";
+  if (pageState.totalPages > 1) {
+    nav =
+      '<button ' + (pageState.page <= 0 ? "disabled" : "") + ' data-page="prev">‹ 上一页</button>' +
+      '<span class="pg">' + (pageState.page + 1) + " / " + pageState.totalPages + "</span>" +
+      '<button ' + (pageState.page >= pageState.totalPages - 1 ? "disabled" : "") + ' data-page="next">下一页 ›</button>';
+  }
+  var warn = pageState.truncated
+    ? '<span class="warn">结果已到上限 ' + pageState.rowCap + ' 行，可能还有更多</span>'
+    : "";
+
+  html += '<div class="rows">' + nav + "<span>" + esc(info) + "</span>" + warn + "</div>";
   $result.innerHTML = html;
+}
+
+/** 单元格值 → 显示文本。对象/数组给紧凑 JSON，其余 String()。 */
+function formatCell(v) {
+  if (typeof v === "object") {
+    try { return JSON.stringify(v); } catch { return String(v); }
+  }
+  return String(v);
+}
+
+/** 翻页：向服务端要下一页（服务端切片，不重新查库）。 */
+function gotoPage(dir) {
+  if (!pageState || !pageState.cacheId) return;
+  var target = dir === "next" ? pageState.page + 1 : pageState.page - 1;
+  if (target < 0 || target >= pageState.totalPages) return;
+  api("/api/result-page?cacheId=" + encodeURIComponent(pageState.cacheId) +
+      "&page=" + target + "&pageSize=" + pageState.pageSize)
+    .then(function (d) {
+      if (!d.ok) { showError(d.error); return; }
+      // 保留截断标记（翻页响应里没有）
+      var truncated = pageState.truncated, cap = pageState.rowCap;
+      pageState = d.result;
+      pageState.truncated = truncated;
+      pageState.rowCap = cap;
+      renderTablePage();
+    })
+    .catch(function (e) { showError(e.message); });
 }
 
 function esc(s) {
@@ -606,6 +676,12 @@ function esc(s) {
 // 事件
 // ══════════════════════════════════════════════════════════════
 $runBtn.addEventListener("click", function () { runQuery(); });
+
+// 结果区分页按钮（事件委托：表格每次重绘，不能绑在按钮本身）
+$result.addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-page]");
+  if (b) gotoPage(b.getAttribute("data-page"));
+});
 
 $sql.addEventListener("keydown", function (e) {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {

@@ -1,5 +1,5 @@
 name: "dbx"
 author: "官方"
-version: "0.1.1"
+version: "0.2.0"
 description: "数据库工作台：内置 100+ 数据库的 SQL 客户端（引擎来自开源项目 DBX，Apache-2.0，已编译进插件，无需另装）。面板提供连接管理、库/表浏览、SQL 编辑与结果表格；同时给 AI 提供 9 个工具，可直接查库、看表结构、跑脚本。凭据用本机密钥加密存放。"
 tags: ["database", "sql", "mysql", "postgres", "sqlite", "redis", "mcp", "数据库"]

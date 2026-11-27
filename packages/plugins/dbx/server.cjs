@@ -242,15 +242,34 @@ class DbxClient {
     });
   }
 
-  async callTool(name, args) {
+  /**
+   * 调工具，返回**完整 MCP 结果**（content + structuredContent）。
+   *
+   * 为什么要 structuredContent：引擎把原始 `QueryResult` 以 JSON 放在
+   * `structuredContent.result` 里（columns / rows / affected_rows /
+   * execution_time_ms / truncated …）。用它就不用解析 markdown 表格 ——
+   * 那种解析是从文本反推：数字会变字符串、NULL 和字面量 "NULL" 分不开、
+   * 单元格里含 `|` 会把列切断。结构化输出没有这些问题。
+   *
+   * 需要字符串的调用方用 callTool()（仍取 content[0].text）。
+   */
+  async callToolRaw(name, args) {
     await this.start();
     const r = await this._rpc("tools/call", { name, arguments: args || {} });
-    // MCP 的结果是 content 数组；dbx-mcp 只返回一条 text
-    const text = (r?.content || [])
+    if (r?.isError) {
+      const text = (r?.content || [])
+        .map((c) => (c.type === "text" ? c.text : ""))
+        .join("\n");
+      throw new Error(text || "数据库引擎返回错误");
+    }
+    return r;
+  }
+
+  async callTool(name, args) {
+    const r = await this.callToolRaw(name, args);
+    return (r?.content || [])
       .map((c) => (c.type === "text" ? c.text : JSON.stringify(c)))
       .join("\n");
-    if (r?.isError) throw new Error(text || "数据库引擎返回错误");
-    return text;
   }
 
   async listTools() {
@@ -320,6 +339,88 @@ async function resolveId(connectionId) {
   );
 }
 
+// ── 行数预算 ──────────────────────────────────────────────────────
+//
+// **AI 和面板必须分开管**，这是这一层的核心职责之一。
+//
+// 引擎（dbx-mcp）里的上限是给"唯一客户端"用的，而我们有两个消费方：
+//   · AI（经插件的 mcpTools）—— 结果直接进模型上下文，必须小
+//   · 面板（数据表格）—— 用户滚动查看，可以大得多
+//
+// 所以引擎侧放宽到 9000（面板用），AI 侧在**这里**钉死 1000。
+// 别把这两条合并成一个常量，否则不是撑爆 AI、就是面板看不到数据。
+
+/** AI 单次查询最多返回多少行。写进工具描述里，AI 据此规划。 */
+const AI_MAX_ROWS = 1000;
+
+/** 面板单次查询最多抓多少行（须 ≤ 引擎上限 9000）。 */
+const PANEL_MAX_ROWS = 9000;
+
+function clampAiRows(requested) {
+  const n = Number(requested);
+  if (!Number.isFinite(n) || n <= 0) return AI_MAX_ROWS;
+  return Math.min(Math.floor(n), AI_MAX_ROWS);
+}
+
+// ── 面板结果缓存 ──────────────────────────────────────────────────
+//
+// 面板要"一次查询、翻页浏览"。所以查询结果在**这里**缓存，翻页只在本进程
+// 内切片 —— 不重新查库（重查既慢又可能拿到不一致的数据）、也不让 AI 看到。
+//
+// 容量与淘汰：最多留 3 份，按最近使用淘汰。一份 9000 行 × 20 列约几 MB，
+// 3 份是几十 MB 量级，可接受；再多就该考虑落盘了。
+
+const RESULT_CACHE_MAX = 3;
+const resultCache = new Map();   // cacheId -> { columns, rows, meta, at }
+let resultSeq = 0;
+
+function cacheResult(payload) {
+  const id = `r${++resultSeq}`;
+  resultCache.set(id, { ...payload, at: Date.now() });
+  while (resultCache.size > RESULT_CACHE_MAX) {
+    // Map 保持插入顺序 → 第一个就是最旧的
+    const oldest = resultCache.keys().next().value;
+    resultCache.delete(oldest);
+  }
+  return id;
+}
+
+/** 面板每页行数：默认 200，夹在 20..2000。 */
+function clampPageSize(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return 200;
+  return Math.min(Math.max(Math.floor(v), 20), 2000);
+}
+
+/**
+ * 从缓存里切一页出来。**纯函数式读取**，不改缓存。
+ *
+ * 返回的形状就是面板表格要的：列定义 + 这一段行 + 总数/页码信息。
+ * 面板不需要知道数据是怎么存的，也不需要自己算偏移。
+ */
+function pageView(cacheId, page, pageSize) {
+  const hit = resultCache.get(cacheId);
+  if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
+  hit.at = Date.now();   // 未实现 LRU 重排；容量只有 3，够用
+
+  const total = hit.rows.length;
+  const size = clampPageSize(pageSize);
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const p = Math.min(Math.max(Math.floor(Number(page)) || 0, 0), totalPages - 1);
+  const start = p * size;
+
+  return {
+    cacheId,
+    columns: hit.columns,
+    rows: hit.rows.slice(start, start + size),
+    rowOffset: start,
+    totalRows: total,
+    page: p,
+    pageSize: size,
+    totalPages,
+  };
+}
+
 // ── 工具实现 ──────────────────────────────────────────────────────
 
 const TOOLS = {
@@ -386,8 +487,63 @@ const TOOLS = {
       sql: a.sql,
       ...(a?.database ? { database: a.database } : {}),
       ...(Array.isArray(a?.params) && a.params.length ? { params: a.params } : {}),
-      ...(a?.maxRows ? { max_rows: a.maxRows } : {}),
+      // AI 的预算由**我们这一层**守住，不依赖引擎。
+      // 引擎上限为了面板已放宽到 9000，若这里不夹，AI 也能要到 9000 行
+      // 把上下文撑爆（见 AI_MAX_ROWS 注释）。
+      max_rows: clampAiRows(a?.maxRows),
     });
+  },
+
+  /**
+   * **面板专用**查询：抓 9000 行以内，把结果缓存起来供翻页。
+   *
+   * 与 `dbx_query` 的区别不是"多一个参数"，而是用途不同：
+   * 那个把结果喂给模型（必须小、必须是人能读完的），这个喂给表格
+   * （大、可滚动、要保留原始类型）。
+   *
+   * 返回的是**分页视图**（默认第 0 页），缓存 id 供后续翻页。
+   */
+  async dbx_query_panel(a) {
+    if (!a?.sql) throw new Error("sql 必填");
+    const id = await resolveId(a?.connectionId);
+    const pageSize = clampPageSize(a?.pageSize);
+    const started = Date.now();
+
+    const raw = await dbx.callToolRaw("dbx_execute_query", {
+      connection_id: id,
+      sql: a.sql,
+      ...(a?.database ? { database: a.database } : {}),
+      max_rows: PANEL_MAX_ROWS,
+    });
+
+    const qr = raw?.structuredContent?.result;
+    if (!qr || !Array.isArray(qr.rows)) {
+      // 没有结构化结果（DDL / 写入语句等）→ 回退到文本，仍给面板可用信息
+      const text = (raw?.content || [])
+        .map((c) => (c.type === "text" ? c.text : ""))
+        .join("\n");
+      return {
+        kind: "message",
+        text,
+        affectedRows: qr?.affected_rows ?? null,
+        elapsedMs: Date.now() - started,
+      };
+    }
+
+    const columns = (qr.columns || []).map((name, i) => ({
+      name,
+      type: qr.column_types?.[i] ?? null,
+    }));
+    const cacheId = cacheResult({ columns, rows: qr.rows });
+
+    return {
+      kind: "table",
+      ...pageView(cacheId, 0, pageSize),
+      elapsedMs: qr.execution_time_ms ?? Date.now() - started,
+      // 引擎/驱动是否已经把结果截断了 —— 面板要如实告诉用户
+      truncated: !!qr.truncated,
+      rowCap: PANEL_MAX_ROWS,
+    };
   },
 
   async dbx_query_batch(a) {
@@ -507,11 +663,25 @@ async function handle(req, res) {
     }
   }
 
+  // 面板执行查询：走 9000 行预算 + 缓存，返回第一页
   if (url.pathname === "/api/query" && req.method === "POST") {
     try {
       const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_query(a);
-      return json(res, 200, { ok: true, text });
+      const result = await TOOLS.dbx_query_panel(a);
+      return json(res, 200, { ok: true, result });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // 面板翻页：从缓存切片，不重新查库
+  if (url.pathname === "/api/result-page") {
+    try {
+      const cacheId = url.searchParams.get("cacheId");
+      const page = url.searchParams.get("page");
+      const pageSize = url.searchParams.get("pageSize");
+      if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
+      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200) });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
