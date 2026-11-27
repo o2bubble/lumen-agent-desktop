@@ -242,6 +242,8 @@ export function App() {
               tables={tables}
               columns={[]}
               running={resultPhase === "running"}
+              // 与下面 onRun/onExplain 取连接的判据同口径：标签自己绑的连接优先
+              hasConnection={!!(active?.connectionId ?? currentId)}
               hint={currentId ? undefined : "先在上方选一个连接"}
               onRun={(tabId, sql, selected) => {
                 const text = (selected || sql).trim();

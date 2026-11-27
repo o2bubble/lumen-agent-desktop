@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { useEditorStore, type Dialect } from "../state/editorStore";
-import { useConnectionStore } from "../state/connectionStore";
 import { useHostTheme } from "../theme";
 
 /**
@@ -18,6 +17,7 @@ export function QueryEditorPane({
   onRun,
   onExplain,
   running,
+  hasConnection,
   hint,
 }: {
   dialect: Dialect;
@@ -27,13 +27,17 @@ export function QueryEditorPane({
   /** 只取执行计划，**不执行**（上层负责带连接/库语境）。 */
   onExplain: (tabId: string, sql: string, selected: string) => void;
   running: boolean;
+  /**
+   * 当前标签有没有可用连接。由上层按「标签自己的连接优先，其次侧栏当前连接」
+   * 计算后传进来 —— 组件自己读全局 currentId 会在标签已绑连接、但全局为空时误禁用。
+   */
+  hasConnection: boolean;
   hint?: string;
 }) {
   const tabs = useEditorStore((s) => s.tabs);
   const activeId = useEditorStore((s) => s.activeId);
   const setSql = useEditorStore((s) => s.setSql);
   const theme = useHostTheme();
-  const currentId = useConnectionStore((s) => s.currentId);
   const active = tabs.find((t) => t.id === activeId);
 
   // 执行时的"选中内容"：空表示跑整段。编辑器把它写在这里，按钮读取。
@@ -69,11 +73,11 @@ export function QueryEditorPane({
         </button>
         <button
           // 「选中了就用选中部分」与「执行」同一判据；没有连接或 SQL 为空时不可用
-          disabled={!currentId || !(selection || active.sql).trim()}
+          disabled={!hasConnection || !(selection || active.sql).trim()}
           onClick={() => onExplain(active.id, active.sql, selection)}
           title={
-            !currentId
-              ? "先在上方选一个连接"
+            !hasConnection
+              ? "当前标签还没有可用连接（在上方选一个连接或重新打开标签）"
               : !(selection || active.sql).trim()
                 ? "编辑器里还没有 SQL"
                 : "查看当前 SQL 的执行计划（不执行）"
