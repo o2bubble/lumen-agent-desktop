@@ -198,19 +198,17 @@ class DbxClient {
     try { await this._rpc("tools/call", { name: "dbx_list_connections", arguments: {} }); }
     catch { /* 新库还没连接，正常 */ }
 
-    // 引擎只在**启动时**读策略。这个判断必须放在「本次 launch 已经写过策略」之后：
-    // 原来的写法每次握手都重新检查一遍，`ensureWritePolicy` 返回 true 就 kill 引擎
-    // 重来 —— 而策略重启后仍在，下一次握手又判定「刚更新」…… 于是无限重启
-    // （2026-11-27 实测：只读的 /api/er-graph 也会把引擎拖进重启循环）。
-    // 不依赖 `ensureWritePolicy` 的返回值形态，改成按「本次 launch」去重。
-    if (!this.ensuredPolicy) {
+    // 引擎只在**启动时**读策略，写完必须重启它一次。加锁存避免"写完重启、
+    // 重启后又判定要写"这种循环 —— 但**只在真的写成功时**锁存：
+    //   · 写成功 → 锁存，重启一次；此后不再重复重启
+    //   · 写失败（引擎还没建库等）→ 不锁存，下次握手仍可重试
+    // 顺序很重要：先置位再调用的写法会让「一次失败」永久放弃写策略。
+    if (!this.ensuredPolicy && ensureWritePolicy()) {
       this.ensuredPolicy = true;
-      if (ensureWritePolicy()) {
-        // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
-        log("访问策略已更新，重启引擎使其生效");
-        this._hardRestart();
-        return this._start();
-      }
+      // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
+      log("访问策略已更新，重启引擎使其生效");
+      this._hardRestart();
+      return this._start();
     }
 
     log("引擎就绪:", init?.serverInfo?.name, init?.serverInfo?.version);
