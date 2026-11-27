@@ -43,11 +43,11 @@ test("校验：首尾空白去掉；末尾单个分号剥掉", () => {
   assert.deepStrictEqual(validateExplainTarget("SELECT 1;  \n"), { ok: true, sql: "SELECT 1" });
 });
 
-// 允许前面有 `(`（`(SELECT 1)` 这种带括号的子查询整体当一条语句）
-test("校验：首关键字前允许一个左括号", () => {
+// spec D7 的白名单只认「首关键字」，没有「前面可以有个 `(`」这条 —— 不额外放行
+test("校验：首关键字前有左括号 → 拒绝（spec D7 没有这条放行）", () => {
   const r = validateExplainTarget("(SELECT 1)");
-  assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.sql, "(SELECT 1)");
+  assert.strictEqual(r.ok, false, "`(SELECT 1)` 应被拒");
+  assert.ok(typeof r.reason === "string" && r.reason.length > 0);
 });
 
 // ── 校验：拒绝 ────────────────────────────────────────────────
@@ -104,15 +104,14 @@ test("分派：sqlite / sqlite3 → EXPLAIN QUERY PLAN", () => {
   assert.strictEqual(planStatement("  SQLite ", "SELECT 1"), "EXPLAIN QUERY PLAN SELECT 1");
 });
 
-test("分派：mysql / mariadb → EXPLAIN FORMAT=JSON（大小写混合也认）", () => {
+test("分派：mysql → EXPLAIN FORMAT=JSON（大小写混合也认）", () => {
   assert.strictEqual(planStatement("mysql", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
   assert.strictEqual(planStatement("MySQL", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
-  assert.strictEqual(planStatement("mariadb", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
 });
 
-// PG 本版不支持（无法验证），以及一切不认识/空值 → null，不抛错、不猜默认
-test("分派：postgres / pg / 未知 / null / undefined → null", () => {
-  for (const d of ["postgres", "pg", "postgresql", "oracle", "", null, undefined, 42, {}]) {
+// spec D6 只列 mysql / sqlite；PG、mariadb 及其它一切不认识/空值 → null，不抛错、不猜默认
+test("分派：postgres / pg / mariadb / 未知 / null / undefined → null", () => {
+  for (const d of ["postgres", "pg", "postgresql", "mariadb", "MariaDB", "oracle", "", null, undefined, 42, {}]) {
     assert.strictEqual(planStatement(d, "SELECT 1"), null, `planStatement(${JSON.stringify(d)})`);
   }
 });

@@ -145,7 +145,8 @@ function containerNode(key, v, ctx, idPrefix) {
 
 // ── 未知键 ───────────────────────────────────────────────────────
 // 能递归就递归（把里面的子树并入本层）；认不出就生成占位节点。
-// 无论哪种，键名都收进 note。标量未知键不进树。
+// 无论哪种，键名都收进 note。标量未知键也生成占位节点（label=键名，
+// detail=值的字符串，截断到 80 字符）—— 否则键名进了 note、值却被丢掉。
 function unknownNodes(key, v, ctx, idPrefix) {
   ctx.unknown.push(key);
   if (isPlainObject(v)) {
@@ -158,11 +159,13 @@ function unknownNodes(key, v, ctx, idPrefix) {
       nodes.push(...parseLayer(item, ctx, `${idPrefix}[${i}] > `));
     });
     if (nodes.length > 0) return nodes;
-  } else {
-    return [];
   }
   const ph = makeNode(`${idPrefix}${key}`, key);
-  ph.detail = "(未识别的执行计划节点)";
+  // 标量：把值也带上（截断），别让用户只看到键名不知道它是什么
+  ph.detail =
+    isPlainObject(v) || Array.isArray(v)
+      ? "(未识别的执行计划节点)"
+      : String(v).slice(0, 80);
   return [ph];
 }
 

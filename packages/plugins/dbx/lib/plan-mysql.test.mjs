@@ -220,8 +220,32 @@ test("未知标量键：不丢树，note 提到键名", () => {
     query_block: { table: { table_name: "t", access_type: "ALL" }, mystery_flag: true },
   });
   assert.ok(r.root);
-  assert.equal(r.root.label, "t");
+  // 标量未知键现在也产出占位节点 → 与 table 并列，包成 query_block 根
+  assert.equal(r.root.label, "query_block");
+  assert.ok(r.root.children.some((n) => n.label === "t"));
   assert.ok(r.note && r.note.includes("mystery_flag"));
+});
+
+test("未知标量键：值不丢 —— 生成 label=键名、detail=值 的占位节点", () => {
+  const r = buildMysqlPlan({
+    query_block: { table: { table_name: "t", access_type: "ALL" }, mystery_flag: "on", n: 42 },
+  });
+  // 三个并列兄弟（table + 两个标量占位）→ 包成 query_block 根
+  assert.equal(r.root.label, "query_block");
+  const ph = r.root.children.find((n) => n.label === "mystery_flag");
+  assert.ok(ph, "标量未知键要有占位节点");
+  assert.equal(ph.detail, "on");
+  assert.equal(r.root.children.find((n) => n.label === "n").detail, "42");
+  // table 节点仍产出，不丢树
+  assert.ok(r.root.children.some((n) => n.label === "t"));
+});
+
+test("未知标量键：detail 截断到 80 字符", () => {
+  const long = "x".repeat(200);
+  const r = buildMysqlPlan({ query_block: { odd_note: long } });
+  const ph = r.root;
+  assert.equal(ph.label, "odd_note");
+  assert.equal(ph.detail.length, 80);
 });
 
 test("嵌套 nested_loop（数组里再套 nested_loop）→ 递归正确", () => {

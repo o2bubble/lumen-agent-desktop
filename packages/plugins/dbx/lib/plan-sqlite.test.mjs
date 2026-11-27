@@ -121,6 +121,27 @@ test("parent 指向不存在的 id → 节点不丢，挂根层并在 detail 说
   assert.match(orphan.detail, /父节点 99 不存在/);
 });
 
+// ── 重复 id：保留第一个，丢弃数量写进 detail ────────────────────────
+test("重复 id → 保留第一个，detail 追加丢弃行数（不是静默吞掉）", () => {
+  const plan = buildSqlitePlan([
+    row(1, 0, "SCAN t"),
+    row(1, 0, "SCAN t AGAIN"),
+    row(1, 0, "SCAN t ONCE MORE"),
+    row(2, 1, "SEARCH u USING INDEX idx_u (u_id=?)"),
+  ]);
+
+  // 表 t 的三行同一 id → 一个根节点，丢弃 2 行；子节点照常挂上
+  assert.strictEqual(plan.id, "1");
+  assert.deepStrictEqual(
+    plan.children.map((n) => n.id),
+    ["2"],
+  );
+  assert.match(plan.detail, /^SCAN t /, "保留的是第一行");
+  assert.match(plan.detail, /有 2 行重复 id 被丢弃/);
+  // 只追加一次
+  assert.strictEqual(plan.detail.match(/重复 id 被丢弃/g).length, 1);
+});
+
 // ── 多根 → 虚拟根包住 ──────────────────────────────────────────────
 test("多根 → 虚拟根 { id:'root', label:'QUERY PLAN' } 包住", () => {
   const plan = buildSqlitePlan([row(1, 0, "SCAN a"), row(2, 0, "SCAN b")]);
