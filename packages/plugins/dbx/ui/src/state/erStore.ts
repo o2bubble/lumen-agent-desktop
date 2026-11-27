@@ -13,8 +13,10 @@ import type { ErFilter, ErGraph } from "../types/er";
 export type { ErFilter, ErGraph };
 
 export interface ErLoadParams {
-  connectionId: string;
-  database: string;
+  /** 没有连接 → 直接落到空态（`idle`），不发请求。 */
+  connectionId: string | null;
+  /** 没有库 → 同上（引擎会报 No database selected，不值得跑一趟）。 */
+  database: string | null;
   schema?: string;
 }
 
@@ -62,6 +64,20 @@ export const useErStore = create<ErState>((set, get) => ({
   search: "",
 
   async load({ connectionId, database, schema }) {
+    if (!connectionId || !database) {
+      // 推进守卫：让在途请求的响应作废，别让它稍后把图填回来
+      guard.next();
+      currentKey = null;
+      set({
+        status: "idle",
+        error: null,
+        graph: null,
+        positions: {},
+        viewport: { ...defaultErState().viewport },
+        search: "",
+      });
+      return;
+    }
     const key = erStorageKey({ connectionId, database, schema });
     const token = guard.next();
 
