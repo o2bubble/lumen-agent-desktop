@@ -8,7 +8,8 @@
 //  2. parent 为 0 或不存在的 id 的行都是根；多于一个根时套虚拟根 QUERY PLAN
 //  3. label = detail 第一个空格前的内容；detail = 原文
 //  4. 空输入 → null
-//  5. 警告（D2）：
+//  5. 重复 id（不该发生）：保留第一个，把丢弃行数追加到该节点 detail，不静默吞掉
+//  6. 警告（D2）：
 //     - full-scan：以 `SCAN ` 开头，且不是 `... USING [COVERING] INDEX ...`
 //       （覆盖索引已避免回表，用户 2026-11-27 拍板不标警告）
 //     - filesort：含 `USE TEMP B-TREE FOR ORDER BY`
@@ -47,11 +48,16 @@ function buildSqlitePlan(rows) {
 
   // 先建全部节点，再挂接（parent 可能出现在子节点之后）
   const nodes = new Map(); // id 字符串 → PlanNode
+  const dropped = new Map(); // 重复 id → 被丢弃的行数（记到该节点的 detail 上）
   for (const row of rows) {
     const id = str(row[ID]);
     const detail = str(row[DETAIL]);
-    // 重复 id（不该发生）保留第一个，避免后到的覆盖已挂接的节点
-    if (nodes.has(id)) continue;
+    // 重复 id（不该发生）保留第一个，避免后到的覆盖已挂接的节点；
+    // 丢弃数记下来，下面追加到该节点的 detail —— 静默吞掉会让用户以为计划完整
+    if (nodes.has(id)) {
+      dropped.set(id, (dropped.get(id) ?? 0) + 1);
+      continue;
+    }
     nodes.set(id, {
       id,
       label: labelFor(detail),
@@ -61,11 +67,22 @@ function buildSqlitePlan(rows) {
     });
   }
 
+  // 重复 id 的提示一次性追加到节点 detail（只追加一次）
+  for (const [id, n] of dropped) {
+    const node = nodes.get(id);
+    node.detail = `${node.detail} （有 ${n} 行重复 id 被丢弃）`;
+  }
+
+  // 挂接只看每个 id 的首行：重复行会让同一个节点被 push 两次（根会重复、
+  // 多根时多套一层虚拟根）；丢弃数已记在 detail 上，不靠再走一遍
   const roots = [];
+  const attached = new Set();
   for (const row of rows) {
     const id = str(row[ID]);
+    if (attached.has(id)) continue;
     const node = nodes.get(id);
-    if (!node) continue; // 重复 id 的后续行，已由先到者代表
+    if (!node) continue;
+    attached.add(id);
     const parentId = str(row[PARENT]);
     if (parentId === "0" || !nodes.has(parentId)) {
       if (parentId !== "0") {
