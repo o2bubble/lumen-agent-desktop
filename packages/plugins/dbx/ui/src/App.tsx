@@ -82,7 +82,11 @@ export function App() {
     const fromTable = !!openedTable && !!active && active.sql.trim() === pendingSql?.trim();
     if (fromTable) {
       void prepareEdit(openedTable!);
-    } else if (!openedTable) {
+    } else {
+      // ⚠️ 必须**无条件** detach。
+      // 早先写成 `else if (!openedTable)`，于是「openedTable 存在但 SQL 被改过」
+      // 两个分支都不走 —— 编辑目标停留在上一次的表上，界面显示的却是新查询结果。
+      // 用户此时改单元格，会拿新结果的 id 去 UPDATE 旧表，**改错数据**。
       detachEdit();
     }
     // 故意不依赖 openedTable —— 它只在点表名时变，重复 prepare 会清掉用户已有的改动
