@@ -86,10 +86,9 @@ function planStatement(dialect, sql) {
     case "sqlite3":
       return `EXPLAIN QUERY PLAN ${sql}`;
     case "mysql":
-    case "mariadb":
       return `EXPLAIN FORMAT=JSON ${sql}`;
     default:
-      // pg / postgres / 未知：本版不支持（无法验证）
+      // pg / mariadb / 未知：spec D6 只列 mysql/sqlite，其余本版不支持
       return null;
   }
 }

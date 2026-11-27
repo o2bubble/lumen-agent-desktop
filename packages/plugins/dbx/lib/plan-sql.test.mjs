@@ -104,15 +104,14 @@ test("分派：sqlite / sqlite3 → EXPLAIN QUERY PLAN", () => {
   assert.strictEqual(planStatement("  SQLite ", "SELECT 1"), "EXPLAIN QUERY PLAN SELECT 1");
 });
 
-test("分派：mysql / mariadb → EXPLAIN FORMAT=JSON（大小写混合也认）", () => {
+test("分派：mysql → EXPLAIN FORMAT=JSON（大小写混合也认）", () => {
   assert.strictEqual(planStatement("mysql", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
   assert.strictEqual(planStatement("MySQL", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
-  assert.strictEqual(planStatement("mariadb", "SELECT 1"), "EXPLAIN FORMAT=JSON SELECT 1");
 });
 
-// PG 本版不支持（无法验证），以及一切不认识/空值 → null，不抛错、不猜默认
-test("分派：postgres / pg / 未知 / null / undefined → null", () => {
-  for (const d of ["postgres", "pg", "postgresql", "oracle", "", null, undefined, 42, {}]) {
+// spec D6 只列 mysql / sqlite；PG、mariadb 及其它一切不认识/空值 → null，不抛错、不猜默认
+test("分派：postgres / pg / mariadb / 未知 / null / undefined → null", () => {
+  for (const d of ["postgres", "pg", "postgresql", "mariadb", "MariaDB", "oracle", "", null, undefined, 42, {}]) {
     assert.strictEqual(planStatement(d, "SELECT 1"), null, `planStatement(${JSON.stringify(d)})`);
   }
 });
