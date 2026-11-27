@@ -7,3 +7,9 @@ scripts/install-mac.sh  text eol=lf
 # Windows 脚本保持 CRLF
 *.cmd           text eol=crlf
 *.bat           text eol=crlf
+
+# dbx 面板的 Vite 产物含 md5 命名的资源，必须与构建输出逐字节一致。
+# core.autocrlf=true 会在 checkout 时转成 CRLF，而 Vite 写的是 LF →
+# 每次重建都产生一整批「只有行尾不同」的假修改。锁定 LF。
+packages/plugins/dbx/dist/** text eol=lf
+packages/plugins/dbx/ui/**   text eol=lf
