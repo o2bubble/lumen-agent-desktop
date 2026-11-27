@@ -13,9 +13,6 @@ export interface ErDb {
   [key: string]: unknown;
 }
 
-/** 标识符转义：MySQL 反引号、PG/SQLite 双引号，内部同种引号翻倍；未知方言抛错。 */
-export function exportId(dialect: string, name: string): string;
-
 /** 列 SQL；未知方言返回 null（不抛错）。 */
 export function columnsSql(dialect: string, db?: ErDb): string | null;
 

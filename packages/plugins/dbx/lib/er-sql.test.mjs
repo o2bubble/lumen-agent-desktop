@@ -18,7 +18,7 @@ import assert from "node:assert";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { exportId, columnsSql, fksSql, indexesSql } = require("./er-sql.cjs");
+const { columnsSql, fksSql, indexesSql } = require("./er-sql.cjs");
 
 // 断言「空白差异」不影响：SQL 写成多行还是单行都算同一句。
 const flat = (s) => s.replace(/\s+/g, " ").trim();
@@ -33,35 +33,11 @@ test("不认识的方言：三个构造器都返回 null，不抛错", () => {
   }
 });
 
-// ── exportId：按方言转义，内部引号翻倍 ───────────────────────────
-test("exportId：MySQL 反引号包裹、内部反引号翻倍", () => {
-  assert.strictEqual(exportId("mysql", "users"), "`users`");
-  assert.strictEqual(exportId("mysql", 'we"ird`name'), '`we"ird``name`');
-});
-
-test("exportId：PG / SQLite 双引号包裹、内部双引号翻倍", () => {
-  assert.strictEqual(exportId("pg", "users"), '"users"');
-  assert.strictEqual(exportId("pg", 'we"ird`name'), '"we""ird`name"');
-  assert.strictEqual(exportId("sqlite", "users"), '"users"');
-  assert.strictEqual(exportId("sqlite", 'we"ird`name'), '"we""ird`name"');
-});
-
-test("exportId：中文库名原样保留", () => {
-  assert.strictEqual(exportId("mysql", "房屋照度对照"), "`房屋照度对照`");
-  assert.strictEqual(exportId("pg", "房屋照度对照"), '"房屋照度对照"');
-});
-
-// 方言不认识时 exportId 抛错（它是内部helper，不是给用户看的接口；
-// 三个 SQL 构造器在调用它之前就已经把未知方言挡成 null 了）。
-test("exportId：不认识的方言抛错", () => {
-  assert.throws(() => exportId("oracle", "users"), /不支持|unknown|oracle/i);
-});
-
 // ── 三种方言各自返回非空；库名作为**字符串字面量**正确出现 ──────────
 //
 // 库名不是标识符：它在 WHERE TABLE_SCHEMA = '...' 这一类比较里是字符串字面量，
-// 所以按单引号翻倍（与 sql-escape 的 sqlLiteral 一致）。标识符转义（反引号/双引号）
-// 由 exportId 单独覆盖。
+// 所以按单引号翻倍（与 sql-escape 的 sqlLiteral 一致）。中文库名同样原样保留
+// （见下方带「房屋照度对照」的用例）。
 test("三种方言的列/外键/索引 SQL 都非空；库名按字符串字面量出现", () => {
   const db = { database: "web_support" };
   for (const d of ["mysql", "pg", "sqlite"]) {
