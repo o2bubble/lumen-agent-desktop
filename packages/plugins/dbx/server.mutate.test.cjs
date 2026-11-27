@@ -18,7 +18,7 @@ const {
   startServer,
   request,
   addSqliteSource,
-} = require("./server.test-helpers.cjs");
+} = require("./test-helpers.cjs");
 
 /** 直接读库的当前内容 —— 断言「有没有落库」只看库里真实的数据。 */
 function readTable(dbPath, sql) {

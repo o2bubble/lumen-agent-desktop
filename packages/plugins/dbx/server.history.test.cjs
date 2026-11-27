@@ -16,7 +16,7 @@ const {
   request,
   mcp,
   addSqliteSource,
-} = require("./server.test-helpers.cjs");
+} = require("./test-helpers.cjs");
 
 const HISTORY_FILE = "query-history.json";
 

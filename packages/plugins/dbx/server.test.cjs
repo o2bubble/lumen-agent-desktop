@@ -11,7 +11,7 @@
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { makeFixture, startServer, request } = require("./server.test-helpers.cjs");
+const { makeFixture, startServer, request } = require("./test-helpers.cjs");
 
 describe("server.cjs HTTP 契约（排序 / 过滤）", () => {
   let server;

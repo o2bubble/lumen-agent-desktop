@@ -13,7 +13,7 @@ const {
   startServer,
   request,
   addSqliteSource,
-} = require("./server.test-helpers.cjs");
+} = require("./test-helpers.cjs");
 
 describe("server.cjs 导出契约（ticket 06）", () => {
   let server;
