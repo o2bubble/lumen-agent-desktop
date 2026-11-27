@@ -1,0 +1,195 @@
+import { useEffect, useRef } from "react";
+import { EditorState, Compartment } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { sql, MySQL, PostgreSQL, SQLite } from "@codemirror/lang-sql";
+import { autocompletion, closeBrackets, type CompletionContext } from "@codemirror/autocomplete";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import type { Dialect } from "../state/editorStore";
+
+/** 方言 → CodeMirror 的 SQL 方言对象。未知方言退回标准 SQL（不高亮错但也不乱）。 */
+function dialectFor(d: Dialect) {
+  switch (d) {
+    case "mysql":
+      return MySQL;
+    case "pg":
+      return PostgreSQL;
+    case "sqlite":
+      return SQLite;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * 主题。用 CSS 变量驱动不了 CodeMirror（它把颜色写进自己的样式表），
+ * 所以这里按明暗各给一套，切换时重建 state。
+ */
+function themeExt(dark: boolean) {
+  return EditorView.theme(
+    {
+      "&": {
+        height: "100%",
+        fontSize: "12.5px",
+        backgroundColor: "var(--bg-surface)",
+        color: "var(--fg-primary)",
+      },
+      ".cm-content": { fontFamily: "var(--font-mono)", padding: "8px 0" },
+      ".cm-gutters": {
+        backgroundColor: "var(--bg-surface)",
+        color: "var(--fg-muted)",
+        border: "none",
+        borderRight: "1px solid var(--border-light)",
+      },
+      ".cm-activeLine": { backgroundColor: "var(--bg-hover)" },
+      ".cm-activeLineGutter": { backgroundColor: "var(--bg-hover)" },
+      "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
+        backgroundColor: dark ? "#2c4a6b" : "#cfe3ff",
+      },
+      ".cm-tooltip": {
+        backgroundColor: "var(--bg-root)",
+        border: "1px solid var(--border-medium)",
+        color: "var(--fg-primary)",
+      },
+      ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+        backgroundColor: "var(--accent)",
+        color: "#fff",
+      },
+    },
+    { dark },
+  );
+}
+
+const highlight = HighlightStyle.define([
+  { tag: tags.keyword, color: "#c678dd" },
+  { tag: tags.string, color: "#98c379" },
+  { tag: tags.number, color: "#d19a66" },
+  { tag: tags.comment, color: "#7f848e", fontStyle: "italic" },
+  { tag: tags.operator, color: "#56b6c2" },
+  { tag: tags.typeName, color: "#e5c07b" },
+  { tag: tags.variableName, color: "#e06c75" },
+]);
+
+export interface SqlEditorProps {
+  value: string;
+  dialect: Dialect;
+  dark: boolean;
+  /** 补全候选：表名与列名。空数组则只补关键字。 */
+  tables: string[];
+  columns: string[];
+  onChange: (text: string) => void;
+  /** Ctrl/Cmd+Enter。参数是「选中内容」——空则上层执行整段。 */
+  onRun: (selected: string) => void;
+}
+
+/**
+ * SQL 编辑器。
+ *
+ * 两个容易踩的点：
+ *  1. `value` 变化时不能无脑重建 EditorState（会丢光标位置、也丢 undo 栈）。
+ *     只有「外部替换」（比如从查询历史填回来）才同步进文档。
+ *  2. 方言与补全内容会变（切连接/换库），用 Compartment 动态重配，
+ *     同样是为了不重建整个编辑器。
+ */
+export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onRun }: SqlEditorProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const onChangeRef = useRef(onChange);
+  const onRunRef = useRef(onRun);
+  const langComp = useRef(new Compartment());
+  const themeComp = useRef(new Compartment());
+  const tablesRef = useRef(tables);
+  const columnsRef = useRef(columns);
+
+  onChangeRef.current = onChange;
+  onRunRef.current = onRun;
+  tablesRef.current = tables;
+  columnsRef.current = columns;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    /** 补全候选：先表名、再列名，都是全量（库不大时够用；大了后续可加过滤）。 */
+    const completeSource = (ctx: CompletionContext) => {
+      const word = ctx.matchBefore(/[\w$]*/);
+      if (!word || (word.from === word.to && !ctx.explicit)) return null;
+      const options = [
+        ...tablesRef.current.map((t) => ({ label: t, type: "class" as const })),
+        ...columnsRef.current.map((c) => ({ label: c, type: "property" as const })),
+      ];
+      return { from: word.from, options };
+    };
+
+    const state = EditorState.create({
+      doc: value,
+      extensions: [
+        lineNumbers(),
+        history(),
+        highlightActiveLine(),
+        closeBrackets(),
+        autocompletion({ override: [completeSource] }),
+        langComp.current.of(sql({ dialect: dialectFor(dialect) })),
+        syntaxHighlighting(highlight),
+        themeComp.current.of(themeExt(dark)),
+        EditorView.lineWrapping,
+        keymap.of([
+          {
+            key: "Mod-Enter",
+            run: (v) => {
+              const sel = v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
+              onRunRef.current(sel);
+              return true;
+            },
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+          indentWithTab,
+        ]),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+        }),
+      ],
+    });
+
+    const view = new EditorView({ state, parent: host });
+    viewRef.current = view;
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+    // 只在挂载时建一次；方言/主题通过下面的 effect 重配
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 外部替换内容（从查询历史填回、切换标签）→ 同步进文档
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const cur = view.state.doc.toString();
+    if (cur === value) return;
+    view.dispatch({ changes: { from: 0, to: cur.length, insert: value } });
+  }, [value]);
+
+  // 方言变了（切连接）→ 重配语言
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: langComp.current.reconfigure(sql({ dialect: dialectFor(dialect) })),
+    });
+  }, [dialect]);
+
+  // 主题变了 → 通过 Compartment 重配。
+  // CodeMirror 把颜色写进自己的样式表，CSS 变量覆盖不到，所以必须重配扩展；
+  // 但不能重建整个编辑器（会丢 undo 栈与光标），Compartment 正是为此存在的。
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: themeComp.current.reconfigure(themeExt(dark)) });
+  }, [dark]);
+
+  return <div ref={hostRef} style={{ height: "100%", overflow: "hidden" }} />;
+}

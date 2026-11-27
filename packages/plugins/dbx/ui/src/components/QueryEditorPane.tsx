@@ -1,0 +1,85 @@
+import { useEffect, useState } from "react";
+import { TabBar } from "./TabBar";
+import { SqlEditor } from "./SqlEditor";
+import { useEditorStore, type Dialect } from "../state/editorStore";
+import { useHostTheme } from "../theme";
+
+/**
+ * 编辑区：标签栏 + 编辑器 + 执行按钮。
+ *
+ * 方言与补全候选由**上层**传进来（连接树知道当前连接与库），这里只负责编辑与执行。
+ * `onRun` 也由上层提供 —— 执行要带着连接/库/标签语境，编辑器不该知道这些。
+ */
+export function QueryEditorPane({
+  dialect,
+  tables,
+  columns,
+  onRun,
+  running,
+  hint,
+}: {
+  dialect: Dialect;
+  tables: string[];
+  columns: string[];
+  onRun: (tabId: string, sql: string, selected: string) => void;
+  running: boolean;
+  hint?: string;
+}) {
+  const tabs = useEditorStore((s) => s.tabs);
+  const activeId = useEditorStore((s) => s.activeId);
+  const setSql = useEditorStore((s) => s.setSql);
+  const theme = useHostTheme();
+  const active = tabs.find((t) => t.id === activeId);
+
+  // 执行时的"选中内容"：空表示跑整段。编辑器把它写在这里，按钮读取。
+  const [selection, setSelection] = useState("");
+  // 标签切换时清掉残留选区（否则按按钮会跑上一个标签的选中内容）
+  useEffect(() => {
+    setSelection("");
+  }, [activeId]);
+
+  if (!active) return null;
+
+  return (
+    // flex: 1 + minWidth: 0 —— 弹性父容器里要自己撑开，否则会塌成内容宽度
+    // （CodeMirror 的宽度是 100%，父级不撑开它就只有一个字符宽）
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
+      <TabBar />
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "5px 8px",
+          borderBottom: "1px solid var(--border-light)",
+          flexShrink: 0,
+        }}
+      >
+        <button
+          className="primary"
+          disabled={running}
+          onClick={() => onRun(active.id, active.sql, selection)}
+        >
+          {running ? "执行中…" : "执行 ⌘/Ctrl+Enter"}
+        </button>
+        <span style={{ fontSize: 11, color: "var(--fg-muted)" }}>
+          {selection ? "将执行选中部分" : hint ?? ""}
+        </span>
+      </div>
+      <div style={{ flex: 1, minHeight: 0 }}>
+        <SqlEditor
+          value={active.sql}
+          dialect={dialect}
+          dark={theme === "dark"}
+          tables={tables}
+          columns={columns}
+          onChange={(text) => setSql(active.id, text)}
+          onRun={(sel) => {
+            setSelection(sel);
+            onRun(active.id, active.sql, sel);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
