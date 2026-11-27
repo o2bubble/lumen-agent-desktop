@@ -1,0 +1,3 @@
+# 源码树的依赖不入户（根 .gitignore 已有 **/node_modules/，这条是显式双保险：
+# 万一将来根规则被改，这里仍能挡住几百 MB 的依赖树）
+node_modules/

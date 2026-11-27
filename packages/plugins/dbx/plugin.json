@@ -22,7 +22,7 @@
         "userManaged": true,
         "content": {
           "type": "html",
-          "src": "panel.html"
+          "src": "dist/index.html"
         },
         "process": "dbx-server",
         "defaultArea": "floating",

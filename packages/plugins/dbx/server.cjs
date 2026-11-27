@@ -20,9 +20,25 @@ const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { applyQueryView } = require("./lib/sort-filter.cjs");
+const {
+  dialectOf,
+  quoteIdent,
+  sqlLiteral,
+  MAX_CHANGES,
+} = require("./lib/sql-escape.cjs");
 
 const PLUGIN_ROOT = __dirname;
-const DATA_DIR = path.join(PLUGIN_ROOT, ".data");
+/**
+ * 数据目录（密钥、引擎库、查询历史）。
+ *
+ * `DBX_DATA_DIR` 可以覆盖 —— 测试必须能指到临时目录，否则跑一次契约测试
+ * 就会把开发者的连接配置搅乱（实测踩到：测试里看到的连接列表混着真实连接）。
+ * 生产路径不变，仍然是插件目录下的 `.data/`。
+ */
+const DATA_DIR = process.env.DBX_DATA_DIR?.trim()
+  ? path.resolve(process.env.DBX_DATA_DIR.trim())
+  : path.join(PLUGIN_ROOT, ".data");
 const DBX_EXE = path.join(PLUGIN_ROOT, "vendor", "win32-x64", "dbx-mcp.exe");
 const KEY_FILE = path.join(DATA_DIR, "secret.key");
 
@@ -294,12 +310,41 @@ const dbx = new DbxClient();
 
 let connCache = { at: 0, list: [] };
 
+/**
+ * 记录的 `type` 必须是**引擎的 db_type**（sqlite / mysql / postgres …），
+ * 不是展示名 —— 变更与导出都按它定方言。引擎的 markdown 表格和
+ * structuredContent 都带这个字段（列名分别是 `Type` / `db_type`），
+ * 统一收敛成 `type`。
+ */
 async function listConnections(force = false) {
   if (!force && Date.now() - connCache.at < 5000) return connCache.list;
-  const text = await dbx.callTool("dbx_list_connections", {});
-  const list = parseConnectionTable(text);
+  let list;
+  try {
+    const raw = await dbx.callToolRaw("dbx_list_connections", {});
+    const struct = raw?.structuredContent?.connections;
+    if (Array.isArray(struct)) {
+      // 结构化输出更可靠：连接名里含 `|` 也不会把表格解析切错
+      list = struct.map((c) => ({ ...c, type: c.db_type ?? c.type ?? "" }));
+    } else {
+      const text = (raw?.content || [])
+        .map((c) => (c.type === "text" ? c.text : ""))
+        .join("\n");
+      list = parseConnectionTable(text);
+    }
+  } catch (e) {
+    // 策略重启等瞬间引擎不可用 —— 不要因此把已有缓存清空（面板会闪一下"没有连接"）
+    log("拉取连接列表失败:", e?.message);
+    return connCache.list;
+  }
   connCache = { at: Date.now(), list };
   return list;
+}
+
+/** 连接记录的方言；认不出（或记录缺类型）返回 null = 不支持写操作/需要方言的功能。 */
+async function connectionDialect(connectionId) {
+  const id = await resolveId(connectionId);
+  const hit = (await listConnections()).find((c) => c.id === id);
+  return { id, dbType: hit?.type ?? null, dialect: dialectOf(hit?.type) };
 }
 
 /** 解析 dbx_list_connections 的 markdown 表格。 */
@@ -398,12 +443,17 @@ function clampPageSize(n) {
  * 返回的形状就是面板表格要的：列定义 + 这一段行 + 总数/页码信息。
  * 面板不需要知道数据是怎么存的，也不需要自己算偏移。
  */
-function pageView(cacheId, page, pageSize) {
+function pageView(cacheId, page, pageSize, view) {
   const hit = resultCache.get(cacheId);
   if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
   hit.at = Date.now();   // 未实现 LRU 重排；容量只有 3，够用
 
-  const total = hit.rows.length;
+  // 排序过滤作用在**全量缓存**上，然后才切片。
+  // 顺序不能反：先切页再排序只排出"这一页内部的顺序"，翻页后顺序又变了。
+  const { sort, filters } = parseView(view);
+  const rows = applyQueryView(hit.rows, hit.columns, { sort, filters });
+
+  const total = rows.length;
   const size = clampPageSize(pageSize);
   const totalPages = Math.max(1, Math.ceil(total / size));
   const p = Math.min(Math.max(Math.floor(Number(page)) || 0, 0), totalPages - 1);
@@ -412,12 +462,43 @@ function pageView(cacheId, page, pageSize) {
   return {
     cacheId,
     columns: hit.columns,
-    rows: hit.rows.slice(start, start + size),
+    rows: rows.slice(start, start + size),
     rowOffset: start,
     totalRows: total,
     page: p,
     pageSize: size,
     totalPages,
+    // 回显生效的条件：面板据此渲染"已排序/已过滤"状态，
+    // 也让人确认条件确实被接受了（而不是被悄悄丢掉）
+    sort: sort ?? [],
+    filters: filters ?? [],
+    /** 过滤前的行数 —— totalRows 会因过滤变小，这个数字说明"原本有多少" */
+    unfilteredRows: hit.rows.length,
+  };
+}
+
+/**
+ * 解析排序/过滤参数。
+ *
+ * 两种来源：GET 的查询串（JSON 字符串）与 POST 的函数入参（已经是对象）。
+ *
+ * **非法参数抛错，不当成空条件**：静默丢弃用户设的过滤会让人以为数据有问题
+ * （「明明筛了还是全量」），这种"看起来正常"的错比直接报错难查得多。
+ */
+function parseView(view) {
+  if (!view) return { sort: undefined, filters: undefined };
+  const decode = (v, name) => {
+    if (v === undefined || v === null || v === "") return undefined;
+    if (typeof v !== "string") return v;
+    try {
+      return JSON.parse(v);
+    } catch {
+      throw new Error(`${name} 参数不是合法 JSON`);
+    }
+  };
+  return {
+    sort: decode(view.sort, "sort"),
+    filters: decode(view.filters, "filters"),
   };
 }
 
@@ -505,7 +586,7 @@ const TOOLS = {
    */
   async dbx_query_panel(a) {
     if (!a?.sql) throw new Error("sql 必填");
-    const id = await resolveId(a?.connectionId);
+    const { id, dbType } = await connectionDialect(a?.connectionId);
     const pageSize = clampPageSize(a?.pageSize);
     const started = Date.now();
 
@@ -534,15 +615,19 @@ const TOOLS = {
       name,
       type: qr.column_types?.[i] ?? null,
     }));
-    const cacheId = cacheResult({ columns, rows: qr.rows });
+    // dbType 记进缓存：导出 SQL 时按它定方言（见 buildExport）
+    const cacheId = cacheResult({ columns, rows: qr.rows, dbType });
 
     return {
       kind: "table",
-      ...pageView(cacheId, 0, pageSize),
+      // 首次查询也接受排序过滤（面板可能在重跑同一条 SQL 时保留原条件）
+      ...pageView(cacheId, 0, pageSize, { sort: a?.sort, filters: a?.filters }),
       elapsedMs: qr.execution_time_ms ?? Date.now() - started,
       // 引擎/驱动是否已经把结果截断了 —— 面板要如实告诉用户
       truncated: !!qr.truncated,
       rowCap: PANEL_MAX_ROWS,
+      // 写语句（UPDATE/INSERT/DELETE）没有结果集，引擎只给影响行数
+      affectedRows: qr.affected_rows ?? null,
     };
   },
 
@@ -575,6 +660,383 @@ const TOOLS = {
   },
 };
 
+// ── 表结构与数据变更 ──────────────────────────────────────────────
+//
+// 安全边界（PRD「可编辑性的判定」「变更执行语义」）：
+//   · 只有**有主键**的表可编辑 —— 没有主键就无法唯一确定"改的是哪一行"
+//   · 只接受**结构化变更**，从不接受原始 SQL（原始 SQL 走 /api/query，语义不同）
+//   · 预览与执行走**同一个**生成函数，所以二者必然是同一段文本，不存在漂移
+//   · 所有语句以事务方式一次执行：要么全成功，要么全回滚
+
+/** 一次提交最多的变更条数 —— 上限只在 sql-escape 定义一处。 */
+const MAX_MUTATION_CHANGES = MAX_CHANGES;
+
+const DML_KINDS = new Set(["update", "insert", "delete"]);
+
+/** 无法安全序列化成不可再分的字节流；文本/数值/时间类都可以编辑。 */
+const NON_EDITABLE_TYPE_RE = /\b(blob|binary|varbinary|bytea|image|geometry|geography)\b/i;
+
+/**
+ * 取表结构并判定可编辑性。
+ *
+ * 主键来自引擎 `dbx_describe_table` 的 `structuredContent.columns[].key === "PRI"`
+ * （已实测）。方言不认识 → 生成 SQL 的转义规则会猜错，所以同样不可编辑。
+ */
+async function tableSchema({ connectionId, database, schema, table }) {
+  if (!table) throw new Error("table 必填");
+  const { id, dialect } = await connectionDialect(connectionId);
+
+  const raw = await dbx.callToolRaw("dbx_describe_table", {
+    connection_id: id,
+    table: String(table),
+    ...(database ? { database } : {}),
+    ...(schema ? { schema } : {}),
+  });
+  let cols = raw?.structuredContent?.columns;
+  if (!Array.isArray(cols)) {
+    // 引擎没给结构化输出（旧版/异常）→ 从 markdown 表格读，主键列标为 `id (PK)`
+    const text = (raw?.content || []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
+    cols = text
+      .split("\n")
+      .filter((l) => l.trim().startsWith("|"))
+      .slice(2)
+      .map((l) => {
+        const cells = l.split("|").slice(1, -1).map((c) => c.trim());
+        const m = /^(.*?)\s*\(PK\)$/i.exec(cells[0] || "");
+        return {
+          name: m ? m[1] : cells[0],
+          type: cells[1] ?? "",
+          nullable: /^yes$/i.test(cells[2] ?? ""),
+          key: m ? "PRI" : "",
+        };
+      })
+      .filter((c) => c.name);
+  }
+
+  const columns = cols.map((c) => {
+    const type = String(c.type ?? "");
+    return {
+      name: c.name,
+      type,
+      nullable: c.nullable !== false,
+      key: c.key ?? "",
+      editable: !NON_EDITABLE_TYPE_RE.test(type),
+    };
+  });
+  const pk = columns.filter((c) => c.key === "PRI").map((c) => c.name);
+
+  if (pk.length === 0) {
+    return {
+      editable: false,
+      reason: "这张表没有主键，无法唯一确定要改哪一行，因此不能直接编辑（可以手写 SQL 修改）。",
+      columns,
+      pk,
+    };
+  }
+  if (!dialect) {
+    return {
+      editable: false,
+      reason: "当前连接的数据库类型暂不支持直接编辑（无法安全生成对应的 SQL 语法）。",
+      columns,
+      pk,
+    };
+  }
+  return { editable: true, columns, pk };
+}
+
+/**
+ * 把结构化变更集变成语句数组。**纯函数**：不碰引擎、不打 IO。
+ *
+ * 接受两种形状（PRD 的 {kind, pk, values} 与面板现有的 {pk, set}）：
+ *   update —— 有 pk，set/values 是要改的列
+ *   insert —— 无 pk，values 是整行
+ *   delete —— 有 pk，无 values
+ *
+ * 校验顺序刻意是「先全量校验、后生成」：任何一条不合法就整体拒绝，
+ * 不会出现"前几条已经拼好了"的半成品被拿去执行。
+ */
+function planChanges({ table, dialect, pk, changes }) {
+  if (!Array.isArray(changes) || changes.length === 0) {
+    throw new Error("changes 必须是非空数组");
+  }
+  if (changes.length > MAX_MUTATION_CHANGES) {
+    throw new Error(
+      `一次最多提交 ${MAX_MUTATION_CHANGES} 条改动，本次 ${changes.length} 条。请分批提交。`,
+    );
+  }
+  const allowed = new Set(pk);
+  const tbl = quoteIdent(table, dialect);
+
+  const statements = changes.map((change, i) => {
+    const n = i + 1;
+    const kind = change?.kind;
+    if (!DML_KINDS.has(kind)) {
+      throw new Error(`第 ${n} 条改动的类型 ${JSON.stringify(kind)} 不受支持（只接受 update / insert / delete）`);
+    }
+    const pkValues = change.pk;
+
+    // 有主键的变更：主键必须完整，且只能用**表上真实存在**的主键列
+    const where = () => {
+      if (!pkValues || typeof pkValues !== "object") {
+        throw new Error(`第 ${n} 条改动缺少主键信息，拒绝执行`);
+      }
+      for (const k of Object.keys(pkValues)) {
+        if (!allowed.has(k)) {
+          throw new Error(`第 ${n} 条改动的主键列 ${JSON.stringify(k)} 不是这张表的主键（${pk.join(", ")}）`);
+        }
+      }
+      const parts = [];
+      for (const col of pk) {
+        const v = pkValues[col];
+        if (v === undefined || v === null) {
+          throw new Error(`第 ${n} 条改动缺少主键列 ${col}`);
+        }
+        parts.push(`${quoteIdent(col, dialect)} = ${sqlLiteral(v, dialect)}`);
+      }
+      return parts.join(" AND ");
+    };
+
+    if (kind === "insert") {
+      const values = change.values ?? change.set;
+      if (!values || typeof values !== "object" || Object.keys(values).length === 0) {
+        throw new Error(`第 ${n} 条新增没有要写入的列`);
+      }
+      const cols = Object.keys(values);
+      return `INSERT INTO ${tbl} (${cols.map((c) => quoteIdent(c, dialect)).join(", ")}) VALUES (` +
+        cols.map((c) => sqlLiteral(values[c], dialect)).join(", ") + ")";
+    }
+
+    if (kind === "delete") {
+      return `DELETE FROM ${tbl} WHERE ${where()}`;
+    }
+
+    // update
+    const set = change.set ?? change.values;
+    if (!set || typeof set !== "object" || Object.keys(set).length === 0) {
+      throw new Error(`第 ${n} 条改动没有要修改的列`);
+    }
+    const sets = Object.keys(set).map(
+      (col) => `${quoteIdent(col, dialect)} = ${sqlLiteral(set[col], dialect)}`,
+    );
+    return `UPDATE ${tbl} SET ${sets.join(", ")} WHERE ${where()}`;
+  });
+
+  // 以分号结尾、独立成行 —— 引擎的方言切分器按它拆语句
+  return statements.map((s) => s + ";");
+}
+
+/**
+ * 生成一次提交的计划：{ statements, sql, id, dialect }。
+ *
+ * 预览和执行**都只调它**，所以两边的 SQL 必然逐字相同。
+ */
+async function buildMutation({ connectionId, database, table, changes }) {
+  if (!table) throw new Error("table 必填");
+  if (!Array.isArray(changes) || changes.length === 0) throw new Error("changes 必须是非空数组");
+  const { id, dbType, dialect } = await connectionDialect(connectionId);
+  if (!dialect) {
+    throw new Error(`不支持的数据库类型 ${JSON.stringify(dbType)}，无法安全生成变更 SQL`);
+  }
+  const { pk } = await tableSchema({ connectionId, database, table });
+  if (pk.length === 0) {
+    throw new Error("这张表没有主键，无法确定要改哪一行，拒绝执行变更");
+  }
+  const statements = planChanges({ table: String(table), dialect, pk, changes });
+  const body = statements.join("\n");
+  return { id, dialect, statements, sql: body };
+}
+
+/**
+ * 在**一个事务**里执行计划。
+ *
+ * `use_transaction: true` 由引擎负责 BEGIN/COMMIT/ROLLBACK；它失败时返回的是
+ * 一条整体错误（DBX_BATCH_EXECUTION_ERROR），库已被回滚 —— 我们直接把它抛给
+ * 调用方，不谎报部分成功。
+ */
+async function executeMutation({ database }, plan) {
+  const started = Date.now();
+  const raw = await dbx.callToolRaw("dbx_execute_batch", {
+    connection_id: plan.id,
+    sql: plan.sql,
+    use_transaction: true,
+    ...(database ? { database } : {}),
+  });
+  const affected = raw?.structuredContent?.results?.reduce(
+    (sum, r) => sum + (Number(r?.affected_rows) || 0),
+    0,
+  ) ?? 0;
+  return {
+    affectedRows: affected,
+    elapsedMs: Date.now() - started,
+    statements: plan.statements,
+  };
+}
+
+// ── 导出 ──────────────────────────────────────────────────────────
+//
+// 导出的对象是**整个结果集**（缓存里的全部行），不是面板当前页 ——
+// 「看到第 1 页就以为是全部」正是这个端点要避免的误用。
+
+/** 各格式的 MIME。CSV 用 text/csv，JSON 用 application/json，SQL 脚本用 text/plain。 */
+const FORMATS = {
+  csv: { contentType: "text/csv" },
+  json: { contentType: "application/json" },
+  sql: { contentType: "text/plain" },
+};
+
+/** 文件名：`<表名>-<YYYYMMDD-HHmmss>.<ext>`，表名清洗掉路径/保留字符。 */
+function exportFileName(table, format, now = new Date()) {
+  const safe = String(table || "query")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+    .replace(/^\.+/, "_")
+    .slice(0, 80) || "query";
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp =
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
+    `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `${safe}-${stamp}.${format}`;
+}
+
+/**
+ * 把缓存结果序列化成一段文本。
+ *
+ * SQL 需要方言：缓存里记着查询时的连接类型（`dbType`）。认不出就不输出 SQL，
+ * 而不是猜一种引号风格 —— 猜错的脚本看起来正常，运行到一半才炸。
+ */
+function buildExport(format, hit, table) {
+  const { toCsv, toJson, toSqlInsert } = require("./lib/export-serialize.cjs");
+  if (format === "csv") return toCsv(hit.columns, hit.rows);
+  if (format === "json") return toJson(hit.columns, hit.rows);
+  const dbType = hit.dbType ?? null;
+  const dialect = dialectOf(dbType);
+  if (!dialect) {
+    throw new Error(
+      `导出为 SQL 需要知道数据库方言，但当前结果${dbType ? `（${dbType}）` : ""}不支持。请改用 csv 或 json 导出。`,
+    );
+  }
+  return toSqlInsert({ table: String(table || "query"), dialect, columns: hit.columns, rows: hit.rows });
+}
+
+// ── 查询历史（面板专用）──────────────────────────────────────────
+//
+// PRD：Query History 服务端持久化到插件数据目录的 JSON 文件，上限 500 条丢最旧。
+// **只记面板发起的查询** —— AI 的查询经 /__mcp 走另一条路，根本不经过这里；
+// 两者用途不同，混在一起反而找不到。
+//
+// 写盘有三条硬要求：
+//   1. 先写临时文件再 rename —— 进程在任何时刻被杀，磁盘上要么是旧文件、
+//      要么是新文件，不会出现"写了半截的 JSON"（rename 在同一分区内是原子的）；
+//   2. 写串行化 —— 连续快速查询时不能两个写同时 rename，否则后写的可能覆盖先写的；
+//   3. 文件损坏时读成空列表 —— 历史只是便利功能，绝不能因为它让面板用不了。
+
+const HISTORY_FILE = path.join(DATA_DIR, "query-history.json");
+const HISTORY_MAX = 500;
+const HISTORY_TMP = HISTORY_FILE + ".tmp";
+
+/** 读历史。文件缺失/损坏都返回 []（损坏的文件原样留着，等下一次写入覆盖）。 */
+function readHistory() {
+  let text;
+  try {
+    text = fs.readFileSync(HISTORY_FILE, "utf8");
+  } catch {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) return parsed.filter((e) => e && typeof e === "object");
+  } catch {
+    log("查询历史文件损坏，按空历史处理（下一次写入会覆盖）");
+  }
+  return [];
+}
+
+/** 原子写：临时文件 + rename。失败只记日志，不向上抛（历史不能拖垮查询）。 */
+function writeHistory(entries) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${HISTORY_TMP}.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(entries), "utf8");
+    fs.renameSync(tmp, HISTORY_FILE);
+  } catch (e) {
+    log("写查询历史失败:", e?.message);
+    try { for (const f of fs.readdirSync(DATA_DIR)) if (f.startsWith(path.basename(HISTORY_TMP) + ".")) fs.unlinkSync(path.join(DATA_DIR, f)); } catch { /* 尽力 */ }
+  }
+}
+
+// 串行化所有「读-改-写」：每次记录都排在上一次之后，避免并发 lost update。
+let historyChain = Promise.resolve();
+function withHistoryLock(fn) {
+  const run = historyChain.then(fn, fn);
+  // 无论成功失败，链都继续；错误只在 fn 内记日志，不污染链
+  historyChain = run.catch(() => {});
+  return run;
+}
+
+/**
+ * 追加一条历史（最新的放最前，超出上限丢最旧）。字段是**白名单**：
+ * 只记下面这些，绝不把连接配置（含密码）原样塞进来。
+ */
+function recordHistory(entry) {
+  const clean = {
+    at: new Date().toISOString(),
+    sql: String(entry.sql ?? ""),
+    connectionId: entry.connectionId ?? null,
+    connectionName: entry.connectionName ?? null,
+    database: entry.database ?? null,
+    elapsedMs: Math.round(Number(entry.elapsedMs) || 0),
+    rowCount: Math.round(Number(entry.rowCount) || 0),
+    ok: !!entry.ok,
+    error: entry.ok ? null : { code: entry.error?.code ?? null, message: entry.error?.message ?? null },
+  };
+  return withHistoryLock(async () => {
+    const list = readHistory();
+    list.unshift(clean);
+    writeHistory(list.slice(0, HISTORY_MAX));
+    return clean;
+  });
+}
+
+/** 从引擎错误文本里抽错误码：`Error [DBX_TOOL_ERROR]: ...` → DBX_TOOL_ERROR。 */
+function errorCodeOf(message) {
+  const m = /\[([A-Z][A-Z0-9_]{2,})\]/.exec(String(message ?? ""));
+  return m ? m[1] : "UNKNOWN_ERROR";
+}
+
+/**
+ * 面板查询的入口包装：执行 + 记录历史。**历史失败不影响查询结果**。
+ *
+ * 行数语义：返回结果集时为返回行数；语句不返回结果集时用引擎的影响行数。
+ */
+async function runPanelQuery(a) {
+  const started = Date.now();
+  let base;
+  try {
+    const conn = await connectionDialect(a?.connectionId);
+    const connName = (await listConnections()).find((c) => c.id === conn.id)?.name ?? null;
+    base = { sql: a?.sql, connectionId: conn.id, connectionName: connName, database: a?.database ?? null };
+    const result = await TOOLS.dbx_query_panel({ ...a, connectionId: conn.id });
+    // 行数语义：有结果集时是本次返回的行数；写语句用引擎的影响行数
+    // （引擎对 SELECT 也给 affected_rows=0，所以有列时以行数为准）
+    const rowCount =
+      result.kind === "table" && result.columns.length > 0
+        ? result.rows.length
+        : Number(result.affectedRows) || 0;
+    await recordHistory({ ...base, elapsedMs: Date.now() - started, rowCount, ok: true });
+    return result;
+  } catch (e) {
+    const message = String(e?.message || e);
+    await recordHistory({
+      // 连「解析连接」都失败时 base 还没建好 —— 仍然记一条失败，SQL 照抄
+      ...(base ?? { sql: a?.sql, connectionId: a?.connectionId ?? null, connectionName: null, database: a?.database ?? null }),
+      elapsedMs: Date.now() - started,
+      rowCount: 0,
+      ok: false,
+      error: { code: errorCodeOf(message), message: message.split("\n")[0] },
+    });
+    throw e;
+  }
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -586,10 +1048,41 @@ function json(res, code, obj) {
     // 面板 iframe 是跨源的（plugins.localhost → 127.0.0.1），没有这个头
     // 浏览器会拦掉响应，面板侧只看到 "Failed to fetch"
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
   });
   res.end(body);
+}
+
+/** 与 json() 同形状，但显式按 UTF-8 字节算长度 —— 导出等非 JSON 路径的错误响应用它。 */
+function jsonUtf8(res, code, obj) {
+  const buf = Buffer.from(JSON.stringify(obj), "utf8");
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": buf.length,
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  });
+  res.end(buf);
+}
+
+/** 发一段文件内容（带附件头）。字符串按 UTF-8 编码。 */
+function sendFile(res, { contentType, fileName, body }) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body, "utf8");
+  // filename 用 ASCII 兜底；filename* 按 RFC 5987 带 UTF-8（中文表名能保真保存）
+  const ascii = fileName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  res.writeHead(200, {
+    "Content-Type": `${contentType}; charset=utf-8`,
+    "Content-Length": buf.length,
+    "Content-Disposition":
+      `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "Content-Disposition",
+  });
+  res.end(buf);
 }
 
 function readBody(req) {
@@ -667,21 +1160,27 @@ async function handle(req, res) {
   if (url.pathname === "/api/query" && req.method === "POST") {
     try {
       const a = JSON.parse(await readBody(req));
-      const result = await TOOLS.dbx_query_panel(a);
+      // 面板查询自动记入历史（AI 走 /__mcp，不经过这里 —— 见「查询历史」一节）
+      const result = await runPanelQuery(a);
       return json(res, 200, { ok: true, result });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
   }
 
-  // 面板翻页：从缓存切片，不重新查库
+  // 面板翻页：从缓存切片，不重新查库。
+  // sort / filters 是 JSON 字符串；排序过滤作用在全量缓存上，然后才切页。
   if (url.pathname === "/api/result-page") {
     try {
       const cacheId = url.searchParams.get("cacheId");
       const page = url.searchParams.get("page");
       const pageSize = url.searchParams.get("pageSize");
       if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
-      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200) });
+      const view = {
+        sort: url.searchParams.get("sort"),
+        filters: url.searchParams.get("filters"),
+      };
+      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200, view) });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
@@ -707,13 +1206,88 @@ async function handle(req, res) {
     }
   }
 
+  // ── 表结构（决定「这张表能不能改」）──
+  if (url.pathname === "/api/table-schema" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      return json(res, 200, { ok: true, schema: await tableSchema(a) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 变更预览：生成 SQL，不执行 ──
+  if (url.pathname === "/api/mutate/preview" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const plan = await buildMutation(a);
+      return json(res, 200, { ok: true, preview: { sql: plan.sql, statements: plan.statements } });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 变更执行：与预览共用 buildMutation，SQL 文本必然一致 ──
+  if (url.pathname === "/api/mutate" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const plan = await buildMutation(a);
+      return json(res, 200, { ok: true, result: await executeMutation(a, plan) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 查询历史：最近的在前 ──
+  if (url.pathname === "/api/history" && req.method === "GET") {
+    return json(res, 200, { ok: true, history: readHistory() });
+  }
+  if (url.pathname === "/api/history" && req.method === "DELETE") {
+    try {
+      await withHistoryLock(async () => writeHistory([]));
+      return json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 导出：从结果缓存取**全部行**（不受分页影响）──
+  if (url.pathname === "/api/export" && req.method === "GET") {
+    const cacheId = url.searchParams.get("cacheId");
+    const format = String(url.searchParams.get("format") || "").toLowerCase();
+    const table = url.searchParams.get("table") || "query";
+    if (!cacheId) return jsonUtf8(res, 400, { ok: false, error: "缺少 cacheId" });
+    if (!format) return jsonUtf8(res, 400, { ok: false, error: "缺少 format（csv / json / sql）" });
+    if (!FORMATS[format]) {
+      return jsonUtf8(res, 400, { ok: false, error: `不支持的导出格式 ${JSON.stringify(format)}（只接受 csv / json / sql）` });
+    }
+
+    const hit = resultCache.get(cacheId);
+    if (!hit) {
+      return jsonUtf8(res, 404, {
+        ok: false,
+        error: "结果已过期（缓存最多保留 3 份，请重新执行查询后再导出）",
+      });
+    }
+    try {
+      const body = buildExport(format, hit, table);
+      return sendFile(res, {
+        contentType: FORMATS[format].contentType,
+        fileName: exportFileName(table, format),
+        body,
+      });
+    } catch (e) {
+      return jsonUtf8(res, 400, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
   return json(res, 404, { ok: false, error: "not found" });
 }
 
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e) => {
     log("handle 失败:", e);
-    try { json(res, 500, { ok: false, error: String(e?.message || e) }); } catch { /* 已经回过了 */ }
+    try { jsonUtf8(res, 500, { ok: false, error: String(e?.message || e) }); } catch { /* 已经回过了 */ }
   });
 });
 
