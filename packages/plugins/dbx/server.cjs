@@ -1048,7 +1048,7 @@ function json(res, code, obj) {
     // 面板 iframe 是跨源的（plugins.localhost → 127.0.0.1），没有这个头
     // 浏览器会拦掉响应，面板侧只看到 "Failed to fetch"
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
   });
   res.end(body);
@@ -1062,7 +1062,7 @@ function jsonUtf8(res, code, obj) {
     "Content-Length": buf.length,
     "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
   });
   res.end(buf);

@@ -63,3 +63,7 @@ export function post<T>(path: string, payload: unknown): Promise<T> {
     body: JSON.stringify(payload ?? {}),
   });
 }
+
+export function del<T>(path: string): Promise<T> {
+  return request<T>(path, { method: "DELETE" });
+}

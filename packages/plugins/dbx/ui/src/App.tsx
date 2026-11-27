@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useHostTheme } from "./theme";
 import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
@@ -7,6 +7,7 @@ import { useEditStore } from "./state/editStore";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ResultPane } from "./components/ResultPane";
+import { HistoryPanel } from "./components/HistoryPanel";
 
 /** 连接类型 → 编辑器方言。与服务端 dialectOf 同一套归类。 */
 function dialectOf(dbType: string | undefined | null): "mysql" | "pg" | "sqlite" | null {
@@ -27,6 +28,7 @@ function dialectOf(dbType: string | undefined | null): "mysql" | "pg" | "sqlite"
  */
 export function App() {
   useHostTheme();
+  const [historyOpen, setHistoryOpen] = useState(false);
   const status = useConnectionStore((s) => s.status);
   const statusError = useConnectionStore((s) => s.statusError);
   const currentId = useConnectionStore((s) => s.currentId);
@@ -122,6 +124,9 @@ export function App() {
     <div className="app">
       <header className="app-header">
         <strong style={{ fontSize: 13 }}>数据库工作台</strong>
+        <button onClick={() => setHistoryOpen((v) => !v)} title="查询历史">
+          历史
+        </button>
         <span style={{ flex: 1 }} />
         <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
           <span
@@ -178,6 +183,8 @@ export function App() {
           </div>
         </section>
       </div>
+
+      <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   );
 }
