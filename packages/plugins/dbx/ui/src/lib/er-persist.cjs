@@ -6,6 +6,8 @@
 // 这些地方一个未捕获的异常会让整个面板白屏，所以读写一律 try/catch，
 // 失败静默降级为默认值 —— 只是「位置没记住」，不该是「插件挂了」。
 
+"use strict";
+
 const DEFAULT_VIEWPORT = { zoom: 1, x: 0, y: 0 };
 
 function defaultErState() {

@@ -10,17 +10,17 @@
 //   fks:     [table_name, column_name, ref_schema, ref_table, ref_column, constraint_name, ordinal]
 //   indexes: [table_name, index_name, non_unique, column_name, seq]
 // 列顺序错了不会报错，只会让外键名读成 schema —— 静默串列最难查。
+//⚠️ 这条契约由 lib/er-contract.test.mjs 跨文件钉住（SQL 输出列数/列序 ↔ buildGraph）。
 //
 // ## 引擎不支持参数化查询
 //
-// 库名只能内联进 SQL，因此本层的核心风险是标识符转义：MySQL 反引号、PG/SQLite
-// 双引号，内部同种引号翻倍。库名可能带引号（`we"ird`name`）与中文（`滤波器`）。
+// 库名只能内联进 SQL，因此本层的核心风险是字符串字面量转义：按单引号翻倍
+// （见 lit()）。库名可能带引号（O'Reilly）与中文（`滤波器`）。库名是**值**不是
+// 标识符，所以不用反引号/双引号包裹。
 //
 // ## 不认识的方言 → 三个构造器返回 null（不抛错、不猜默认）
 
 "use strict";
-
-const QUOTE = { mysql: "`", pg: '"', sqlite: '"' };
 
 const DIALECTS = {
   mysql: "mysql",
@@ -36,19 +36,6 @@ const DIALECTS = {
 function dialectOf(dialect) {
   if (typeof dialect !== "string") return null;
   return DIALECTS[dialect.trim().toLowerCase()] || null;
-}
-
-/**
- * 标识符转义：MySQL 用反引号，PG/SQLite 用双引号，内部同种引号翻倍。
- * 只在 SQL 构造器内部调用（调用前已把未知方言挡成 null），
- * 这里对未知方言直接抛错，不返回一个没转义过的名字。
- */
-function exportId(dialect, name) {
-  const d = dialectOf(dialect);
-  if (!d) throw new Error(`不支持的方言：${JSON.stringify(dialect)}`);
-  const s = String(name == null ? "" : name);
-  const q = QUOTE[d];
-  return q + s.split(q).join(q + q) + q;
 }
 
 // 库名是**字符串字面量**（WHERE TABLE_SCHEMA = '...'），不是标识符：
@@ -221,4 +208,4 @@ function indexesSql(dialect, db) {
   return build("indexes", dialect, db);
 }
 
-module.exports = { exportId, columnsSql, fksSql, indexesSql };
+module.exports = { columnsSql, fksSql, indexesSql };

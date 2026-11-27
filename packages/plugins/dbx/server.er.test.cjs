@@ -285,16 +285,23 @@ describe("server.cjs ER 端点契约（ticket 03）", () => {
     }
   });
 
-  test("不支持的方言 → partial: true、edges 为空、不返回 ok:false", async () => {
+  test("不支持的方言 → partial: true、edges 为空、不抛错", async () => {
+    // 直接调 buildErGraph（方言不认识时它不碰查询通道）。端点层「会把 reason
+    // 翻成 ok:true + error 文本」由下面的用例覆盖。
+    const g = await srv.buildErGraph({ dialect: null, db: "main" });
+    assert.equal(g.reason, "dialect");
+    assert.equal(g.graph.partial, true);
+    assert.equal(g.graph.dialect, null);
+    assert.deepEqual(g.graph.edges, []);
+    assert.equal(g.graph.truncated, false);
+    assert.equal(g.graph.skippedTables, 0);
+    assert.deepEqual(g.graph.tables, []);
+  });
+
+  test("正式端点 /api/er-graph 没有给测试留后门", async () => {
+    // 曾经的 /api/er-graph-unsupported 挂在正式 HTTP 面上，现已删除。
     const r = await request(server.port, "POST", "/api/er-graph-unsupported", { connectionId, database: "main" });
-    assert.equal(r.ok, true, r.error);
-    assert.equal(r.graph.partial, true);
-    assert.equal(r.graph.dialect, null);
-    assert.deepEqual(r.graph.edges, []);
-    assert.equal(typeof r.graph.error, "string");
-    assert.equal(r.graph.truncated, false);
-    assert.equal(r.graph.skippedTables, 0);
-    assert.ok(Array.isArray(r.graph.tables));
+    assert.equal(r.ok, false);
   });
 
   test("连接不存在 → ok:false（真错误照常报）", async () => {

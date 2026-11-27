@@ -276,6 +276,11 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
           列信息被截断，图不完整
         </div>
       )}
+      {graph.skippedTables > 0 && (
+        <div className="app-banner" style={{ color: "var(--semantic-warning)", background: "color-mix(in srgb, var(--semantic-warning) 12%, transparent)", borderBottom: "1px solid var(--border-light)" }}>
+          {graph.skippedTables} 张表的关系目标缺失，已跳过
+        </div>
+      )}
 
       <svg
         ref={attachSvg}

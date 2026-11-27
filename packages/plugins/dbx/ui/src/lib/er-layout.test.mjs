@@ -49,7 +49,7 @@ test("环 A→B→A：不挂起，两张表都拿到有限坐标", () => {
 });
 
 test("环里的表取首次到达的层号，不互相推高", () => {
-  // A→B 且 B→A，另外 X→A：A 被 X 引用，B 只被 A 引用 → A 层 1、B 层 2
+  // A→B 且 B→A，另外 X→A（X 被 A 引用，不在环里）
   const graph = { tables: [t("A"), t("B"), t("X")], edges: [e("A", "B"), e("B", "A"), e("X", "A")] };
   const pos = layoutLayers(graph);
   // A↔B 互指，两张表入度都不是 0；X→A 只增加 A 的入度。整块都是环，没有
