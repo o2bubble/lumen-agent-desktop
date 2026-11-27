@@ -30,13 +30,41 @@ function isEmptyValue(v) {
   return v === null || v === undefined;
 }
 
+/**
+ * 把条件里的列引用解析成列索引。
+ *
+ * 两种写法**必须都认**：
+ *   · `col: 2`       索引（内部/紧凑）
+ *   · `column: "n"`  列名（HTTP 接口与面板用的）
+ *
+ * 早先只认 `col`，而接口传的是 `column`，于是条件被静默过滤成空数组 ——
+ * 排序过滤看起来「什么都没发生」。这种不报错的功能失效最难查，
+ * 所以「给了列名却找不到」要抛错，而不是当作无此条件。
+ */
+function resolveColIndex(spec, columns) {
+  if (!spec) return null;
+  const cols = columns || [];
+  if (Number.isInteger(spec.col) && spec.col >= 0 && spec.col < cols.length) {
+    return spec.col;
+  }
+  if (typeof spec.column === "string") {
+    const idx = cols.findIndex((c) => c && c.name === spec.column);
+    if (idx >= 0) return idx;
+    throw new Error(`没有名为「${spec.column}」的列`);
+  }
+  return null;
+}
+
 function applySort(rows, columns, sort) {
   if (!Array.isArray(rows)) return [];
   if (!Array.isArray(sort) || sort.length === 0) return rows.slice();
 
-  const specs = sort.filter(
-    (s) => s && Number.isInteger(s.col) && s.col >= 0 && s.col < (columns || []).length,
-  );
+  const specs = sort
+    .map((s) => {
+      const col = resolveColIndex(s, columns);
+      return col === null ? null : { col, dir: s.dir === "desc" ? "desc" : "asc" };
+    })
+    .filter(Boolean);
   if (specs.length === 0) return rows.slice();
 
   // 稳定排序：JS 的 Array#sort 在 V8 上稳定。
@@ -112,16 +140,19 @@ function applyFilters(rows, columns, filters) {
   if (!Array.isArray(filters) || filters.length === 0) return rows.slice();
 
   const colCount = (columns || []).length;
-  const valid = filters.filter((f) => {
-    if (!f || !Number.isInteger(f.col) || f.col < 0) return false;
-    if (f.col >= colCount) return false;
-    // 行可能比 columns 短（数据已变）：只要有一行够长就认这个条件，
-    // 不按行回退 —— 否则同一条件会时灵时不灵。
-    for (const row of rows) {
-      if (Array.isArray(row) && f.col < row.length) return true;
-    }
-    return false;
-  });
+  const valid = filters
+    .map((f) => {
+      if (!f) return null;
+      const col = resolveColIndex(f, columns);
+      if (col === null || col >= colCount) return null;
+      // 行可能比 columns 短（数据已变）：只要有一行够长就认这个条件，
+      // 不按行回退 —— 否则同一条件会时灵时不灵。
+      for (const row of rows) {
+        if (Array.isArray(row) && col < row.length) return { ...f, col };
+      }
+      return null;
+    })
+    .filter(Boolean);
   if (valid.length === 0) return rows.slice();
 
   return rows.filter((row) => {

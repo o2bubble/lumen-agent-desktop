@@ -20,9 +20,19 @@ const fs = require("node:fs");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { applyQueryView } = require("./lib/sort-filter.cjs");
 
 const PLUGIN_ROOT = __dirname;
-const DATA_DIR = path.join(PLUGIN_ROOT, ".data");
+/**
+ * 数据目录（密钥、引擎库、查询历史）。
+ *
+ * `DBX_DATA_DIR` 可以覆盖 —— 测试必须能指到临时目录，否则跑一次契约测试
+ * 就会把开发者的连接配置搅乱（实测踩到：测试里看到的连接列表混着真实连接）。
+ * 生产路径不变，仍然是插件目录下的 `.data/`。
+ */
+const DATA_DIR = process.env.DBX_DATA_DIR?.trim()
+  ? path.resolve(process.env.DBX_DATA_DIR.trim())
+  : path.join(PLUGIN_ROOT, ".data");
 const DBX_EXE = path.join(PLUGIN_ROOT, "vendor", "win32-x64", "dbx-mcp.exe");
 const KEY_FILE = path.join(DATA_DIR, "secret.key");
 
@@ -398,12 +408,17 @@ function clampPageSize(n) {
  * 返回的形状就是面板表格要的：列定义 + 这一段行 + 总数/页码信息。
  * 面板不需要知道数据是怎么存的，也不需要自己算偏移。
  */
-function pageView(cacheId, page, pageSize) {
+function pageView(cacheId, page, pageSize, view) {
   const hit = resultCache.get(cacheId);
   if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
   hit.at = Date.now();   // 未实现 LRU 重排；容量只有 3，够用
 
-  const total = hit.rows.length;
+  // 排序过滤作用在**全量缓存**上，然后才切片。
+  // 顺序不能反：先切页再排序只排出"这一页内部的顺序"，翻页后顺序又变了。
+  const { sort, filters } = parseView(view);
+  const rows = applyQueryView(hit.rows, hit.columns, { sort, filters });
+
+  const total = rows.length;
   const size = clampPageSize(pageSize);
   const totalPages = Math.max(1, Math.ceil(total / size));
   const p = Math.min(Math.max(Math.floor(Number(page)) || 0, 0), totalPages - 1);
@@ -412,12 +427,43 @@ function pageView(cacheId, page, pageSize) {
   return {
     cacheId,
     columns: hit.columns,
-    rows: hit.rows.slice(start, start + size),
+    rows: rows.slice(start, start + size),
     rowOffset: start,
     totalRows: total,
     page: p,
     pageSize: size,
     totalPages,
+    // 回显生效的条件：面板据此渲染"已排序/已过滤"状态，
+    // 也让人确认条件确实被接受了（而不是被悄悄丢掉）
+    sort: sort ?? [],
+    filters: filters ?? [],
+    /** 过滤前的行数 —— totalRows 会因过滤变小，这个数字说明"原本有多少" */
+    unfilteredRows: hit.rows.length,
+  };
+}
+
+/**
+ * 解析排序/过滤参数。
+ *
+ * 两种来源：GET 的查询串（JSON 字符串）与 POST 的函数入参（已经是对象）。
+ *
+ * **非法参数抛错，不当成空条件**：静默丢弃用户设的过滤会让人以为数据有问题
+ * （「明明筛了还是全量」），这种"看起来正常"的错比直接报错难查得多。
+ */
+function parseView(view) {
+  if (!view) return { sort: undefined, filters: undefined };
+  const decode = (v, name) => {
+    if (v === undefined || v === null || v === "") return undefined;
+    if (typeof v !== "string") return v;
+    try {
+      return JSON.parse(v);
+    } catch {
+      throw new Error(`${name} 参数不是合法 JSON`);
+    }
+  };
+  return {
+    sort: decode(view.sort, "sort"),
+    filters: decode(view.filters, "filters"),
   };
 }
 
@@ -538,7 +584,8 @@ const TOOLS = {
 
     return {
       kind: "table",
-      ...pageView(cacheId, 0, pageSize),
+      // 首次查询也接受排序过滤（面板可能在重跑同一条 SQL 时保留原条件）
+      ...pageView(cacheId, 0, pageSize, { sort: a?.sort, filters: a?.filters }),
       elapsedMs: qr.execution_time_ms ?? Date.now() - started,
       // 引擎/驱动是否已经把结果截断了 —— 面板要如实告诉用户
       truncated: !!qr.truncated,
@@ -674,14 +721,19 @@ async function handle(req, res) {
     }
   }
 
-  // 面板翻页：从缓存切片，不重新查库
+  // 面板翻页：从缓存切片，不重新查库。
+  // sort / filters 是 JSON 字符串；排序过滤作用在全量缓存上，然后才切页。
   if (url.pathname === "/api/result-page") {
     try {
       const cacheId = url.searchParams.get("cacheId");
       const page = url.searchParams.get("page");
       const pageSize = url.searchParams.get("pageSize");
       if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
-      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200) });
+      const view = {
+        sort: url.searchParams.get("sort"),
+        filters: url.searchParams.get("filters"),
+      };
+      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200, view) });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
