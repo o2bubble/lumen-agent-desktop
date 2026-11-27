@@ -55,6 +55,15 @@ export interface ConnectionState {
   /** 点表名生成的 SQL —— 编辑器 ticket 消费。 */
   pendingSql: string | null;
 
+  /**
+   * 最近一次「从表名打开」的表。
+   *
+   * **可编辑性判定只认这条路**：手写 SQL 的结果一律只读，因为对任意 SQL
+   * 反推来源表与主键不可靠（别名、CTE、多表连接、聚合）。
+   * 手写 SQL 时清空。
+   */
+  openedTable: { connectionId: string; database: string | null; table: string } | null;
+
   loadStatus(): Promise<void>;
   loadConnections(selectId?: string): Promise<void>;
   selectConnection(id: string): Promise<void>;
@@ -93,6 +102,7 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
   tableError: null,
 
   pendingSql: null,
+  openedTable: null,
 
   async loadStatus() {
     try {
@@ -220,8 +230,11 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
   },
 
   openTable(table) {
-    const { currentDb } = getState();
-    set({ pendingSql: tableSelectSql(table, currentDb) });
+    const { currentDb, currentId } = getState();
+    set({
+      pendingSql: tableSelectSql(table, currentDb),
+      openedTable: currentId ? { connectionId: currentId, database: currentDb, table } : null,
+    });
   },
 
   clearPendingSql() {

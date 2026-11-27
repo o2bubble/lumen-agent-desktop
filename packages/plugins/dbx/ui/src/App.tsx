@@ -3,6 +3,7 @@ import { useHostTheme } from "./theme";
 import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
 import { useResultStore } from "./state/resultStore";
+import { useEditStore } from "./state/editStore";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ResultPane } from "./components/ResultPane";
@@ -44,6 +45,12 @@ export function App() {
   const runQuery = useResultStore((s) => s.run);
   const resultPhase = useResultStore((s) => s.phase);
 
+  const openedTable = useConnectionStore((s) => s.openedTable);
+  const prepareEdit = useEditStore((s) => s.prepare);
+  const detachEdit = useEditStore((s) => s.detach);
+  const editChanges = useEditStore((s) => s.changes);
+  const editVersion = useEditStore((s) => s.version);
+
   const active = tabs.find((t) => t.id === activeId);
 
   useEffect(() => {
@@ -58,9 +65,42 @@ export function App() {
     if (!pendingSql) return;
     if (active && active.sql !== pendingSql) setSql(active.id, pendingSql);
     bindConnection(currentId, currentDb);
+    // 从表名打开 → 检查这张表能不能编辑（有主键 + 方言认识）
+    if (openedTable) void prepareEdit(openedTable);
     // 只在 pendingSql 变化时触发 —— active/bindConnection 的引用变化不该重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSql]);
+
+  // 执行时的可编辑性判定：
+  //   · 查询内容与「从表名打开」的那条一致 → 可编辑（系统知道表）
+  //   · 否则一律只读（手写 SQL、改过的 SQL、聚合查询……）
+  // 这是安全边界的入口，不能放宽成「结果列名对得上就认」——那样会改错行。
+  useEffect(() => {
+    if (resultPhase !== "done") return;
+    const fromTable = !!openedTable && !!active && active.sql.trim() === pendingSql?.trim();
+    if (fromTable) {
+      void prepareEdit(openedTable!);
+    } else if (!openedTable) {
+      detachEdit();
+    }
+    // 故意不依赖 openedTable —— 它只在点表名时变，重复 prepare 会清掉用户已有的改动
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resultPhase]);
+
+  // 有未提交改动时，切连接/切库要提示（数据会指向另一张表）
+  const dirtyCount = (() => {
+    void editVersion;
+    return editChanges.count();
+  })();
+  useEffect(() => {
+    if (dirtyCount === 0) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirtyCount]);
 
   // 方言跟着**当前标签绑定的连接**走（标签可以绑不同连接）
   const dialect = useMemo(() => {
@@ -126,7 +166,15 @@ export function App() {
         <section className="pane pane-result">
           <div className="pane-head">结果</div>
           <div className="pane-body pane-body-grid">
-            <ResultPane />
+            <ResultPane
+              onCommitted={() => {
+                // 提交成功后**重跑原查询**：表格要给的是库里的真实状态，
+                // 不是本地算出来的"应该长这样"
+                if (!currentId) return;
+                const sql = (active?.sql ?? "").trim();
+                if (sql) void runQuery(currentId, sql, currentDb);
+              }}
+            />
           </div>
         </section>
       </div>

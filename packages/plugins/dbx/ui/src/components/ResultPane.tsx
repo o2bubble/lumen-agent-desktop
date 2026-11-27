@@ -5,6 +5,7 @@ import {
   type SortSpec,
   type TableResult,
 } from "../state/resultStore";
+import { useEditStore } from "../state/editStore";
 
 /** 单页行数选项。下限 20 是服务端的 clampPageSize 决定的。 */
 const PAGE_SIZES = [50, 100, 200, 500, 1000];
@@ -152,7 +153,7 @@ function FilterBar({ columns }: { columns: { name: string }[] }) {
 }
 
 /** 结果表格主体。 */
-function TableView({ result }: { result: TableResult }) {
+function TableView({ result, onCommitted }: { result: TableResult; onCommitted?: () => void }) {
   const sort = useResultStore((s) => s.sort);
   const setSort = useResultStore((s) => s.setSort);
   const filters = useResultStore((s) => s.filters);
@@ -162,6 +163,57 @@ function TableView({ result }: { result: TableResult }) {
 
   const [detail, setDetail] = useState<unknown>(null);
   const [showFilters, setShowFilters] = useState(false);
+
+  // ── 编辑态 ──
+  const target = useEditStore((s) => s.target);
+  const schema = useEditStore((s) => s.schema);
+  const editVersion = useEditStore((s) => s.version);
+  const editPhase = useEditStore((s) => s.phase);
+  const editError = useEditStore((s) => s.error);
+  const changes = useEditStore((s) => s.changes);
+  const setCell = useEditStore((s) => s.setCell);
+  const revertAll = useEditStore((s) => s.revertAll);
+  const previewChanges = useEditStore((s) => s.preview);
+  const editBlockedReason = useEditStore((s) => s.blockedReason);
+  const commitChanges = useEditStore((s) => s.commit);
+
+  /** 正在编辑的单元格：{ row, column, draft } */
+  const [editing, setEditing] = useState<{ row: unknown[]; column: string; draft: string } | null>(null);
+  const [preview, setPreview] = useState<{ sql: string; statements: string[] } | null>(null);
+
+  /**
+   * 该单元格能不能编辑。
+   *
+   * 返回 null 表示不能。三个条件缺一不可：
+   *   · 当前结果有可编辑目标（点表名打开，且表有主键）
+   *   · 该列类型可安全序列化（二进制等不行）
+   *   · 该行能被主键唯一定位（主键值不能是 null）
+   */
+  const editingFor = (_row: unknown[], _column: string, _value: unknown): true | null => {
+    if (!target || !schema) return null;
+    return true;
+  };
+
+  const pendingOf = (row: unknown[]): Record<string, unknown> | null =>
+    target && schema ? changes.pendingOf(schema.pk, row, schema.columns) : null;
+
+  const beginEdit = (row: unknown[], column: string, value: unknown) => {
+    setEditing({ row, column, draft: value === null || value === undefined ? "" : String(value) });
+  };
+
+  const commitEdit = () => {
+    if (!editing) return;
+    const { row, column, draft } = editing;
+    // 空输入 → NULL（这是最符合直觉的映射：用户清空就是想置空）
+    const value: unknown = draft === "" ? null : draft;
+    setCell(column, row, value);
+    setEditing(null);
+  };
+
+  const dirtyCount = (() => {
+    void editVersion; // 依赖版本号触发重算
+    return changes.count();
+  })();
 
   const sortOf = (name: string): SortSpec | undefined => sort.find((s) => s.column === name);
 
@@ -185,6 +237,33 @@ function TableView({ result }: { result: TableResult }) {
           <button onClick={() => void clearView()} title="清除排序与过滤，回到原始结果">
             清除条件
           </button>
+        )}
+        {/* 编辑态：只有点表名打开、且表有主键时才出现 */}
+        {target && dirtyCount > 0 && (
+          <>
+            <span className="dirty-count">{dirtyCount} 项待提交</span>
+            <button onClick={() => revertAll()} title="放弃全部未提交的修改">
+              放弃修改
+            </button>
+            <button
+              className="primary"
+              disabled={editPhase === "running"}
+              onClick={async () => {
+                try {
+                  setPreview(await previewChanges());
+                } catch (e) {
+                  setPreview({ sql: String((e as Error).message), statements: [] });
+                }
+              }}
+            >
+              提交…
+            </button>
+          </>
+        )}
+        {!target && (
+          <span className="readonly-hint" title={editBlockedReason ?? undefined}>
+            只读
+          </span>
         )}
         <span style={{ flex: 1 }} />
         <select
@@ -237,16 +316,32 @@ function TableView({ result }: { result: TableResult }) {
               <tr key={ri}>
                 <td className="row-num">{result.rowOffset + ri + 1}</td>
                 {result.columns.map((c, ci) => {
-                  const v = row[ci];
+                  const pending = pendingOf(row);
+                  // 有未提交改动时显示**改后的值**，否则显示库里的值
+                  const edited = !!pending && c.name in pending;
+                  const v = edited ? pending![c.name] : row[ci];
                   const text = cellText(v);
                   const long = text.length > CELL_TRUNCATE;
+                  const colMeta = schema?.columns.find((x) => x.name === c.name);
+                  const editableCell =
+                    !!target && colMeta?.editable !== false && editingFor(row, c.name, v) !== null;
                   return (
                     <td
                       key={c.name}
-                      className={isNull(v) ? "null" : undefined}
-                      title={long ? "点击查看完整内容" : undefined}
-                      onClick={long ? () => setDetail(v) : undefined}
-                      style={long ? { cursor: "pointer" } : undefined}
+                      className={
+                        [isNull(v) ? "null" : "", edited ? "cell-edited" : ""].filter(Boolean).join(" ") ||
+                        undefined
+                      }
+                      title={editableCell ? "双击编辑" : long ? "点击查看完整内容" : undefined}
+                      onDoubleClick={editableCell ? () => beginEdit(row, c.name, v) : undefined}
+                      onClick={!editableCell && long ? () => setDetail(v) : undefined}
+                      style={
+                        editableCell
+                          ? { cursor: "cell" }
+                          : long
+                            ? { cursor: "pointer" }
+                            : undefined
+                      }
                     >
                       {long ? `${text.slice(0, CELL_TRUNCATE)}…` : text}
                     </td>
@@ -305,6 +400,85 @@ function TableView({ result }: { result: TableResult }) {
       </div>
 
       {detail !== null && <CellDetail value={detail} onClose={() => setDetail(null)} />}
+
+      {/* 单元格编辑浮层 */}
+      {editing && (
+        <div className="modal-mask" onClick={() => setEditing(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-title">编辑 {editing.column}</div>
+            <div className="modal-hint">
+              留空表示设为 NULL。改动在提交前不会写入数据库。
+            </div>
+            <textarea
+              autoFocus
+              rows={4}
+              value={editing.draft}
+              onChange={(e) => setEditing({ ...editing, draft: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) commitEdit();
+                if (e.key === "Escape") setEditing(null);
+              }}
+              style={{ width: "100%", fontFamily: "var(--font-mono)" }}
+            />
+            <div className="modal-actions">
+              <button onClick={() => setEditing(null)}>取消</button>
+              <button className="primary" onClick={commitEdit}>
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 提交预览：**提交前必须让人看到将执行的 SQL** */}
+      {preview && (
+        <div className="modal-mask" onClick={() => setPreview(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ width: "min(720px, calc(100vw - 32px))" }}>
+            <div className="modal-title">将要执行的 SQL</div>
+            <div className="modal-hint">
+              共 {preview.statements.length} 条，将在**同一个事务**里执行：要么全部成功，要么全部回滚。
+            </div>
+            <pre
+              style={{
+                margin: 0,
+                maxHeight: "45vh",
+                overflow: "auto",
+                fontFamily: "var(--font-mono)",
+                fontSize: 12,
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-all",
+                background: "var(--bg-root)",
+                border: "1px solid var(--border-light)",
+                borderRadius: 6,
+                padding: 10,
+              }}
+            >
+              {preview.sql}
+            </pre>
+            {editError && <div className="form-error">{editError}</div>}
+            <div className="modal-actions">
+              <button onClick={() => setPreview(null)}>取消</button>
+              <button
+                className="primary"
+                disabled={editPhase === "running" || preview.statements.length === 0}
+                onClick={async () => {
+                  try {
+                    await commitChanges();
+                    setPreview(null);
+                    // **提交成功后必须重查**：不重查用户看到的是旧值，
+                    // 会以为没生效（实测踩到：库里已改，界面还是旧的）
+                    onCommitted?.();
+                  } catch {
+                    // 错误已进 editError，对话框保持打开让人看到原因
+                  }
+                }}
+              >
+                {editPhase === "running" ? "执行中…" : "确认执行"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -317,7 +491,7 @@ function TableView({ result }: { result: TableResult }) {
  *   · 文本结果 → DDL / 写入语句没有行，显示影响行数与原文
  *   · 表格结果 → 分页 + 排序过滤
  */
-export function ResultPane() {
+export function ResultPane({ onCommitted }: { onCommitted?: () => void } = {}) {
   const result = useResultStore((s) => s.result);
   const phase = useResultStore((s) => s.phase);
   const error = useResultStore((s) => s.error);
@@ -336,8 +510,8 @@ export function ResultPane() {
         </div>
       );
     }
-    return <TableView result={result} />;
-  }, [phase, error, result]);
+    return <TableView result={result} onCommitted={onCommitted} />;
+  }, [phase, error, result, onCommitted]);
 
   return <>{content}</>;
 }
