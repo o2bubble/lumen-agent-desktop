@@ -14,6 +14,8 @@
 //   · A → B（A 的外键指向 B）：B 在左，A 在它右边一层
 //   · 环里的表取 BFS 首次到达的层号；自引用不产生边、不影响层号
 
+"use strict";
+
 const DEFAULT_LAYOUT = Object.freeze({
   tableWidth: 240,
   headerHeight: 32,
