@@ -1072,8 +1072,16 @@ async function fetchAllRows(runQuery, fetchPage, sql) {
   }
   const rows = first.result.rows.slice();
   const { cacheId, totalPages = 1 } = first.result;
+
+  // ⚠️ 翻页必须带上**第一页生效的** pageSize。
+  // 服务端会把 pageSize 夹到上限（实测：要 9000 只给 2000），于是
+  // `totalPages = ceil(total / 2000)`；而 pageView 在 pageSize 缺省时按 200 切，
+  // 两个页宽不一致 → 第 1 页取回来的是 200..399 行（与第一页重复），
+  // 尾部永远拿不到（2026-11-27 真机验收：192 张表只画出 185 张，
+  // 少的正好是最后一页那 86 行）。页宽必须显式传下去。
+  const pageSize = first.result.pageSize;
   for (let page = 1; page < totalPages; page++) {
-    const next = await fetchPage({ cacheId, page });
+    const next = await fetchPage({ cacheId, page, pageSize });
     if (!next || next.ok !== true || !next.result) {
       throw new Error(`翻页失败（第 ${page} 页）：${next?.error || "未知错误"}`);
     }

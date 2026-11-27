@@ -65,8 +65,15 @@ function dbName(db) {
 
 // ── MySQL：information_schema（spec 实测 SQL）─────────────────────
 function mysqlColumns(db) {
+  // ⚠️ 第 6 列（pk）占位 NULL、第 7 列必须给 TABLE_SCHEMA：
+  // buildGraph 拿「表的 schema」去匹配外键行的 REFERENCED_TABLE_SCHEMA
+  // （spec D1c 规则 2「ref_schema 权威」）。列行不带 schema 时，每条边都被判成
+  // 「目标 schema 不存在」而丢弃 —— 2026-11-27 真机验收抓到的就是这个：
+  // SQLite 因为 ref_schema 恒为 '' 毫无问题，MySQL / PG 却一条边都出不来。
+  // MySQL 主键靠第 5 列 COLUMN_KEY='PRI' 判定，所以第 6 列空着即可。
   return (
-    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY " +
+    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, " +
+    "NULL AS pk, TABLE_SCHEMA AS table_schema " +
     "FROM information_schema.COLUMNS " +
     `WHERE TABLE_SCHEMA = ${lit(db)} ` +
     "ORDER BY TABLE_NAME, ORDINAL_POSITION"
@@ -137,8 +144,10 @@ function sqliteIndexes() {
 // ── PostgreSQL：标准 information_schema（**未实测**，写成标准形式）──
 function pgColumns(db) {
   return (
+    // 第 6/7 列同 MySQL：pk 占位 + table_schema（ref_schema 匹配要用）
     "SELECT table_name AS table_name, column_name AS column_name, " +
-    "data_type AS column_type, is_nullable AS is_nullable, '' AS column_key " +
+    "data_type AS column_type, is_nullable AS is_nullable, '' AS column_key, " +
+    "NULL AS pk, table_schema " +
     "FROM information_schema.columns " +
     `WHERE table_schema = ${lit(db)} ` +
     "ORDER BY table_name, ordinal_position"

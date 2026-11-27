@@ -77,6 +77,45 @@ describe("fetchAllRows：翻页取全", () => {
     assert.equal(g.graph.tables.length, 9);
   });
 
+  test("翻页要沿用第一页生效的 pageSize —— 服务端夹过的页宽不能丢", async () => {
+    // 真机现象（2026-11-27）：`/api/query` 把 pageSize 从 9000 夹到 2000，
+    // totalPages=2；而 pageView 在 pageSize 缺省时按 200 切。两者页宽不一致时，
+    // 第 1 页取回的是 200..399 行（与第一页重复），尾部 86 行永远拿不到
+    // —— 192 张表只画出 185 张。
+    //
+    // 这条假引擎**严格照 pageView 的行为**：pageSize 缺省当 200。
+    // 上一版假引擎忽略 pageSize 参数，所以同样的 bug 测不出来。
+    const CLAMPED = 2000;      // 服务端夹过的页宽
+    const DEFAULT = 200;       // pageView 缺省页宽
+    const total = 2086;
+    const rows = Array.from({ length: total }, (_, i) => [`t${i}`, `c${i}`]);
+    const runQuery = async () => ({
+      ok: true,
+      result: {
+        rows: rows.slice(0, CLAMPED),
+        cacheId: "capped",
+        page: 0,
+        pageSize: CLAMPED,
+        totalPages: Math.ceil(total / CLAMPED),
+        totalRows: total,
+        truncated: false,
+      },
+    });
+    const fetchPage = async ({ page, pageSize }) => {
+      const size = pageSize == null ? DEFAULT : pageSize;
+      return {
+        ok: true,
+        result: { rows: rows.slice(page * size, (page + 1) * size), cacheId: "capped", page, pageSize: size },
+      };
+    };
+
+    const { rows: all } = await srv.fetchAllRows(runQuery, fetchPage, "x");
+    assert.equal(all.length, total, `必须取满 ${total} 行，实得 ${all.length}`);
+    const names = new Set(all.map((r) => r[0]));
+    assert.equal(names.size, total, "每张表都应出现一次（重复取页会让总数对不上）");
+    assert.ok(names.has(`t${total - 1}`), "最后一页的尾部表必须在结果里");
+  });
+
   test("不足一页：只取第一页，不调 fetchPage", async () => {
     const client = fakePager([["t", "id", "INT", "NO", "PRI"]]);
     client.fetchPage = async () => { throw new Error("不该翻页"); };

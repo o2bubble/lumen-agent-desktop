@@ -83,18 +83,29 @@ test("MySQL / PG 中库名两端加单引号；库名自带单引号时翻倍（
   );
 });
 
-// ── MySQL：列 SQL 的 5 个输出列顺序是 buildGraph 的契约 ────────────
-test("MySQL columnsSql：输出列顺序 = table, column, type, is_nullable, column_key；按 schema 过滤有序", () => {
+// ── MySQL：列 SQL 的输出列顺序是 buildGraph 的契约 ────────────────
+//
+// 第 7 列 TABLE_SCHEMA 不是可选的：buildGraph 用「表的 schema」去匹配外键行的
+// REFERENCED_TABLE_SCHEMA（spec D1c 规则 2）。少了它，MySQL/PG 的每一条边都会
+// 被判成「目标 schema 不存在」而丢弃 —— 2026-11-27 真机验收抓到的正是这个：
+// SQLite（ref_schema 恒为 ''）正常，MySQL 却返回 0 条边。
+test("MySQL columnsSql：7 列，且必须带 schema（否则 ref_schema 匹配不上，边全丢）", () => {
   const sql = flat(columnsSql("mysql", { database: "web_support" }));
-  // SELECT 列表顺序（去掉前缀，逐列对）
   assert.ok(
     sql.startsWith(
-      "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY FROM information_schema.COLUMNS",
+      "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, NULL AS pk, TABLE_SCHEMA",
     ),
     sql,
   );
+  assert.ok(sql.includes("FROM information_schema.COLUMNS"), sql);
   assert.ok(sql.includes("WHERE TABLE_SCHEMA = 'web_support'"), sql);
   assert.ok(sql.includes("ORDER BY TABLE_NAME, ORDINAL_POSITION"), sql);
+});
+
+test("PG columnsSql：同样必须带 table_schema（同一条 ref_schema 规则）", () => {
+  const sql = flat(columnsSql("pg", { database: "sales" }));
+  assert.ok(sql.includes("NULL AS pk"), sql);
+  assert.ok(sql.includes("table_schema"), sql);
 });
 
 test("MySQL fksSql：输出列顺序 = table, column, ref_schema, ref_table, ref_column, constraint, ordinal", () => {
