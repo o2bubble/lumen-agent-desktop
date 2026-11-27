@@ -23,6 +23,9 @@ const { spawn } = require("node:child_process");
 const { applyQueryView } = require("./lib/sort-filter.cjs");
 const erSql = require("./lib/er-sql.cjs");
 const { buildGraph } = require("./lib/er-graph.cjs");
+const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
+const { buildSqlitePlan } = require("./lib/plan-sqlite.cjs");
+const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
 const {
   dialectOf,
   quoteIdent,
@@ -1165,6 +1168,54 @@ function erQueryChannel(connectionId, database) {
   return { runQuery, fetchPage };
 }
 
+// ── 执行计划（spec D6/D7）─────────────────────────────────────────
+//
+// EXPLAIN 前缀是拼在用户 SQL 前面的，所以**校验先行**（D7）：端点可被直接调用，
+// 安全边界必须在 server 层，不能只靠前端禁用按钮。
+//
+// 与 ER 端点不同，这里**不降级**：没有「部分计划」这种东西，任何异常都 ok:false。
+// 唯一的「非失败的空结果」是方言不支持（dialect:null + root:null），由界面显示。
+
+/** 面板结果 → 原始行数组。行可能是数组（引擎原样）或对象（已映射过列名）。 */
+function planRawRows(result) {
+  const cols = (result.columns || []).map((c) => c.name);
+  return (result.rows || []).map((r) =>
+    Array.isArray(r) ? r : cols.map((name) => r?.[name]),
+  );
+}
+
+async function buildExplain({ connectionId, database, sql }) {
+  const target = validateExplainTarget(sql);
+  if (!target.ok) throw new Error(target.reason);
+
+  const { id, dialect } = await connectionDialect(connectionId);
+  const statement = planStatement(dialect, target.sql);
+  if (!statement) return { dialect: null, root: null, raw: "" };
+
+  // 一次拿全：EXPLAIN QUERY PLAN 最多几十行，EXPLAIN FORMAT=JSON 只有 1 行。
+  // 走面板通道（同一缓存/预算），只取第一页、不翻页。
+  const result = await TOOLS.dbx_query_panel({
+    connectionId: id,
+    database,
+    sql: statement,
+    pageSize: PANEL_MAX_ROWS,
+  });
+  // 引擎偶尔把结果放在 text 而不是 table 里；格式也能从语句本身判断
+  const rows = result.kind === "table" ? planRawRows(result) : [];
+
+  if (/^\s*EXPLAIN\s+QUERY\s+PLAN/i.test(statement)) {
+    const data = rows.map((r) => [r[0], r[1], r[2], String(r[3] ?? "")]);
+    return { dialect: "sqlite", root: buildSqlitePlan(data), raw: JSON.stringify(data) };
+  }
+
+  const raw = String(rows[0]?.[0] ?? "");
+  const { root, note } = buildMysqlPlan(raw);
+  // raw 给面板「原始输出」看：尽量格式化；解析器本身已返回 {root:null, note}
+  let pretty = raw;
+  try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch {}
+  return { dialect: "mysql", root, ...(note ? { note } : {}), raw: pretty };
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -1354,6 +1405,16 @@ async function handle(req, res) {
         });
       }
       return json(res, 200, { ok: true, graph });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 执行计划：校验 → 方言 → 发 EXPLAIN → 解析成统一树（spec D6）──
+  if (url.pathname === "/api/explain" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      return json(res, 200, { ok: true, plan: await buildExplain(a || {}) });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
