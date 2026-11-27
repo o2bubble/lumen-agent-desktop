@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { useEditorStore, type Dialect } from "../state/editorStore";
+import { useConnectionStore } from "../state/connectionStore";
 import { useHostTheme } from "../theme";
 
 /**
- * 编辑区：标签栏 + 编辑器 + 执行按钮。
+ * 编辑区：标签栏 + 编辑器 + 执行 / 执行计划按钮。
  *
  * 方言与补全候选由**上层**传进来（连接树知道当前连接与库），这里只负责编辑与执行。
  * `onRun` 也由上层提供 —— 执行要带着连接/库/标签语境，编辑器不该知道这些。
@@ -15,6 +16,7 @@ export function QueryEditorPane({
   tables,
   columns,
   onRun,
+  onExplain,
   running,
   hint,
 }: {
@@ -22,6 +24,8 @@ export function QueryEditorPane({
   tables: string[];
   columns: string[];
   onRun: (tabId: string, sql: string, selected: string) => void;
+  /** 只取执行计划，**不执行**（上层负责带连接/库语境）。 */
+  onExplain: (tabId: string, sql: string, selected: string) => void;
   running: boolean;
   hint?: string;
 }) {
@@ -29,6 +33,7 @@ export function QueryEditorPane({
   const activeId = useEditorStore((s) => s.activeId);
   const setSql = useEditorStore((s) => s.setSql);
   const theme = useHostTheme();
+  const currentId = useConnectionStore((s) => s.currentId);
   const active = tabs.find((t) => t.id === activeId);
 
   // 执行时的"选中内容"：空表示跑整段。编辑器把它写在这里，按钮读取。
@@ -61,6 +66,20 @@ export function QueryEditorPane({
           onClick={() => onRun(active.id, active.sql, selection)}
         >
           {running ? "执行中…" : "执行 ⌘/Ctrl+Enter"}
+        </button>
+        <button
+          // 「选中了就用选中部分」与「执行」同一判据；没有连接或 SQL 为空时不可用
+          disabled={!currentId || !(selection || active.sql).trim()}
+          onClick={() => onExplain(active.id, active.sql, selection)}
+          title={
+            !currentId
+              ? "先在上方选一个连接"
+              : !(selection || active.sql).trim()
+                ? "编辑器里还没有 SQL"
+                : "查看当前 SQL 的执行计划（不执行）"
+          }
+        >
+          执行计划
         </button>
         <span style={{ fontSize: 11, color: "var(--fg-muted)" }}>
           {selection ? "将执行选中部分" : hint ?? ""}
