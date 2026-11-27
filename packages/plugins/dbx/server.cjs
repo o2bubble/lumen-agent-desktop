@@ -1359,19 +1359,6 @@ async function handle(req, res) {
     }
   }
 
-  // ── ER 图：不支持的方言降级（测试/自检用，走与正式端点相同的降级分支）──
-  if (url.pathname === "/api/er-graph-unsupported" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const { id } = await connectionDialect(a?.connectionId);
-      const { runQuery, fetchPage } = erQueryChannel(id, a?.database);
-      const { graph } = await buildErGraph({ dialect: null, db: a?.database, runQuery, fetchPage });
-      return json(res, 200, { ok: true, graph: { ...graph, error: "不支持的方言" } });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
   // ── 表结构（决定「这张表能不能改」）──
   if (url.pathname === "/api/table-schema" && req.method === "POST") {
     try {
