@@ -626,8 +626,6 @@ const TOOLS = {
       // 引擎/驱动是否已经把结果截断了 —— 面板要如实告诉用户
       truncated: !!qr.truncated,
       rowCap: PANEL_MAX_ROWS,
-      // 写语句（UPDATE/INSERT/DELETE）没有结果集，引擎只给影响行数
-      affectedRows: qr.affected_rows ?? null,
     };
   },
 
@@ -917,126 +915,6 @@ function buildExport(format, hit, table) {
   return toSqlInsert({ table: String(table || "query"), dialect, columns: hit.columns, rows: hit.rows });
 }
 
-// ── 查询历史（面板专用）──────────────────────────────────────────
-//
-// PRD：Query History 服务端持久化到插件数据目录的 JSON 文件，上限 500 条丢最旧。
-// **只记面板发起的查询** —— AI 的查询经 /__mcp 走另一条路，根本不经过这里；
-// 两者用途不同，混在一起反而找不到。
-//
-// 写盘有三条硬要求：
-//   1. 先写临时文件再 rename —— 进程在任何时刻被杀，磁盘上要么是旧文件、
-//      要么是新文件，不会出现"写了半截的 JSON"（rename 在同一分区内是原子的）；
-//   2. 写串行化 —— 连续快速查询时不能两个写同时 rename，否则后写的可能覆盖先写的；
-//   3. 文件损坏时读成空列表 —— 历史只是便利功能，绝不能因为它让面板用不了。
-
-const HISTORY_FILE = path.join(DATA_DIR, "query-history.json");
-const HISTORY_MAX = 500;
-const HISTORY_TMP = HISTORY_FILE + ".tmp";
-
-/** 读历史。文件缺失/损坏都返回 []（损坏的文件原样留着，等下一次写入覆盖）。 */
-function readHistory() {
-  let text;
-  try {
-    text = fs.readFileSync(HISTORY_FILE, "utf8");
-  } catch {
-    return [];
-  }
-  try {
-    const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) return parsed.filter((e) => e && typeof e === "object");
-  } catch {
-    log("查询历史文件损坏，按空历史处理（下一次写入会覆盖）");
-  }
-  return [];
-}
-
-/** 原子写：临时文件 + rename。失败只记日志，不向上抛（历史不能拖垮查询）。 */
-function writeHistory(entries) {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${HISTORY_TMP}.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(entries), "utf8");
-    fs.renameSync(tmp, HISTORY_FILE);
-  } catch (e) {
-    log("写查询历史失败:", e?.message);
-    try { for (const f of fs.readdirSync(DATA_DIR)) if (f.startsWith(path.basename(HISTORY_TMP) + ".")) fs.unlinkSync(path.join(DATA_DIR, f)); } catch { /* 尽力 */ }
-  }
-}
-
-// 串行化所有「读-改-写」：每次记录都排在上一次之后，避免并发 lost update。
-let historyChain = Promise.resolve();
-function withHistoryLock(fn) {
-  const run = historyChain.then(fn, fn);
-  // 无论成功失败，链都继续；错误只在 fn 内记日志，不污染链
-  historyChain = run.catch(() => {});
-  return run;
-}
-
-/**
- * 追加一条历史（最新的放最前，超出上限丢最旧）。字段是**白名单**：
- * 只记下面这些，绝不把连接配置（含密码）原样塞进来。
- */
-function recordHistory(entry) {
-  const clean = {
-    at: new Date().toISOString(),
-    sql: String(entry.sql ?? ""),
-    connectionId: entry.connectionId ?? null,
-    connectionName: entry.connectionName ?? null,
-    database: entry.database ?? null,
-    elapsedMs: Math.round(Number(entry.elapsedMs) || 0),
-    rowCount: Math.round(Number(entry.rowCount) || 0),
-    ok: !!entry.ok,
-    error: entry.ok ? null : { code: entry.error?.code ?? null, message: entry.error?.message ?? null },
-  };
-  return withHistoryLock(async () => {
-    const list = readHistory();
-    list.unshift(clean);
-    writeHistory(list.slice(0, HISTORY_MAX));
-    return clean;
-  });
-}
-
-/** 从引擎错误文本里抽错误码：`Error [DBX_TOOL_ERROR]: ...` → DBX_TOOL_ERROR。 */
-function errorCodeOf(message) {
-  const m = /\[([A-Z][A-Z0-9_]{2,})\]/.exec(String(message ?? ""));
-  return m ? m[1] : "UNKNOWN_ERROR";
-}
-
-/**
- * 面板查询的入口包装：执行 + 记录历史。**历史失败不影响查询结果**。
- *
- * 行数语义：返回结果集时为返回行数；语句不返回结果集时用引擎的影响行数。
- */
-async function runPanelQuery(a) {
-  const started = Date.now();
-  let base;
-  try {
-    const conn = await connectionDialect(a?.connectionId);
-    const connName = (await listConnections()).find((c) => c.id === conn.id)?.name ?? null;
-    base = { sql: a?.sql, connectionId: conn.id, connectionName: connName, database: a?.database ?? null };
-    const result = await TOOLS.dbx_query_panel({ ...a, connectionId: conn.id });
-    // 行数语义：有结果集时是本次返回的行数；写语句用引擎的影响行数
-    // （引擎对 SELECT 也给 affected_rows=0，所以有列时以行数为准）
-    const rowCount =
-      result.kind === "table" && result.columns.length > 0
-        ? result.rows.length
-        : Number(result.affectedRows) || 0;
-    await recordHistory({ ...base, elapsedMs: Date.now() - started, rowCount, ok: true });
-    return result;
-  } catch (e) {
-    const message = String(e?.message || e);
-    await recordHistory({
-      // 连「解析连接」都失败时 base 还没建好 —— 仍然记一条失败，SQL 照抄
-      ...(base ?? { sql: a?.sql, connectionId: a?.connectionId ?? null, connectionName: null, database: a?.database ?? null }),
-      elapsedMs: Date.now() - started,
-      rowCount: 0,
-      ok: false,
-      error: { code: errorCodeOf(message), message: message.split("\n")[0] },
-    });
-    throw e;
-  }
-}
-
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -1160,8 +1038,7 @@ async function handle(req, res) {
   if (url.pathname === "/api/query" && req.method === "POST") {
     try {
       const a = JSON.parse(await readBody(req));
-      // 面板查询自动记入历史（AI 走 /__mcp，不经过这里 —— 见「查询历史」一节）
-      const result = await runPanelQuery(a);
+      const result = await TOOLS.dbx_query_panel(a);
       return json(res, 200, { ok: true, result });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
@@ -1233,19 +1110,6 @@ async function handle(req, res) {
       const a = JSON.parse(await readBody(req));
       const plan = await buildMutation(a);
       return json(res, 200, { ok: true, result: await executeMutation(a, plan) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
-  // ── 查询历史：最近的在前 ──
-  if (url.pathname === "/api/history" && req.method === "GET") {
-    return json(res, 200, { ok: true, history: readHistory() });
-  }
-  if (url.pathname === "/api/history" && req.method === "DELETE") {
-    try {
-      await withHistoryLock(async () => writeHistory([]));
-      return json(res, 200, { ok: true });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
