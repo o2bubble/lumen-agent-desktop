@@ -53,10 +53,9 @@ function validateExplainTarget(sql) {
     return { ok: false, reason: "只允许单条语句（SQL 内部还有分号）" };
   }
 
-  // 首个词；允许前面有一个 `(`（`(SELECT 1)` 整体当一条语句）。
-  // 这里的 `(` 只剥一次：`((SELECT 1))` 不算常规写法，交给下面的白名单拒绝。
-  const leading = body.startsWith("(") ? body.slice(1).trimStart() : body;
-  const m = /^[A-Za-z_]+/.exec(leading);
+  // 首个词必须紧贴语句开头（spec D7 的白名单只说了「首关键字」，没有带括号的变体）。
+  // `(SELECT 1)` 这类整体加括号的写法会被拒 —— 不会被解释成 SELECT。
+  const m = /^[A-Za-z_]+/.exec(body);
 
   if (!m) {
     return { ok: false, reason: "无法识别语句首关键字" };

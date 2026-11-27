@@ -43,11 +43,11 @@ test("校验：首尾空白去掉；末尾单个分号剥掉", () => {
   assert.deepStrictEqual(validateExplainTarget("SELECT 1;  \n"), { ok: true, sql: "SELECT 1" });
 });
 
-// 允许前面有 `(`（`(SELECT 1)` 这种带括号的子查询整体当一条语句）
-test("校验：首关键字前允许一个左括号", () => {
+// spec D7 的白名单只认「首关键字」，没有「前面可以有个 `(`」这条 —— 不额外放行
+test("校验：首关键字前有左括号 → 拒绝（spec D7 没有这条放行）", () => {
   const r = validateExplainTarget("(SELECT 1)");
-  assert.strictEqual(r.ok, true, r.reason);
-  assert.strictEqual(r.sql, "(SELECT 1)");
+  assert.strictEqual(r.ok, false, "`(SELECT 1)` 应被拒");
+  assert.ok(typeof r.reason === "string" && r.reason.length > 0);
 });
 
 // ── 校验：拒绝 ────────────────────────────────────────────────
