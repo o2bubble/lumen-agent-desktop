@@ -193,7 +193,9 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
 
   const chrome = resolveChrome(panel.chrome);
   const group = panel.group;
-  const activeTab = group.tabs.find((t) => t.id === group.activeTabId);
+  // 兜底到第一个 tab：早期版本的浮窗可能存着对不上的 activeTabId（空串），
+  // 那样标题与内容都解析不出来，整窗只剩「无内容」。
+  const activeTab = group.tabs.find((t) => t.id === group.activeTabId) ?? group.tabs[0];
 
   // 解析内容
   let contentRender: (() => React.ReactNode) | undefined;

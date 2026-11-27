@@ -790,17 +790,20 @@ export function openPanelInTree(panelId: string): boolean {
     const vh = typeof window !== "undefined" ? window.innerHeight : 800;
     const w = Math.min(size.width, Math.max(320, vw - 80));
     const h = Math.min(size.height, Math.max(240, vh - 80));
+    // activeTabId 必须指向刚建的 tab：FloatingRenderer 靠它解析标题与内容，
+    // 对不上就是空白浮窗（单 tab 不显示 tab 栏，用户连点回来的入口都没有）。
+    const tab: TabInstance = {
+      id: `tab-${panelId}-${crypto.randomUUID().slice(0, 8)}`,
+      panelId,
+      title: panel.title,
+      icon: panel.icon,
+    };
     addFloatingPanel(
       {
         type: "group",
         id: `float-${crypto.randomUUID()}`,
-        tabs: [{
-          id: `tab-${panelId}-${crypto.randomUUID().slice(0, 8)}`,
-          panelId,
-          title: panel.title,
-          icon: panel.icon,
-        }],
-        activeTabId: "",
+        tabs: [tab],
+        activeTabId: tab.id,
         tabStyle: "tabs",
       },
       Math.max(20, (vw - w) / 2),

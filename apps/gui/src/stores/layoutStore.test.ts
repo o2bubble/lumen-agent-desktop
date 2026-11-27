@@ -309,6 +309,17 @@ describe("面板默认落点", () => {
     expect(findGroup(getTree(), "sidebar-left")?.tabs.some((t) => t.panelId === "probe-float")).toBe(false);
   });
 
+  it("声明 floating → 新浮窗的 activeTabId 指向刚建的 tab（否则浮窗空白）", () => {
+    resetLayout();
+    registerPanel(mkPanel("probe-float-active", { defaultArea: "floating" }) as any);
+    openPanelInTree("probe-float-active");
+    const fp = getFloatingPanels().find((f) => f.group.tabs.some((t) => t.panelId === "probe-float-active"))!;
+    const tab = fp.group.tabs.find((t) => t.panelId === "probe-float-active")!;
+    // FloatingRenderer 用 tabs.find(t => t.id === activeTabId) 解析内容与标题，
+    // 对不上 → 标题空 + 内容区「无内容」。单 tab 时不显示 tab 栏，用户无从点选。
+    expect(fp.group.activeTabId).toBe(tab.id);
+  });
+
   it("浮窗形态也算「已打开」——否则工具栏永远显示未开、点一下又开一个", () => {
     resetLayout();
     registerPanel(mkPanel("probe-float2", { defaultArea: "floating" }) as any);
