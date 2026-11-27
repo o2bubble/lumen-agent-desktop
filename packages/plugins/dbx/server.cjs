@@ -21,6 +21,8 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { applyQueryView } = require("./lib/sort-filter.cjs");
+const erSql = require("./lib/er-sql.cjs");
+const { buildGraph } = require("./lib/er-graph.cjs");
 const {
   dialectOf,
   quoteIdent,
@@ -130,6 +132,7 @@ class DbxClient {
     this.pending = new Map();
     this.nextId = 0;
     this.ready = null;
+    this.ensuredPolicy = false;   // 每次 launch 最多写/检查一次策略（见 _start）
   }
 
   /** 启动并握手。重复调用复用同一个 Promise。 */
@@ -195,7 +198,13 @@ class DbxClient {
     try { await this._rpc("tools/call", { name: "dbx_list_connections", arguments: {} }); }
     catch { /* 新库还没连接，正常 */ }
 
-    if (ensureWritePolicy()) {
+    // 引擎只在**启动时**读策略，写完必须重启它一次。加锁存避免"写完重启、
+    // 重启后又判定要写"这种循环 —— 但**只在真的写成功时**锁存：
+    //   · 写成功 → 锁存，重启一次；此后不再重复重启
+    //   · 写失败（引擎还没建库等）→ 不锁存，下次握手仍可重试
+    // 顺序很重要：先置位再调用的写法会让「一次失败」永久放弃写策略。
+    if (!this.ensuredPolicy && ensureWritePolicy()) {
+      this.ensuredPolicy = true;
       // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
       log("访问策略已更新，重启引擎使其生效");
       this._hardRestart();
@@ -1037,6 +1046,117 @@ async function runPanelQuery(a) {
   }
 }
 
+// ── ER 图元数据 ───────────────────────────────────────────────────
+//
+// spec D1：一条列 SQL + 一条外键 SQL + 一条索引 SQL 拿全库元数据，
+// 每条都**翻页取全**（/api/query 只给第一页 —— spec 实测 2086 行只回了 200），
+// 再用 lib/er-graph.cjs 装配。
+//
+// 降级原则：**这个端点失败时也要给出能画的东西**。方言不认识 / 某条 SQL 报错
+// → `partial: true + edges: []`，表与列照画；只有「连列都拿不到」才 ok:false。
+
+/**
+ * 翻页取全。**依赖注入** runQuery / fetchPage，单测直接喂假响应。
+ *
+ * 收的是 `/api/query` 与 `/api/result-page` 的 `{ ok, result, error }`：
+ *   · 第一页来自 runQuery(sql)：必须带 cacheId 与 totalPages
+ *   · 其余页来自 fetchPage({ cacheId, page, pageSize })
+ * 每页页大小按**服务端生效的** pageSize 来（它可能被夹过），不自己算偏移。
+ *
+ * 中间某页失败直接抛 —— 缺一页的行装配出来的图是错的，比报错糟得多。
+ */
+async function fetchAllRows(runQuery, fetchPage, sql) {
+  const first = await runQuery(sql);
+  if (!first || first.ok !== true || !first.result) {
+    throw new Error(first?.error || "查询失败");
+  }
+  const rows = first.result.rows.slice();
+  const { cacheId, totalPages = 1 } = first.result;
+  for (let page = 1; page < totalPages; page++) {
+    const next = await fetchPage({ cacheId, page });
+    if (!next || next.ok !== true || !next.result) {
+      throw new Error(`翻页失败（第 ${page} 页）：${next?.error || "未知错误"}`);
+    }
+    rows.push(...next.result.rows);
+  }
+  return { rows, truncated: !!first.result.truncated };
+}
+
+/** 同 fetchAllRows，但 `sql` 为 null（方言不认识）时返回空行而非失败。 */
+async function erQuery(runQuery, fetchPage, sql) {
+  if (!sql) return { rows: [], truncated: false, skipped: true };
+  return fetchAllRows(runQuery, fetchPage, sql);
+}
+
+/**
+ * 装配 ER 图。除「列查询失败」外**不抛错**：拿不到边的所有情况都落在 partial 里。
+ * 返回 reason = "dialect"（方言不认识）/ "edges"（外键/索引失败）/ null。
+ */
+async function buildErGraph({ dialect, db, runQuery, fetchPage }) {
+  // 方言不认识：列也拿不到 → 空图 + partial，由端点决定是否 ok:false
+  const colSql = erSql.columnsSql(dialect, { database: db });
+  if (!colSql) {
+    return {
+      graph: { tables: [], edges: [], truncated: false, skippedTables: 0, dialect: null, partial: true },
+      reason: "dialect",
+    };
+  }
+
+  const cols = await erQuery(runQuery, fetchPage, colSql);   // 列拿不到 → 抛给上层
+
+  let fkRows = [];
+  let indexRows = [];
+  let partial = false;
+  let failed = null;
+  try {
+    fkRows = (await erQuery(runQuery, fetchPage, erSql.fksSql(dialect, { database: db }))).rows;
+    indexRows = (await erQuery(runQuery, fetchPage, erSql.indexesSql(dialect, { database: db }))).rows;
+  } catch (e) {
+    partial = true;
+    failed = String(e?.message || e);
+    log("ER 图边信息查询失败，降级为只有表与列：", failed);
+  }
+
+  const built = buildGraph({ columnRows: cols.rows, fkRows, indexRows });
+  return {
+    graph: {
+      tables: built.tables,
+      edges: partial ? [] : built.edges,
+      truncated: cols.truncated,
+      skippedTables: built.skippedTables,
+      dialect,
+      partial,
+      // 降级的可读原因（spec D1：错误文本要能被查到，界面也能说明为什么没边）
+      ...(failed ? { error: failed } : {}),
+    },
+    reason: failed ? "edges" : null,
+  };
+}
+
+/**
+ * 端点的「查询通道」：直接走 TOOLS.dbx_query_panel 与 pageView ——
+ * 与 /api/query、/api/result-page 是同一个实现（同一个缓存、同一套 9000 行预算），
+ * 只是不绕一圈 HTTP 回本进程。
+ *
+ * ⚠️ 结果缓存只留 3 份（RESULT_CACHE_MAX）。三条查询**串行**：
+ * 每条都在下一次查询进缓存之前翻完（buildErGraph 里是串行 await），
+ * 所以任一时刻最多只有 1 条多页结果在缓存里，不会被挤掉。
+ */
+function erQueryChannel(connectionId, database) {
+  const runQuery = (sql) =>
+    TOOLS.dbx_query_panel({ connectionId, database, sql, pageSize: PANEL_MAX_ROWS })
+      .then((r) => {
+        if (r.kind !== "table") return { ok: false, error: r.text || "没有结果集" };
+        return { ok: true, result: { ...r, truncated: !!r.truncated } };
+      })
+      .catch((e) => ({ ok: false, error: String(e?.message || e) }));
+  const fetchPage = ({ cacheId, page, pageSize }) =>
+    Promise.resolve()
+      .then(() => ({ ok: true, result: pageView(cacheId, page, pageSize) }))
+      .catch((e) => ({ ok: false, error: String(e?.message || e) }));
+  return { runQuery, fetchPage };
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -1206,6 +1326,44 @@ async function handle(req, res) {
     }
   }
 
+  // ── ER 图：整库元数据（列 + 外键 + 索引），spec D1 ──
+  if (url.pathname === "/api/er-graph" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      // SQLite 的「库」是文件（列 SQL 不按库名过滤）：别名模式下面板只知道
+      // `main` 而没有文件路径，所以**库名为空时按连接取方言**，不强求库名。
+      // MySQL / PG 的库名由面板传入；为空时列 SQL 匹配空 schema → 空图（可预期）。
+      const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
+      const { runQuery, fetchPage } = erQueryChannel(id, a?.database);
+      const { graph, reason } = await buildErGraph({ dialect, db: a?.database, runQuery, fetchPage });
+      // 方言不认识 → 列也拿不到：给一个**空但合法**的图 + partial，界面显示
+      // 「暂不支持关系提取」而不是报错。其它失败（连接不存在、列查询报错）照常 ok:false。
+      if (reason === "dialect") {
+        log(`ER 图：不支持的方言 ${JSON.stringify(dbType)}，返回空图`);
+        return json(res, 200, {
+          ok: true,
+          graph: { ...graph, error: `数据库类型 ${JSON.stringify(dbType)} 暂不支持 ER 图` },
+        });
+      }
+      return json(res, 200, { ok: true, graph });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── ER 图：不支持的方言降级（测试/自检用，走与正式端点相同的降级分支）──
+  if (url.pathname === "/api/er-graph-unsupported" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const { id } = await connectionDialect(a?.connectionId);
+      const { runQuery, fetchPage } = erQueryChannel(id, a?.database);
+      const { graph } = await buildErGraph({ dialect: null, db: a?.database, runQuery, fetchPage });
+      return json(res, 200, { ok: true, graph: { ...graph, error: "不支持的方言" } });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
   // ── 表结构（决定「这张表能不能改」）──
   if (url.pathname === "/api/table-schema" && req.method === "POST") {
     try {
@@ -1299,6 +1457,9 @@ const server = http.createServer((req, res) => {
 // `EACCES` 也要退到系统端口：Windows 的系统保留端口段（Hyper-V/WSL/Docker）
 // 会报 EACCES 而不是 EADDRINUSE（2026-11-23 在 mouse-keyboard 上踩过）。
 
+// 测试模式下不监听（见下方测试入口的说明）
+if (!process.env.DBX_NO_LISTEN) {
+
 let started = false;
 let retried = false;
 
@@ -1332,3 +1493,24 @@ function shutdown() {
 process.on("exit", shutdown);
 process.on("SIGINT", () => { shutdown(); process.exit(0); });
 process.on("SIGTERM", () => { shutdown(); process.exit(0); });
+
+} else {
+  // ── 进程内测试入口（server.er.test.cjs 用）──
+  // 不监听端口、不打印 PLUGIN_PORT；由测试自己 listen 到随机端口，
+  // 并且可以直接替换 dbx，让「引擎」返回白名单外的行
+  // （翻页取全这条只能在进程内模拟超过 9000 行的结果）。
+  module.exports = { handle, dbx, TOOLS, fetchAllRows, buildErGraph };
+}
+
+/** 进程内测试：监听随机端口并 resolve 端口号。 */
+function startTestServer() {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve(server.address().port);
+    });
+  });
+}
+if (process.env.DBX_NO_LISTEN) module.exports.startServer = startTestServer;
+

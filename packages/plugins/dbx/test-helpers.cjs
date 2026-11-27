@@ -59,7 +59,9 @@ function startServer(dataDir) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["server.cjs"], {
       cwd: PLUGIN_DIR,
-      env: { ...process.env, DBX_DATA_DIR: dataDir, DBX_SECRET_KEY: "5".repeat(64) },
+      // 显式清掉 DBX_NO_LISTEN：测试文件为了让 server.cjs 可 require 会把它设成 1，
+      // 子进程若继承到这个变量，server 就不会监听、也不会打印 PLUGIN_PORT。
+      env: { ...process.env, DBX_NO_LISTEN: undefined, DBX_DATA_DIR: dataDir, DBX_SECRET_KEY: "5".repeat(64) },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let settled = false;
