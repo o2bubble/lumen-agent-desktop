@@ -6,6 +6,8 @@ import { useResultStore } from "./state/resultStore";
 import { useEditStore } from "./state/editStore";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
+import { ErPane } from "./components/ErPane";
+import { TabBar } from "./components/TabBar";
 import { ResultPane } from "./components/ResultPane";
 import { HistoryPanel } from "./components/HistoryPanel";
 
@@ -43,6 +45,7 @@ export function App() {
   const activeId = useEditorStore((s) => s.activeId);
   const setSql = useEditorStore((s) => s.setSql);
   const bindConnection = useEditorStore((s) => s.bindConnection);
+  const addTab = useEditorStore((s) => s.addTab);
 
   const runQuery = useResultStore((s) => s.run);
   const resultPhase = useResultStore((s) => s.phase);
@@ -54,6 +57,9 @@ export function App() {
   const editVersion = useEditStore((s) => s.version);
 
   const active = tabs.find((t) => t.id === activeId);
+  // 「点表名打开」的消费方只认当前正在显示的 SQL 标签 —— ER 标签上的
+  // `active` 就是 ER 标签（它没有 sql），此时填 SQL 等于写进看不见的地方。
+  const activeSqlTab = active?.kind === "sql" ? active : undefined;
 
   useEffect(() => {
     // 状态失败也要拉连接：引擎异常时连接列表往往仍然可读，
@@ -65,8 +71,19 @@ export function App() {
   // **不自动执行**：自动跑会让人来不及看清将要执行什么。
   useEffect(() => {
     if (!pendingSql) return;
-    if (active && active.sql !== pendingSql) setSql(active.id, pendingSql);
-    bindConnection(currentId, currentDb);
+    if (active && active.kind === "er") {
+      // 当前停在 ER 标签上（多半是刚从图里点表名回来）：
+      // 开一个 SQL 标签承接这条查询，并绑定**来源**（连接+库）——
+      // 库可能是 ER 标签自己绑的，和侧栏当前选中的不一定一样。
+      addTab({
+        sql: pendingSql,
+        connectionId: openedTable?.connectionId ?? currentId,
+        database: openedTable?.database ?? currentDb,
+      });
+    } else {
+      if (active && active.sql !== pendingSql) setSql(active.id, pendingSql);
+      bindConnection(currentId, currentDb);
+    }
     // 从表名打开 → 检查这张表能不能编辑（有主键 + 方言认识）
     if (openedTable) void prepareEdit(openedTable);
     // 只在 pendingSql 变化时触发 —— active/bindConnection 的引用变化不该重跑
@@ -79,7 +96,7 @@ export function App() {
   // 这是安全边界的入口，不能放宽成「结果列名对得上就认」——那样会改错行。
   useEffect(() => {
     if (resultPhase !== "done") return;
-    const fromTable = !!openedTable && !!active && active.sql.trim() === pendingSql?.trim();
+    const fromTable = !!openedTable && !!activeSqlTab && activeSqlTab.sql.trim() === pendingSql?.trim();
     if (fromTable) {
       void prepareEdit(openedTable!);
     } else {
@@ -131,6 +148,27 @@ export function App() {
         <button onClick={() => setHistoryOpen((v) => !v)} title="查询历史">
           历史
         </button>
+        <button
+          onClick={() => {
+            // 新开一个 ER 标签，绑当前连接+库。之后切库它不会跟着变（与 SQL 标签一致）。
+            addTab({
+              kind: "er",
+              title: currentDb ? `ER 图 · ${currentDb}` : undefined,
+              connectionId: currentId,
+              database: currentDb,
+            });
+          }}
+          disabled={!currentId || !currentDb}
+          title={
+            !currentId
+              ? "先选一个连接"
+              : !currentDb
+                ? "先选一个数据库"
+                : `为 ${currentDb} 生成 ER 图`
+          }
+        >
+          ER 图
+        </button>
         <span style={{ flex: 1 }} />
         <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
           <span
@@ -156,20 +194,47 @@ export function App() {
         <Sidebar />
 
         <main className="pane pane-editor">
-          <QueryEditorPane
-            dialect={dialect}
-            // 补全候选只给表名：列名要先选中表才知道，本期不做表级上下文
-            tables={tables}
-            columns={[]}
-            running={resultPhase === "running"}
-            hint={currentId ? undefined : "先在上方选一个连接"}
-            onRun={(tabId, sql, selected) => {
-              const text = (selected || sql).trim();
-              if (!text || !currentId) return;
-              void runQuery(currentId, text, currentDb);
-              if (tabId === activeId) bindConnection(currentId, currentDb);
-            }}
-          />
+          {active?.kind === "er" ? (
+            <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
+              <TabBar />
+              <ErPane
+                // 标签自己绑死连接+库；没绑（旧标签/新建的空 ER 标签）时用侧栏当前的
+                connectionId={active.connectionId ?? currentId}
+                database={active.database ?? currentDb}
+                onOpenTable={(table) => {
+                  // 和左侧表树同一个入口（openTable → pendingSql）。
+                  // openTable 用侧栏的 currentId/currentDb 组装语句与编辑目标，
+                  // 所以先把侧栏切到**这张图自己的**连接+库，再打开。
+                  const conn = active.connectionId ?? currentId;
+                  const db = active.database ?? currentDb;
+                  if (!conn) return;
+                  void (async () => {
+                    const cs = useConnectionStore.getState();
+                    // 切库要等侧栏的库请求回来再发，否则可能被旧请求的守卫作废
+                    if (conn !== cs.currentId) await cs.selectConnection(conn);
+                    const after = useConnectionStore.getState();
+                    if (db && db !== after.currentDb) await after.selectDatabase(db);
+                    useConnectionStore.getState().openTable(table);
+                  })();
+                }}
+              />
+            </div>
+          ) : (
+            <QueryEditorPane
+              dialect={dialect}
+              // 补全候选只给表名：列名要先选中表才知道，本期不做表级上下文
+              tables={tables}
+              columns={[]}
+              running={resultPhase === "running"}
+              hint={currentId ? undefined : "先在上方选一个连接"}
+              onRun={(tabId, sql, selected) => {
+                const text = (selected || sql).trim();
+                if (!text || !currentId) return;
+                void runQuery(currentId, text, currentDb);
+                if (tabId === activeId) bindConnection(currentId, currentDb);
+              }}
+            />
+          )}
         </main>
 
         <section className="pane pane-result">
