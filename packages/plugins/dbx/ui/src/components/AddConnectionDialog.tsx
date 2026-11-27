@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
 import type { NewConnection } from "../state/connectionStore";
 
 type Form = Omit<NewConnection, "port"> & { port: string };
@@ -23,19 +23,18 @@ export function AddConnectionDialog(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) props.onCancel();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [busy, props]);
-
   const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  // ⚠️ **不要用 <form onSubmit> + type="submit"**。
+  // 插件面板跑在 `sandbox="allow-scripts allow-same-origin"` 的 iframe 里
+  // （宿主 pluginPanelBridge.tsx），**没有 allow-forms** —— 浏览器会直接丢弃
+  // 表单提交，submit 事件一次都不触发。表现是「点添加没反应」：没有报错、
+  // 没有 busy 态，因为 onSubmit 根本没进（2026-11-27 用户实测，对照实验证实：
+  // 同样的 HTML，sandbox 里 `not submitted`，裸页面 `SUBMITTED`）。
+  // 所以这里用普通按钮 + onClick；回车提交单独挂 keydown。
+  const submit = async () => {
+    if (busy) return;
     if (!form.name.trim() || !form.dbType.trim()) {
       setError("名称和类型必填。");
       return;
@@ -57,9 +56,23 @@ export function AddConnectionDialog(props: {
     }
   };
 
+  // keydown 挂在 window 上，闭包会陈旧 → 用 ref 转发最新实现
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) props.onCancel();
+      // 没有 <form> 就没有隐式提交，回车要自己接（对话框里回车=确认是惯例）
+      if (e.key === "Enter" && !busy) void submitRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [busy, props]);
+
   return (
     <div className="modal-mask">
-      <form className="modal" onSubmit={submit} role="dialog" aria-label="添加数据库连接">
+      <div className="modal" role="dialog" aria-label="添加数据库连接">
         <div className="modal-title">添加数据库连接</div>
         <div className="modal-hint">
           密码会加密保存在插件目录，不落明文。文件型数据库（SQLite / DuckDB）把文件路径填在「主机」，端口填 0。
@@ -109,11 +122,11 @@ export function AddConnectionDialog(props: {
           <button type="button" onClick={props.onCancel} disabled={busy}>
             取消
           </button>
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="button" className="primary" disabled={busy} onClick={() => void submit()}>
             {busy ? "添加中…" : "添加"}
           </button>
         </div>
-      </form>
+      </div>
     </div>
   );
 }
