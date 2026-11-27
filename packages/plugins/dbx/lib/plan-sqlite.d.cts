@@ -34,3 +34,9 @@ export interface PlanNode {
  * 空输入返回 null；单个根直接返回该节点；多个根由虚拟根 'root' 包住。
  */
 export function buildSqlitePlan(rows: SqlitePlanRow[]): PlanNode | null;
+
+/**
+ * 行数组的列位：[ID, PARENT, DETAIL] 三个下标（第 2 列 notused 解析器不读）。
+ * server.cjs 按这些下标取行，别手写魔数。
+ */
+export const PLAN_COLS: Readonly<{ ID: 0; PARENT: 1; DETAIL: 3 }>;

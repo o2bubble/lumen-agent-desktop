@@ -24,7 +24,7 @@ const { applyQueryView } = require("./lib/sort-filter.cjs");
 const erSql = require("./lib/er-sql.cjs");
 const { buildGraph } = require("./lib/er-graph.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
-const { buildSqlitePlan } = require("./lib/plan-sqlite.cjs");
+const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
 const {
   dialectOf,
@@ -1204,7 +1204,13 @@ async function buildExplain({ connectionId, database, sql }) {
   const rows = result.kind === "table" ? planRawRows(result) : [];
 
   if (/^\s*EXPLAIN\s+QUERY\s+PLAN/i.test(statement)) {
-    const data = rows.map((r) => [r[0], r[1], r[2], String(r[3] ?? "")]);
+    // 列位以 plan-sqlite.cjs 的 PLAN_COLS 为准：[id, parent, notused, detail]
+    const data = rows.map((r) => [
+      r[PLAN_COLS.ID],
+      r[PLAN_COLS.PARENT],
+      r[PLAN_COLS.PARENT + 1], // notused（解析器不读，保留给原始输出）
+      String(r[PLAN_COLS.DETAIL] ?? ""),
+    ]);
     return { dialect: "sqlite", root: buildSqlitePlan(data), raw: JSON.stringify(data) };
   }
 

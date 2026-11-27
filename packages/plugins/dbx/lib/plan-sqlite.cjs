@@ -17,9 +17,12 @@
 
 "use strict";
 
+// 行数组的列位（EXPLAIN QUERY PLAN 固定 4 列：[id, parent, notused, detail]）。
+// 导出给 server.cjs 用 —— 那边按列位取行，别再手写魔数。
 const ID = 0;
 const PARENT = 1;
 const DETAIL = 3;
+const PLAN_COLS = Object.freeze({ ID, PARENT, DETAIL });
 
 // `SCAN t USING [COVERING] INDEX i ...` —— 走了索引，不算全表扫描
 const USING_INDEX = /\bUSING\s+(?:COVERING\s+)?INDEX\b/;
@@ -106,4 +109,4 @@ function buildSqlitePlan(rows) {
   };
 }
 
-module.exports = { buildSqlitePlan };
+module.exports = { buildSqlitePlan, PLAN_COLS };
