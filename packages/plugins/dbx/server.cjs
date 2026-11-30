@@ -23,6 +23,7 @@ const { spawn } = require("node:child_process");
 const { applyQueryView } = require("./lib/sort-filter.cjs");
 const erSql = require("./lib/er-sql.cjs");
 const { buildGraph } = require("./lib/er-graph.cjs");
+const schemaDiff = require("./lib/schema-diff.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
@@ -1222,6 +1223,132 @@ async function buildExplain({ connectionId, database, sql }) {
   return { dialect: "mysql", root, ...(note ? { note } : {}), raw: pretty };
 }
 
+// ── 结构对比（spec D1~D8）─────────────────────────────────────────
+//
+// 复用 ER 的三条批量 SQL：两侧各三条、**串行**（结果缓存只留 3 份，
+// 并行会让两侧互相挤掉正在翻页的那条）。列拿不到 → 抛（没有列就没法比）；
+// 索引/外键拿不到 → 降级为只比表与列，并在 notes 里明说。
+//
+// ⚠️ 降级时**不能**把失败一侧的索引数组当成空数组去比 —— 那会把「查询失败」
+// 显示成「左边多了 397 个索引」。覆盖标记一路传到 lib（coverage），
+// 对应 summary 给 null，界面上是「未获取」而不是 0。
+
+/** 一侧的概览（表数 / 列数）。 */
+function sideInfo(side, built) {
+  let columns = 0;
+  for (const t of built.tables.values()) columns += t.columns.size;
+  return {
+    connectionId: side.connectionId,
+    database: side.database ?? null,
+    dialect: side.dialect,
+    tables: built.tables.size,
+    columns,
+  };
+}
+
+async function buildSchemaDiff({ left, right, channelOf }) {
+  const notes = [];
+
+  const read = async (side, label) => {
+    const { runQuery, fetchPage } = channelOf(side.connectionId, side.database);
+    const db = { database: side.database ?? "" };
+    const colSql = erSql.columnsSql(side.dialect, db);
+    if (!colSql) throw new Error(`${label}侧的数据库类型暂不支持结构对比`);
+
+    const cols = await fetchAllRows(runQuery, fetchPage, colSql); // 失败 → 抛给上层
+    const out = {
+      columnRows: cols.rows,
+      fkRows: [],
+      indexRows: [],
+      fkFailed: null,
+      idxFailed: null,
+      truncated: !!cols.truncated,
+    };
+    // 外键与索引各自独立降级：一条失败不该把另一条的对比也废掉
+    try {
+      out.fkRows = (await fetchAllRows(runQuery, fetchPage, erSql.fksSql(side.dialect, db))).rows;
+    } catch (e) {
+      out.fkFailed = `${label}侧外键信息获取失败，本次不比较外键：${String(e?.message || e)}`;
+      log(out.fkFailed);
+    }
+    try {
+      out.indexRows = (await fetchAllRows(runQuery, fetchPage, erSql.indexesSql(side.dialect, db))).rows;
+    } catch (e) {
+      out.idxFailed = `${label}侧索引信息获取失败，本次不比较索引：${String(e?.message || e)}`;
+      log(out.idxFailed);
+    }
+    return out;
+  };
+
+  const L = await read(left, "左");
+  const R = await read(right, "右");
+
+  const coverage = {
+    indexes: !L.idxFailed && !R.idxFailed,
+    foreignKeys: !L.fkFailed && !R.fkFailed,
+  };
+  for (const m of [L.idxFailed, R.idxFailed, L.fkFailed, R.fkFailed]) if (m) notes.push(m);
+  if (L.truncated || R.truncated) {
+    notes.push("列信息超过单次查询上限（9000 行）被截断，差异可能不完整");
+  }
+  if (left.dialect === "pg") {
+    // pgColumns 的 column_key 是空串：主键信息根本没取。宁可明说，也不静默漏报。
+    notes.push("PG 暂不比较主键（当前版本不读取 PG 的主键信息）");
+  }
+
+  const builtLeft = schemaDiff.buildSide({
+    columnRows: L.columnRows,
+    fkRows: L.fkRows,
+    indexRows: L.indexRows,
+    database: left.database,
+  });
+  const builtRight = schemaDiff.buildSide({
+    columnRows: R.columnRows,
+    fkRows: R.fkRows,
+    indexRows: R.indexRows,
+    database: right.database,
+  });
+
+  const { summary, tables } = schemaDiff.diffSides(builtLeft, builtRight, coverage);
+
+  return {
+    left: sideInfo(left, builtLeft),
+    right: sideInfo(right, builtRight),
+    summary,
+    tables,
+    truncated: L.truncated || R.truncated,
+    coverage,
+    notes,
+  };
+}
+
+/** 解析并校验一侧的选择。库名对 MySQL/PG 必填 —— 空库名会静默得到空差异。 */
+async function resolveDiffSide(raw, label) {
+  if (!raw || typeof raw !== "object" || !raw.connectionId) {
+    throw new Error(`${label}侧没有选择连接`);
+  }
+  let id;
+  let dialect;
+  let dbType;
+  try {
+    ({ id, dialect, dbType } = await connectionDialect(raw.connectionId));
+  } catch (e) {
+    // 引擎的「找不到连接」只给连接 id，不说是哪一侧 —— 两侧都可能选错，必须带上侧别
+    throw new Error(`${label}侧：${String(e?.message || e)}`);
+  }
+  if (!dialect) {
+    throw new Error(`${label}侧：数据库类型 ${JSON.stringify(dbType)} 暂不支持结构对比`);
+  }
+  const database =
+    raw.database === null || raw.database === undefined || String(raw.database).trim() === ""
+      ? null
+      : String(raw.database);
+  if (!database && (dialect === "mysql" || dialect === "pg")) {
+    throw new Error(`${label}侧没有选择数据库`);
+  }
+  return { connectionId: id, database, dialect, dbType };
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -1416,6 +1543,21 @@ async function handle(req, res) {
     }
   }
 
+  // ── 结构对比：两侧元数据 → 差异（spec D1~D8）──
+  if (url.pathname === "/api/schema-diff" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const left = await resolveDiffSide(a?.left, "左");
+      const right = await resolveDiffSide(a?.right, "右");
+      const pair = schemaDiff.checkPair(left, right);
+      if (!pair.ok) throw new Error(pair.error);
+      const diff = await buildSchemaDiff({ left, right, channelOf: erQueryChannel });
+      return json(res, 200, { ok: true, diff });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
   // ── 执行计划：校验 → 方言 → 发 EXPLAIN → 解析成统一树（spec D6）──
   if (url.pathname === "/api/explain" && req.method === "POST") {
     try {
@@ -1561,7 +1703,7 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
   // 不监听端口、不打印 PLUGIN_PORT；由测试自己 listen 到随机端口，
   // 并且可以直接替换 dbx，让「引擎」返回白名单外的行
   // （翻页取全这条只能在进程内模拟超过 9000 行的结果）。
-  module.exports = { handle, dbx, TOOLS, fetchAllRows, buildErGraph };
+  module.exports = { handle, dbx, TOOLS, fetchAllRows, buildErGraph, buildSchemaDiff };
 }
 
 /** 进程内测试：监听随机端口并 resolve 端口号。 */

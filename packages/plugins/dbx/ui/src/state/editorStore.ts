@@ -3,8 +3,8 @@ import { create } from "zustand";
 /** 编辑器方言。与后端 `dbx_query_panel` 的 dialectOf 保持同一套取值。 */
 export type Dialect = "mysql" | "pg" | "sqlite" | null;
 
-/** 标签种类：SQL 编辑器 / ER 图（规格 D2）。 */
-export type EditorTabKind = "sql" | "er";
+/** 标签种类：SQL 编辑器 / ER 图 / 结构对比。 */
+export type EditorTabKind = "sql" | "er" | "diff";
 
 export interface EditorTab {
   id: string;
@@ -16,11 +16,14 @@ export interface EditorTab {
   /** 该标签绑定的连接与库 —— 多标签的意义就在这里：一个标签对着一个库。 */
   connectionId: string | null;
   database: string | null;
+  /** 仅对比标签用：右侧的库（左侧沿用 connectionId / database）。 */
+  rightConnectionId: string | null;
+  rightDatabase: string | null;
 }
 
 let seq = 0;
 
-const TITLE_PREFIX: Record<EditorTabKind, string> = { sql: "查询", er: "ER 图" };
+const TITLE_PREFIX: Record<EditorTabKind, string> = { sql: "查询", er: "ER 图", diff: "对比" };
 
 /**
  * 自动编号：取同种标签里「当前最大编号 + 1」，避免关闭后再新建时撞名。
@@ -44,6 +47,8 @@ function newTab(kind: EditorTabKind, index: number): EditorTab {
     sql: "",
     connectionId: null,
     database: null,
+    rightConnectionId: null,
+    rightDatabase: null,
   };
 }
 
@@ -67,6 +72,8 @@ interface EditorState {
    * 全部一起改等于所有标签永远同步，那多标签就没意义了。
    */
   bindConnection: (connectionId: string | null, database: string | null) => void;
+  /** 对比标签的右侧（同样只改当前标签）。 */
+  bindRight: (connectionId: string | null, database: string | null) => void;
   active: () => EditorTab | undefined;
 }
 
@@ -88,14 +95,21 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const { tabs, activeId } = get();
       if (tabs.length === 1) {
         // 最后一个标签不真关，只清空 —— 面板永远得有一个编辑区。
-        // ER 标签的「清空」就是收掉图（位置已按连接+库持久化，重开还在）。
+        // ER / 对比标签的「清空」就是收掉内容：换回同 id 的 SQL 标签（id 不变 →
+        // 选中项跟着走），并把只有对比标签才用的右侧选择清掉。
         const only = tabs[0];
         set({
           tabs: [
-            only.kind === "er"
-              ? // 只剩一个 ER 标签时别让编辑区空掉：换回同 id 的 SQL 标签（id 不变 → 选中项跟着走）
-                { ...only, kind: "sql", title: `查询 ${nextIndex("sql", tabs)}`, sql: "" }
-              : { ...only, sql: "" },
+            only.kind === "sql"
+              ? { ...only, sql: "" }
+              : {
+                  ...only,
+                  kind: "sql",
+                  title: `查询 ${nextIndex("sql", tabs)}`,
+                  sql: "",
+                  rightConnectionId: null,
+                  rightDatabase: null,
+                },
           ],
         });
         return;
@@ -118,9 +132,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
     loadIntoActive: (sql) => {
       const { activeId, tabs } = get();
       const cur = tabs.find((t) => t.id === activeId);
-      // ER 标签没有编辑器：SQL 塞进去等于写进一个看不见的地方。
-      // 这时新开一个 SQL 标签承接（在 ER 标签上从历史填回就会撞上）。
-      if (cur?.kind === "er") {
+      // ER / 对比标签没有编辑器：SQL 塞进去等于写进一个看不见的地方。
+      // 这时新开一个 SQL 标签承接（在 ER/对比标签上从历史/表树填回就会撞上）。
+      if (cur && cur.kind !== "sql") {
         get().addTab({ sql, connectionId: cur.connectionId, database: cur.database });
         return;
       }
@@ -131,6 +145,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((s) => ({
         tabs: s.tabs.map((t) =>
           t.id === s.activeId ? { ...t, connectionId, database } : t,
+        ),
+      })),
+
+    bindRight: (connectionId, database) =>
+      set((s) => ({
+        tabs: s.tabs.map((t) =>
+          t.id === s.activeId ? { ...t, rightConnectionId: connectionId, rightDatabase: database } : t,
         ),
       })),
 

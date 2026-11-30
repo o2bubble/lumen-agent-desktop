@@ -2,11 +2,11 @@
 //
 // 输入是三条批量 SQL 的行数组。列顺序契约见 er-sql.cjs（ticket 01），
 // 改那边的列顺序要同步改这里：
-//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk?, schema?]
+//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk, schema, default]
 //   fks:     [table_name, column_name, ref_schema, ref_table, ref_column, constraint_name, ordinal]
 //   indexes: [table_name, index_name, non_unique, column_name, seq]
-// 列行的第 6 位（pk 序号，sqlite 的 p.pk）与第 7 位（schema，可选）都是
-// 可选的；位置保持在后段，不影响前 5 列。
+// 后三位（pk / schema / default）历史上是可选追加位：老形状的短行读出来是
+// undefined，按空串/null 处理，不影响前 5 列。
 //
 // 规则照搬引擎 dbx-core/src/data/docs/relations.rs（spec D1c 三条）：
 //  1. 基数：外键列唯一（单列主键 / 单列唯一索引）→ 1:1，否则 N:1
@@ -18,7 +18,7 @@
 
 "use strict";
 
-const COLS = { table: 0, column: 1, type: 2, nullable: 3, key: 4, pk: 5, schema: 6 };
+const COLS = { table: 0, column: 1, type: 2, nullable: 3, key: 4, pk: 5, schema: 6, default: 7 };
 const FKS = {
   table: 0,
   column: 1,
@@ -212,4 +212,5 @@ function buildGraph({ columnRows = [], fkRows = [], indexRows = [] } = {}) {
   return { tables: outTables, edges, skippedTables: skipped.size };
 }
 
-module.exports = { buildGraph };
+// 导出给 lib/schema-diff.cjs：可空性/唯一性只允许有一套解析规则，两处各写一份必然漂移。
+module.exports = { buildGraph, isNullable, isNonUnique };

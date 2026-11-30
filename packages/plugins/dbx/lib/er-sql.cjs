@@ -6,10 +6,13 @@
 // ## 列顺序是 buildGraph 的契约
 //
 // 下游 lib/er-graph.cjs 按**下标**读行，不认列名。改这里的列顺序必须同步改 02：
-//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk?]
+//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk, schema, column_default]
 //   fks:     [table_name, column_name, ref_schema, ref_table, ref_column, constraint_name, ordinal]
 //   indexes: [table_name, index_name, non_unique, column_name, seq]
 // 列顺序错了不会报错，只会让外键名读成 schema —— 静默串列最难查。
+//
+// 三种方言的 columns 统一 8 列（2026-11-30，schema-diff 轮）：SQLite 原本只有 6 列，
+// 直接追加默认值会让第 7 位被读成 schema（外键边全丢），所以它也补一个空串占位。
 //⚠️ 这条契约由 lib/er-contract.test.mjs 跨文件钉住（SQL 输出列数/列序 ↔ buildGraph）。
 //
 // ## 引擎不支持参数化查询
@@ -38,6 +41,9 @@ function dialectOf(dialect) {
   return DIALECTS[dialect.trim().toLowerCase()] || null;
 }
 
+// 列行的 `is_nullable` 必须是 YES/NO 字符串（或可被 buildGraph 的 isNullable 读懂的
+// 同义值）—— 不要输出 0/1 的布尔标记：isNullable 把 "1" 当「可空」。
+//
 // 库名是**字符串字面量**（WHERE TABLE_SCHEMA = '...'），不是标识符：
 // 按单引号翻倍（与 sql-escape 的 sqlLiteral 同规则），不套反引号/双引号。
 function lit(s) {
@@ -60,7 +66,7 @@ function mysqlColumns(db) {
   // MySQL 主键靠第 5 列 COLUMN_KEY='PRI' 判定，所以第 6 列空着即可。
   return (
     "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, " +
-    "NULL AS pk, TABLE_SCHEMA AS table_schema " +
+    "NULL AS pk, TABLE_SCHEMA AS table_schema, COLUMN_DEFAULT AS column_default " +
     "FROM information_schema.COLUMNS " +
     `WHERE TABLE_SCHEMA = ${lit(db)} ` +
     "ORDER BY TABLE_NAME, ORDINAL_POSITION"
@@ -92,10 +98,26 @@ function mysqlIndexes(db) {
 // 按名过滤会漏表（spec 实测 SQL 同样没有库名条件）。三个函数的 db 参数不参与拼接。
 //
 // 列 SQL 多一个 p.pk（第 6 列）：buildGraph 把 pk>0 也当主键。
+//
+// ⚠️ `p."notnull"` 是 0/1 数字，而 buildGraph 的 isNullable 把 "1" 读成「可空」
+// —— 直接输出会把 SQLite 的 NOT NULL 列全判反（2026-11-30 实测，ER 提示里
+// 永远不出现 NOT NULL）。这里转成与 MySQL/PG 同义的 YES/NO。
+//
+// 额外的 rowid 别名规则（SQLite 文档）：`INTEGER PRIMARY KEY` 是 rowid 的别名，
+// 实际不可空，但 `notnull` 仍报 0。只认「单列主键 + 类型恰好是 INTEGER」这一种
+// —— 复合主键的首列、`TEXT PRIMARY KEY`（SQLite 允许其为 NULL）都不能算。
+//
+// 第 7 列给空串 schema 占位：SQLite 没有 schema，但 buildGraph 的 COLS.schema
+// 是固定下标 6，不占位就会把第 8 列的默认值读成 schema。
 function sqliteColumns() {
   return (
     'SELECT m.name AS table_name, p.name AS column_name, p.type AS column_type, ' +
-    'p."notnull" AS not_null, \'\' AS column_key, p.pk AS pk ' +
+    'CASE WHEN p."notnull" = 1 THEN \'NO\' ' +
+    'WHEN p.pk = 1 AND upper(trim(p.type)) = \'INTEGER\' ' +
+    'AND (SELECT COUNT(*) FROM pragma_table_info(m.name) WHERE pk > 0) = 1 THEN \'NO\' ' +
+    'ELSE \'YES\' END AS is_nullable, ' +
+    '\'\' AS column_key, p.pk AS pk, \'\' AS table_schema, ' +
+    'p.dflt_value AS column_default ' +
     "FROM sqlite_master m JOIN pragma_table_info(m.name) p " +
     "WHERE m.type = 'table' " +
     "ORDER BY m.name, p.cid"
@@ -134,7 +156,7 @@ function pgColumns(db) {
     // 第 6/7 列同 MySQL：pk 占位 + table_schema（ref_schema 匹配要用）
     "SELECT table_name AS table_name, column_name AS column_name, " +
     "data_type AS column_type, is_nullable AS is_nullable, '' AS column_key, " +
-    "NULL AS pk, table_schema " +
+    "NULL AS pk, table_schema, column_default AS column_default " +
     "FROM information_schema.columns " +
     `WHERE table_schema = ${lit(db)} ` +
     "ORDER BY table_name, ordinal_position"

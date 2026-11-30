@@ -14,7 +14,7 @@
 //
 // ## 列位契约（以 er-graph.cjs 顶部注释为准）
 //
-//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk, schema]
+//   columns: [table_name, column_name, column_type, is_nullable, column_key, pk, schema, default]
 //   fks:     [table_name, column_name, ref_schema, ref_table, ref_column, constraint_name, ordinal]
 //   indexes: [table_name, index_name, non_unique, column_name, seq]
 //
@@ -33,12 +33,12 @@ const { buildGraph } = require("./er-graph.cjs");
 /**
  * 契约：er-graph.cjs 顶部注释 + 它的 COLS / FKS / IDXS 下标表。
  *
- * columns 的 schema（下标 6）是**可选**的：SQLite 压根没有 schema，只给 6 列，
- * 下标 6 读出来是 undefined → 空串。MySQL/PG 的 ref_schema 权威匹配必须有
- * schema，缺了就丢光边（真机 bug），所以它们必须是 7 列。
+ * columns 三种方言统一 8 列。历史上 SQLite 只有 6 列（无 schema），2026-11-30
+ * 加默认值时必须给它补一个 schema 空串占位，否则第 7 位会被读成 schema。
+ * MySQL/PG 的 ref_schema 权威匹配必须有真 schema，缺了就丢光边（真机 bug）。
  */
 const ARITY = {
-  columns: { mysql: 7, pg: 7, sqlite: 6 },
+  columns: { mysql: 8, pg: 8, sqlite: 8 },
   fks: { mysql: 7, pg: 7, sqlite: 7 },
   indexes: { mysql: 5, pg: 5, sqlite: 5 },
 };
@@ -121,11 +121,11 @@ const COLS_OF = { mysql: columnsSql, sqlite: columnsSql, pg: columnsSql };
 const itemsOf = (sql) => splitTopLevel(selectListOf(sql)).map((s) => s.trim());
 
 test("三种方言 columns 的列位对应 buildGraph 的 COLS 下标表", () => {
-  // 每方言第 0..5 列（第 6 列在 MySQL/PG 是 schema，单独断言）
+  // 每方言第 0..5 列 + 第 8 列（默认值）；第 7 列（schema）单独断言
   const expect = {
     mysql: [/\bTABLE_NAME$/i, /\bCOLUMN_NAME$/i, /\bCOLUMN_TYPE$/i, /\bIS_NULLABLE$/i, /\bCOLUMN_KEY$/i, /^NULL\s+AS\s+pk$/i],
     sqlite: [
-      /AS\s+table_name$/i, /AS\s+column_name$/i, /AS\s+column_type$/i, /AS\s+not_null$/i,
+      /AS\s+table_name$/i, /AS\s+column_name$/i, /AS\s+column_type$/i, /AS\s+is_nullable$/i,
       /AS\s+column_key$/i, /\bp\.pk\s+AS\s+pk$/i,
     ],
     pg: [
@@ -139,6 +139,7 @@ test("三种方言 columns 的列位对应 buildGraph 的 COLS 下标表", () =>
     expect[dialect].forEach((re, i) => {
       assert.match(items[i], re, `${dialect} columns 第 ${i + 1} 列（下标 ${i}）不对：${items[i]}`);
     });
+    assert.match(items[7], /AS\s+column_default$/i, `${dialect} columns 第 8 列（下标 7）应是默认值`);
   }
 });
 
@@ -148,10 +149,23 @@ test("MySQL / PG 的 columns 第 7 列（下标 6）是 schema —— 没有它 
   assert.match(itemsOf(columnsSql("pg", DB))[6], /^table_schema$/i);
 });
 
-test("SQLite 的 columns 只有 6 列（下标 6 缺省 = schema 空串，buildGraph 允许可选）", () => {
+test("SQLite 的 columns 第 7 列（下标 6）必须是 schema 空串占位 —— 不能被默认值占位", () => {
   // SQLite 没有 schema：ref_schema 恒 ''，未限定 schema 按「单处同名」匹配。
-  // 这里钉住「**不多不少** 6 列」—— 若改成 7 列，第 7 列必须真是 schema。
-  assert.equal(itemsOf(columnsSql("sqlite", DB)).length, 6);
+  // 但 buildGraph 的 COLS.schema 是固定下标 6 —— 直接在这里塞默认值，
+  // 会把每个默认值当成 schema，外键边全丢（这正是加这一列时最容易犯的错）。
+  const items = itemsOf(columnsSql("sqlite", DB));
+  assert.equal(items.length, 8);
+  assert.match(items[6], /^''\s+AS\s+table_schema$/i);
+  assert.match(items[7], /AS\s+column_default$/i);
+});
+
+test("SQLite 的 is_nullable 是 CASE 出来的 YES/NO —— 不能直接输出 notnull 的 0/1", () => {
+  // 2026-11-30 实测：p."notnull" 返回 1，而 buildGraph 的 isNullable 把 "1"
+  // 当「可空」→ SQLite 的 NOT NULL 列全被判反（ER 提示里永远没有 NOT NULL）。
+  const sql = columnsSql("sqlite", DB);
+  assert.match(sql, /p\."notnull"\s*=\s*1\s+THEN\s+'NO'/i);
+  assert.match(sql, /AS\s+is_nullable/i);
+  assert.doesNotMatch(sql, /AS\s+not_null$/i);
 });
 
 test("三种方言 fks 的列位对应 buildGraph 的 FKS 下标表", () => {
@@ -201,14 +215,11 @@ test("三种方言 indexes 的列位对应 buildGraph 的 IDXS 下标表", () =>
 const SCHEMA_OF = { mysql: "shop", pg: "shop", sqlite: "" };   // 列行第 7 列
 const REF_SCHEMA_OF = { mysql: "shop", pg: "shop", sqlite: "" }; // 外键行第 3 列
 
-/** 每方言按 SQL 列序造的一行 columns。 */
+/** 每方言按 SQL 列序造的一行 columns（统一 8 列）。 */
 function columnRow(dialect, table, column, opts = {}) {
-  const { type = "int", nullable = "NO", key = "", pk = 1 } = opts;
-  // [table, column, type, nullable, key, pk, schema]
-  // SQLite 不给第 7 列（SQL 只有 6 列），其余给 schema。
-  const row = [table, column, type, nullable, key, pk];
-  if (dialect !== "sqlite") row.push(SCHEMA_OF[dialect]);
-  return row;
+  const { type = "int", nullable = "NO", key = "", pk = 1, dflt = null } = opts;
+  // [table, column, type, nullable, key, pk, schema, default]
+  return [table, column, type, nullable, key, pk, SCHEMA_OF[dialect], dflt];
 }
 
 /** 每方言按 SQL 列序造的一行 fks。 */
@@ -263,8 +274,8 @@ for (const dialect of DIALECTS) {
   });
 
   test(`${dialect}：schema 缺失（第 7 列没给）→ 边被丢，计入 skippedTables`, () => {
-    // 这一条把「列缺 schema 位」那个真 bug 钉成回归：把 SQL 改回 6 列
-    // 时，host 侧同样会拿不到 schema，边全丢。
+    // 把「列缺 schema 位」那个真 bug 钉成回归：短行（6 列）时 MySQL/PG
+    // 拿不到 schema，边全丢；SQLite 的 ref_schema 本就为 ''，不受影响。
     const columnRows = [
       ["users", "id", "int", "NO", "", 1], // 少了第 7 列 schema
       ["orders", "id", "int", "NO", "", 1],
@@ -283,6 +294,24 @@ for (const dialect of DIALECTS) {
     }
   });
 }
+
+// ── 4. SQLite 的可空性：SQL 造出的 YES/NO 必须被 buildGraph 正确解读 ──
+//
+// SQL 侧改了 CASE，但如果 buildGraph 的 isNullable 又把 "NO" 读错，问题只是
+// 从「SQL 错」搬到「解析错」。这一条把两端连起来。
+test("SQLite：is_nullable=NO 的列经 buildGraph 后 nullable === false", () => {
+  const g = buildGraph({
+    columnRows: [
+      columnRow("sqlite", "a", "id", { nullable: "NO", pk: 1 }),
+      columnRow("sqlite", "a", "note", { nullable: "YES", pk: 0 }),
+    ],
+    fkRows: [],
+    indexRows: [],
+  });
+  const t = g.tables.find((x) => x.name === "a");
+  assert.equal(t.columns.find((c) => c.name === "id").nullable, false, "NOT NULL 列必须是不可空");
+  assert.equal(t.columns.find((c) => c.name === "note").nullable, true);
+});
 
 // ── 工具 ──────────────────────────────────────────────────────────
 function splitTopLevel(s) {

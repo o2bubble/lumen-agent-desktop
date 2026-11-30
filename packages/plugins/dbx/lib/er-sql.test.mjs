@@ -65,7 +65,7 @@ test("MySQL / PG 中库名两端加单引号；库名自带单引号时翻倍（
 // REFERENCED_TABLE_SCHEMA（spec D1c 规则 2）。少了它，MySQL/PG 的每一条边都会
 // 被判成「目标 schema 不存在」而丢弃 —— 2026-11-27 真机验收抓到的正是这个：
 // SQLite（ref_schema 恒为 ''）正常，MySQL 却返回 0 条边。
-test("MySQL columnsSql：7 列，且必须带 schema（否则 ref_schema 匹配不上，边全丢）", () => {
+test("MySQL columnsSql：8 列，且必须带 schema（否则 ref_schema 匹配不上，边全丢）", () => {
   const sql = flat(columnsSql("mysql", { database: "web_support" }));
   assert.ok(
     sql.startsWith(
@@ -73,6 +73,8 @@ test("MySQL columnsSql：7 列，且必须带 schema（否则 ref_schema 匹配�
     ),
     sql,
   );
+  // 第 8 列：默认值（schema-diff 轮追加；ER 不读它）
+  assert.ok(sql.includes("COLUMN_DEFAULT AS column_default"), sql);
   assert.ok(sql.includes("FROM information_schema.COLUMNS"), sql);
   assert.ok(sql.includes("WHERE TABLE_SCHEMA = 'web_support'"), sql);
   assert.ok(sql.includes("ORDER BY TABLE_NAME, ORDINAL_POSITION"), sql);
@@ -115,24 +117,77 @@ test("MySQL indexesSql：输出列顺序 = table, index, non_unique, column, seq
   assert.ok(!/\bINDEX_NAME\s*(<>|!=|NOT IN)/i.test(sql), "不应过滤掉 PRIMARY 索引：" + sql);
 });
 
-// ── SQLite：列 SQL 输出 6 列（多一个 pk 序号，buildGraph 第 6 位读它）──
-test("SQLite columnsSql：输出 table, column, type, notnull, column_key, pk 六列，用 pragma 扫全库", () => {
+// ── SQLite：列 SQL 输出 8 列（与 MySQL/PG 同形，buildGraph 按同一套下标读）──
+test("SQLite columnsSql：8 列，可空性转成 YES/NO，schema 空串占位，末尾带默认值", () => {
   const sql = flat(columnsSql("sqlite", { database: "main" }));
-  // 第 4 列 notnull（buildGraph 按 YES/NO 那套判可空，SQLite 是 0/1 —— buildGraph 已兼容）
   assert.ok(sql.includes("p.name AS column_name"), sql);
   assert.ok(sql.includes("p.type AS column_type"), sql);
-  assert.ok(sql.includes('p."notnull" AS not_null'), sql);
+  // 2026-11-30：p."notnull" 是 0/1，直接输出会被 buildGraph 判反 → 转 YES/NO
+  assert.ok(sql.includes('AS is_nullable'), sql);
+  assert.ok(sql.includes('p."notnull" = 1'), sql);
+  // INTEGER PRIMARY KEY 是 rowid 别名：notnull 报 0 但实际不可空
+  assert.ok(sql.includes("upper(trim(p.type)) = 'INTEGER'"), sql);
+  assert.ok(!sql.includes("AS not_null"), "不能再输出 not_null（0/1 语义与 buildGraph 相反）");
   assert.ok(sql.includes("p.pk AS pk"), sql);
+  // 第 7 列 schema 空串占位：不占位的话第 8 列的默认值会被读成 schema
+  assert.ok(sql.includes("'' AS table_schema"), sql);
+  assert.ok(sql.includes("p.dflt_value AS column_default"), sql);
   assert.ok(sql.includes("sqlite_master"), sql);
   assert.ok(sql.includes("pragma_table_info"), sql);
   assert.ok(sql.includes("m.type = 'table'"), sql);
   assert.ok(sql.includes("ORDER BY m.name, p.cid"), sql);
-  // 第 6 列 pk 必须排在 column_key 之后（契约位置在后段）
-  const selectList = sql.slice(0, sql.indexOf(" FROM "));
-  assert.ok(
-    selectList.indexOf("not_null") < selectList.indexOf("pk AS"),
-    "pk 应在 not_null 之后",
-  );
+  // 列位契约（在整句上按出现顺序核；列序的严格校验在 er-contract.test.mjs ——
+  // 那里有按括号深度切的 SELECT 列表解析器，这里只做冒烟）
+  assert.ok(sql.indexOf("AS is_nullable") < sql.indexOf("AS column_key"), "is_nullable 应在 column_key 之前");
+  assert.ok(sql.indexOf("AS column_key") < sql.indexOf("AS pk"), "pk 应在 column_key 之后");
+  assert.ok(sql.indexOf("AS table_schema") < sql.indexOf("AS column_default"), "default 应在 schema 之后");
+});
+
+// ── SQLite 的列 SQL 必须**真跑一遍**：YES/NO、schema 占位、默认值 ──────
+//
+// 字符串断言只能证明「写了那几句」，证明不了它跑出来是什么。这一条把 SQL
+// 交给真实 SQLite 执行，按列位读回来看语义 —— 2026-11-30 的 NOT NULL 判反
+// 就是只能靠真跑才看得出来的那类问题（0/1 与 YES/NO 的字面值看起来都正常）。
+test("SQLite columnsSql 真跑：可空性/主键/默认值/schema 占位都对", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE a (
+        id INTEGER PRIMARY KEY,          -- rowid 别名：notnull=0 但实际不可空
+        name TEXT NOT NULL,
+        note TEXT,
+        n INTEGER NOT NULL DEFAULT 0,
+        s TEXT DEFAULT 'x''y'
+      );
+      CREATE TABLE d (t TEXT PRIMARY KEY, v TEXT);   -- TEXT 主键允许 NULL
+      CREATE TABLE e (k INTEGER, v TEXT, PRIMARY KEY (k));  -- 单列非 rowid 别名？仍 INTEGER
+    `);
+    // 引擎/契约都按**下标**读行 —— 这里也用数组模式取，跟真实链路一致
+    const stmt = db.prepare(columnsSql("sqlite", { database: "main" }));
+    stmt.setReturnArrays(true);
+    const rows = stmt.all();
+    const idx = (t, c) => rows.findIndex((r) => r[0] === t && r[1] === c);
+    const row = (t, c) => rows[idx(t, c)];
+
+    // 8 列，且第 7 位（下标 6）是空串 schema —— 不是默认值
+    assert.equal(rows[0].length, 8);
+    assert.equal(row("a", "id")[6], "", "schema 位必须是空串占位");
+    assert.equal(row("a", "n")[7], "0", "第 8 列是默认值");
+
+    // 可空性：YES/NO 字符串，且语义正确
+    assert.equal(row("a", "id")[3], "NO", "INTEGER PRIMARY KEY 是 rowid 别名 → 不可空");
+    assert.equal(row("a", "name")[3], "NO", "NOT NULL");
+    assert.equal(row("a", "note")[3], "YES", "没有 NOT NULL → 可空");
+    assert.equal(row("a", "n")[3], "NO");
+    assert.equal(row("d", "t")[3], "YES", "TEXT PRIMARY KEY 在 SQLite 里允许 NULL —— 不能被 rowid 规则误伤");
+
+    // 主键位（第 6 列 = pk 序号）
+    assert.equal(row("a", "id")[5], 1);
+    assert.equal(row("a", "note")[5], 0);
+  } finally {
+    db.close();
+  }
 });
 
 // ── SQLite：外键 SQL 没有 schema，用 '' 占位保持 7 列 ────────────────

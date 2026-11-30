@@ -9,19 +9,11 @@ import { PlanView } from "./components/plan/PlanView";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ErPane } from "./components/ErPane";
+import { DiffPane } from "./components/DiffPane";
 import { TabBar } from "./components/TabBar";
 import { ResultPane } from "./components/ResultPane";
 import { HistoryPanel } from "./components/HistoryPanel";
-
-/** 连接类型 → 编辑器方言。与服务端 dialectOf 同一套归类。 */
-function dialectOf(dbType: string | undefined | null): "mysql" | "pg" | "sqlite" | null {
-  if (!dbType) return null;
-  const t = dbType.toLowerCase();
-  if (["mysql", "mariadb", "tidb", "oceanbase"].some((x) => t.includes(x))) return "mysql";
-  if (["postgres", "opengauss", "gaussdb", "cockroach"].some((x) => t.includes(x))) return "pg";
-  if (t.includes("sqlite")) return "sqlite";
-  return null;
-}
+import { dialectOf } from "./lib/dialect";
 
 /**
  * 应用外壳：三栏。
@@ -47,6 +39,7 @@ export function App() {
   const activeId = useEditorStore((s) => s.activeId);
   const setSql = useEditorStore((s) => s.setSql);
   const bindConnection = useEditorStore((s) => s.bindConnection);
+  const bindRight = useEditorStore((s) => s.bindRight);
   const addTab = useEditorStore((s) => s.addTab);
 
   const runQuery = useResultStore((s) => s.run);
@@ -81,10 +74,10 @@ export function App() {
   // **不自动执行**：自动跑会让人来不及看清将要执行什么。
   useEffect(() => {
     if (!pendingSql) return;
-    if (active && active.kind === "er") {
-      // 当前停在 ER 标签上（多半是刚从图里点表名回来）：
-      // 开一个 SQL 标签承接这条查询，并绑定**来源**（连接+库）——
-      // 库可能是 ER 标签自己绑的，和侧栏当前选中的不一定一样。
+    if (active && active.kind !== "sql") {
+      // 当前停在 ER / 对比标签上（没有编辑器）：开一个 SQL 标签承接这条查询，
+      // 并绑定**来源**（连接+库）—— 库可能是那个标签自己绑的，
+      // 和侧栏当前选中的不一定一样。
       addTab({
         sql: pendingSql,
         connectionId: openedTable?.connectionId ?? currentId,
@@ -185,6 +178,20 @@ export function App() {
         >
           ER 图
         </button>
+        <button
+          onClick={() => {
+            // 左侧默认用侧栏当前的连接+库；右侧留空由用户选（不猜该比谁）
+            addTab({
+              kind: "diff",
+              connectionId: currentId,
+              database: currentDb,
+            });
+          }}
+          disabled={!currentId}
+          title={!currentId ? "先选一个连接" : "对比两个库的表结构"}
+        >
+          结构对比
+        </button>
         <span style={{ flex: 1 }} />
         <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
           <span
@@ -210,9 +217,19 @@ export function App() {
         <Sidebar />
 
         <main className="pane pane-editor">
-          {active?.kind === "er" ? (
+          {active && active.kind !== "sql" ? (
             <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
               <TabBar />
+              {active.kind === "diff" ? (
+                <DiffPane
+                  leftConnectionId={active.connectionId}
+                  leftDatabase={active.database}
+                  rightConnectionId={active.rightConnectionId}
+                  rightDatabase={active.rightDatabase}
+                  onLeft={(connectionId, database) => bindConnection(connectionId, database)}
+                  onRight={(connectionId, database) => bindRight(connectionId, database)}
+                />
+              ) : (
               <ErPane
                 // 标签自己绑死连接+库；没绑（旧标签/新建的空 ER 标签）时用侧栏当前的
                 connectionId={active.connectionId ?? currentId}
@@ -234,6 +251,7 @@ export function App() {
                   })();
                 }}
               />
+              )}
             </div>
           ) : (
             <QueryEditorPane
