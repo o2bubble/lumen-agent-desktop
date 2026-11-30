@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useHostTheme } from "./theme";
 import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
-import { useResultStore } from "./state/resultStore";
+import { useResultStore, type RunOptions } from "./state/resultStore";
 import { useEditStore } from "./state/editStore";
 import { usePlanStore } from "./state/planStore";
 import { PlanView } from "./components/plan/PlanView";
@@ -45,6 +45,7 @@ export function App() {
 
   const runQuery = useResultStore((s) => s.run);
   const resultPhase = useResultStore((s) => s.phase);
+  const result = useResultStore((s) => s.result);
 
   const loadPlan = usePlanStore((s) => s.load);
   const resetPlan = usePlanStore((s) => s.reset);
@@ -264,10 +265,10 @@ export function App() {
               // 与下面 onRun/onExplain 取连接的判据同口径：标签自己绑的连接优先
               hasConnection={!!(active?.connectionId ?? currentId)}
               hint={currentId ? undefined : "先在上方选一个连接"}
-              onRun={(tabId, sql, selected) => {
+              onRun={(tabId, sql, selected, opts: RunOptions | undefined) => {
                 const text = (selected || sql).trim();
                 if (!text || !currentId) return;
-                void runQuery(currentId, text, currentDb);
+                void runQuery(currentId, text, currentDb, opts);
                 if (tabId === activeId) bindConnection(currentId, currentDb);
               }}
               onExplain={(tabId, sql, selected) => {
@@ -334,6 +335,11 @@ export function App() {
               </div>
             ) : plan ? (
               <PlanView plan={plan} />
+            ) : result?.kind === "script" ? (
+              // D7：执行计划只能针对单条语句。刚跑的是多语句脚本时，说清为什么不给计划
+              <div className="pane-placeholder">
+                执行计划只能针对单条语句；当前结果是脚本。请在编辑器里选中一条语句后再点「执行计划」。
+              </div>
             ) : (
               <div className="pane-placeholder">在上方点「执行计划」查看当前 SQL 的计划</div>
             )}

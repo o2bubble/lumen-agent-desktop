@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { post, get } from "../api/client";
+import type { ScriptResult } from "../types/script";
 
 /** 列定义。类型来自引擎（可为空，某些驱动不报）。 */
 export interface ResultColumn {
@@ -35,7 +36,16 @@ export interface MessageResult {
   elapsedMs?: number;
 }
 
-export type QueryResult = TableResult | MessageResult;
+/** 多语句（或走 batch）的结构化结果：每条语句一个 StatementResult。 */
+export type { ScriptResult } from "../types/script";
+
+export type QueryResult = TableResult | MessageResult | ScriptResult;
+
+/** 执行选项。「出错后继续」「包在事务里」任一为真时服务端改走 execute_batch（spec D1b）。 */
+export interface RunOptions {
+  continueOnError?: boolean;
+  useTransaction?: boolean;
+}
 
 /** 排序条件。服务端两种列引用都认，这里统一用列名。 */
 export interface SortSpec {
@@ -68,8 +78,19 @@ interface ResultState {
   /** 当前生效的排序与过滤 —— 翻页、清除都要带上它们。 */
   sort: SortSpec[];
   filters: FilterSpec[];
+  /** 脚本执行开关（用户偏好，跨结果保留）。默认都关 = 现行为。 */
+  continueOnError: boolean;
+  useTransaction: boolean;
 
-  run(connectionId: string, sql: string, database?: string | null): Promise<void>;
+  setContinueOnError(v: boolean): void;
+  setUseTransaction(v: boolean): void;
+
+  run(
+    connectionId: string,
+    sql: string,
+    database?: string | null,
+    opts?: RunOptions,
+  ): Promise<void>;
   gotoPage(page: number): Promise<void>;
   setPageSize(size: number): Promise<void>;
   setSort(sort: SortSpec[]): Promise<void>;
@@ -115,8 +136,17 @@ export const useResultStore = create<ResultState>((set, getState) => {
     error: null,
     sort: [],
     filters: [],
+    continueOnError: false,
+    useTransaction: false,
 
-    async run(connectionId, sql, database) {
+    setContinueOnError(v) {
+      set({ continueOnError: v });
+    },
+    setUseTransaction(v) {
+      set({ useTransaction: v });
+    },
+
+    async run(connectionId, sql, database, opts) {
       set({ phase: "running", error: null });
       try {
         const { sort, filters } = getState();
@@ -126,6 +156,9 @@ export const useResultStore = create<ResultState>((set, getState) => {
           database: database ?? undefined,
           sort: sort.length ? sort : undefined,
           filters: filters.length ? filters : undefined,
+          // 两个开关只影响「走哪条引擎 API」，缺省即现在的行为，逐字节不变
+          continueOnError: opts?.continueOnError || undefined,
+          useTransaction: opts?.useTransaction || undefined,
         });
         set({ result, phase: "done" });
       } catch (e) {
