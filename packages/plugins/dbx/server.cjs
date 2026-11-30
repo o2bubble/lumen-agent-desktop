@@ -27,6 +27,7 @@ const schemaDiff = require("./lib/schema-diff.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
+const importParse = require("./lib/import-parse.cjs");
 const { buildPageSql, buildCountSql } = require("./lib/page-sql.cjs");
 const {
   dialectOf,
@@ -968,6 +969,9 @@ async function tableSchema({ connectionId, database, schema, table }) {
       type,
       nullable: c.nullable !== false,
       key: c.key ?? "",
+      // 引擎的 `default` 原样透传（null = 无默认值）。导入用它区分
+      // 「NOT NULL 且**无**默认值」的必填列；引擎没给该字段时按「无默认值」。
+      hasDefault: c.default !== undefined && c.default !== null,
       editable: !NON_EDITABLE_TYPE_RE.test(type),
     };
   });
@@ -1174,6 +1178,193 @@ function buildExport(format, hit, table) {
     );
   }
   return toSqlInsert({ table: String(table || "query"), dialect, columns: hit.columns, rows: hit.rows });
+}
+
+// ── 导入（spec P3 / D6）──────────────────────────────────────────
+//
+// 预览与执行共用 `planImport`：解析 → 映射 → 转换 → 生成 INSERT。
+// 执行时**重新调用**它，不信任前端回传的转换结果 —— 中间被改过就危险
+// （文本是唯一真相源，前端只负责把文件内容读出来）。
+//
+// 事务：一次 `executeMutation`（= execute_batch + use_transaction），与单元格
+// 提交同一条路。**不做分批多事务** —— 那是多个事务，且显式 session 只在原生
+// MySQL 上可用，等于给导入加一个方言限制（D6）。
+//
+// 上限按**脚本字节数**（一行一个 INSERT，5 万行宽表很容易超过
+// `max_allowed_packet`）。超了在预览阶段就拒绝，不是导到一半才炸。
+
+const IMPORT_FORMATS = new Set(["csv", "json"]);
+
+/** SQL 脚本字节上限（8 MB）。 */
+const IMPORT_MAX_BYTES = 8 * 1024 * 1024;
+const byteLen = (s) => Buffer.byteLength(String(s || ""), "utf8");
+
+/** 人类可读的字节数（阻断原因里给用户看）。 */
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+/** 预览里最多回传多少行转换后的样本（spec P3：解析前 20 行）。 */
+const IMPORT_SAMPLE_ROWS = 20;
+
+/**
+ * 必填但文件没给的列：目标表 **NOT NULL、无默认值、非自增** 且没有被映射到的列。
+ *
+ * `INTEGER PRIMARY KEY`（SQLite 的 rowid 别名 / MySQL 的 AUTO_INCREMENT）引擎会报
+ * `nullable: true`，且自增列本就无需给值，所以主键列不算必填 —— 否则「文件不带 id」
+ * 这种最常见的情形会被误判为缺列。
+ */
+function findMissingRequired(columns, mappedTargets) {
+  const used = new Set(mappedTargets);
+  return columns
+    .filter((c) => !c.nullable && !c.hasDefault && c.key !== "PRI" && !used.has(c.name))
+    .map((c) => c.name);
+}
+
+/**
+ * 把导入行转成 INSERT 语句数组（经 `planChanges` 的 insert 路径，与单元格提交
+ * 同一套引号/字面量规则）。
+ *
+ * 只写**被映射到**的目标列：没映射的列交给数据库的 DEFAULT / NULL / 自增，
+ * 绝不替它拼一个 NULL（那会把 DEFAULT 冲掉）。
+ */
+function buildImportStatements({ table, dialect, columns, mapping, rows }) {
+  const hasType = new Set(columns.map((c) => c.name));
+  const colNames = [];
+  for (const t of mapping) {
+    if (t !== null && t !== undefined && hasType.has(t) && !colNames.includes(t)) colNames.push(t);
+  }
+  if (colNames.length === 0) throw new Error("没有任何列被映射到目标表，无法生成 INSERT");
+
+  // 把「按目标表列顺序摊开」的行改回「按映射到的目标列顺序」的值对象
+  const idxByTarget = new Map(columns.map((c, i) => [c.name, i]));
+  const changes = rows.map((convRow) => {
+    const values = {};
+    for (const name of colNames) values[name] = convRow[idxByTarget.get(name)];
+    return { kind: "insert", values };
+  });
+  return planChanges({ table: String(table), dialect, pk: [], changes });
+}
+
+/**
+ * 解析 → 映射 → 转换 → 生成语句。预览与执行都走它，保证两边必然一致。
+ *
+ * 返回 `{ headers, mapping, unmappedFileColumns, missingRequired, sampleRows,
+ * totalRows, failures, canExecute, blockingReason?, statementCount, scriptBytes, sql }`。
+ * 不写库、不执行；`canExecute: false` 时 `blockingReason` 说明原因。
+ */
+async function planImport({ connectionId, database, table, format, text }) {
+  if (!table) throw new Error("table 必填");
+  if (!connectionId) throw new Error("connectionId 必填");
+  const fmt = String(format || "").toLowerCase();
+  if (!IMPORT_FORMATS.has(fmt)) {
+    throw new Error(`不支持的导入格式 ${JSON.stringify(format)}（只接受 csv / json）`);
+  }
+  const src = typeof text === "string" ? text : "";
+
+  const schema = await tableSchema({ connectionId, database, table });
+  // 引擎对不存在的表返回空列而**不报错** —— 不显式拦下，就会被误读成「无列可插」
+  if (!schema.columns || schema.columns.length === 0) {
+    throw new Error(`表 ${JSON.stringify(table)} 不存在或没有可导入的列`);
+  }
+  const { dialect } = await connectionDialect(connectionId);
+  if (!dialect) throw new Error("当前数据库类型暂不支持导入（无法安全生成 INSERT）");
+
+  const parsed = fmt === "json" ? importParse.parseJson(src) : importParse.parseCsv(src);
+  const { mapping, unmappedFileColumns } = importParse.mapColumns({
+    headers: parsed.headers,
+    targetColumns: schema.columns,
+  });
+  const missingRequired = findMissingRequired(schema.columns, mapping.filter(Boolean));
+  const { rows, failures } = importParse.convertRows({
+    rows: parsed.rows,
+    mapping,
+    targetColumns: schema.columns,
+  });
+  // 「某文件列能不能转」按**文件列位置**判，不按目标列名 —— 两列映射到同一目标列时
+  // 按名字判会把两条文件列混成一条。
+  const failedCols = new Set(failures.map((f) => f.column));
+  const okByPosition = (i) => mapping[i] === null || !failedCols.has(mapping[i]);
+
+  // 阻断原因按「结构性 → 数据性 → 体积」的顺序，各自独立说明
+  const reasons = [];
+  if (parsed.errors.length > 0) reasons.push(`文件解析出错：${parsed.errors.slice(0, 3).join("；")}`);
+  if (missingRequired.length > 0) {
+    reasons.push(`目标表必填列（NOT NULL 且无默认值）文件里没有：${missingRequired.join("、")}`);
+  }
+  if (failures.length > 0) {
+    const head = failures
+      .slice(0, 5)
+      .map((f) => `第 ${f.row} 行「${f.column}」的值 ${JSON.stringify(f.value)} ${f.reason}`)
+      .join("；");
+    const more = failures.length > 5 ? `……共 ${failures.length} 处` : `共 ${failures.length} 处`;
+    reasons.push(`有值无法转换成目标列类型：${head}（${more}）`);
+  }
+
+  // 样本按**全部成功**的那几条数据行转换出来（不写库），预览给人看的是「将写入什么」
+  const sampleRows = [];
+  for (let r = 0; r < Math.min(rows.length, IMPORT_SAMPLE_ROWS); r++) {
+    const bad = failures.some((f) => f.row === r + 1);
+    if (bad) continue;
+    sampleRows.push(rows[r]);
+  }
+
+  let statements = [];
+  let sql = "";
+  if (reasons.length === 0 && rows.length > 0) {
+    // 体积预检放在生成之前：一行一个 INSERT，源文件约等于脚本体量。先按近似值
+    // 判上限，超了就报「请拆成多个文件」—— 否则会先撞上 planChanges 的条数上限，
+    // 用户拿到的是「请分批提交」，与真正的原因（文件太大）对不上。
+    const estimated = byteLen(src) + rows.length * 48;
+    if (estimated > IMPORT_MAX_BYTES) {
+      reasons.push(
+        `导入脚本约 ${fmtBytes(estimated)}，超过上限 ${fmtBytes(IMPORT_MAX_BYTES)}` +
+          `（一行一个 INSERT，宽表很容易超）。请拆成多个文件分别导入。`,
+      );
+    } else {
+      try {
+        statements = buildImportStatements({ table, dialect, columns: schema.columns, mapping, rows });
+        sql = statements.join("\n");
+      } catch (e) {
+        // 条数上限（MAX_CHANGES）也是「单次装不下」的一种：中转成体积原因
+        if (/最多提交|超过上限|分批/.test(String(e?.message))) reasons.push(`${e.message} 请拆成多个文件分别导入。`);
+        else throw e;
+      }
+    }
+  }
+  // 按**脚本字节数**再判一次精确值（估算可能低估转义后的体积）
+  if (reasons.length === 0 && sql && byteLen(sql) > IMPORT_MAX_BYTES) {
+    reasons.push(
+      `生成的 SQL 脚本 ${fmtBytes(byteLen(sql))}，超过上限 ${fmtBytes(IMPORT_MAX_BYTES)}` +
+        `（一行一个 INSERT，宽表很容易超）。请拆成多个文件分别导入。`,
+    );
+    statements = [];
+    sql = "";
+  }
+
+  const canExecute = reasons.length === 0;
+  return {
+    headers: parsed.headers,
+    mapping: parsed.headers.map((name, i) => ({
+      fileColumn: name,
+      targetColumn: mapping[i],
+      convertOk: okByPosition(i),
+    })),
+    unmappedFileColumns,
+    missingRequired,
+    sampleRows,
+    totalRows: rows.length,
+    failures,
+    canExecute,
+    ...(canExecute ? {} : { blockingReason: reasons.join("\n") }),
+    // 执行端内部用（sql 不进 preview 响应体，只作为同一份生成的语句）；
+    // 预览端可据 scriptBytes 展示规模
+    statementCount: statements.length,
+    scriptBytes: byteLen(sql),
+    sql,
+  };
 }
 
 // ── 查询历史（面板专用）──────────────────────────────────────────
@@ -1657,6 +1848,31 @@ function readBody(req) {
   });
 }
 
+/**
+ * 与 readBody 同，但超限时**不销毁连接**，而是返回 `{ tooLarge: true }`。
+ *
+ * 导入端点必须用它：正文上限是 8 MB 的**文件**字节数，JSON 封装后请求体略大，
+ * 若沿用 8 MB 的 body 上限就会在解析前被断开（客户端只看到 "socket hang up"），
+ * 用户拿不到「请拆成多个文件」的说明。这里把门放宽，真正的 8 MB 判定交给
+ * planImport 按脚本字节数算。全局 8 MB 上限保持不动（对其它端点不变）。
+ */
+function readBodyLoose(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) { resolve({ tooLarge: true }); req.resume(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => { if (size <= limit) resolve({ text: Buffer.concat(chunks).toString("utf8") }); });
+    req.on("error", reject);
+  });
+}
+
+/** 导入请求体的封装上限（文件正文 8 MB + JSON 转义/其它字段的余量）。 */
+const IMPORT_BODY_LIMIT = 16 * 1024 * 1024;
+
 async function handle(req, res) {
   const url = new URL(req.url, "http://localhost");
   if (req.method === "OPTIONS") return json(res, 204, {});
@@ -1909,6 +2125,70 @@ async function handle(req, res) {
       const a = JSON.parse(await readBody(req));
       const plan = await buildMutation(a);
       return json(res, 200, { ok: true, result: await executeMutation(a, plan) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 导入预览：解析 + 映射 + 转换 + 生成 SQL，不写库（spec P3）──
+  if (url.pathname === "/api/import/preview" && req.method === "POST") {
+    try {
+      const raw = await readBodyLoose(req, IMPORT_BODY_LIMIT);
+      if (raw.tooLarge) {
+        return json(res, 200, {
+          ok: true,
+          preview: {
+            headers: [], mapping: [], unmappedFileColumns: [], missingRequired: [],
+            sampleRows: [], totalRows: 0, failures: [],
+            canExecute: false,
+            blockingReason: `文件超过 ${fmtBytes(IMPORT_MAX_BYTES)} 上限，请拆成多个文件分别导入。`,
+            statementCount: 0, scriptBytes: 0,
+          },
+        });
+      }
+      const a = JSON.parse(raw.text);
+      const p = await planImport(a);
+      return json(res, 200, {
+        ok: true,
+        preview: {
+          headers: p.headers,
+          mapping: p.mapping,
+          unmappedFileColumns: p.unmappedFileColumns,
+          missingRequired: p.missingRequired,
+          sampleRows: p.sampleRows,
+          totalRows: p.totalRows,
+          failures: p.failures,
+          canExecute: p.canExecute,
+          ...(p.blockingReason ? { blockingReason: p.blockingReason } : {}),
+          statementCount: p.statementCount,
+          scriptBytes: p.scriptBytes,
+        },
+      });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 导入执行：**重新解析**（不信前端回传的转换结果）+ 一次事务（D6）──
+  if (url.pathname === "/api/import/execute" && req.method === "POST") {
+    try {
+      const raw = await readBodyLoose(req, IMPORT_BODY_LIMIT);
+      if (raw.tooLarge) {
+        return json(res, 200, { ok: false, error: `文件超过 ${fmtBytes(IMPORT_MAX_BYTES)} 上限，请拆成多个文件分别导入。` });
+      }
+      const a = JSON.parse(raw.text);
+      const p = await planImport(a);
+      if (!p.canExecute) {
+        // 与预览同一套判定：不放过「预览说不行、执行却照做」这条缝
+        return json(res, 200, { ok: false, error: p.blockingReason || "导入被拒绝" });
+      }
+      if (p.statementCount === 0) return json(res, 200, { ok: false, error: "文件里没有可导入的数据行" });
+      const { id, dialect } = await connectionDialect(a.connectionId);
+      const result = await executeMutation(
+        { database: a.database },
+        { id, dialect, statements: [], sql: p.sql },
+      );
+      return json(res, 200, { ok: true, affectedRows: result.affectedRows, elapsedMs: result.elapsedMs });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
