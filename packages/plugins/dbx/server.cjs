@@ -473,6 +473,10 @@ function pageView(cacheId, page, pageSize, view) {
   const start = p * size;
 
   return {
+    // ⚠️ 必须带 kind：`/api/query` 那边由 dbx_query_panel 加的同一个字段。
+    // 少了它，排序/翻页一次之后面板拿到的结果就没有 kind，
+    // 消费方若按 `kind === "table"` 判断（图表就是这样）会静默判成空结果。
+    kind: "table",
     cacheId,
     columns: hit.columns,
     rows: rows.slice(start, start + size),
@@ -628,8 +632,10 @@ const TOOLS = {
       name,
       type: qr.column_types?.[i] ?? null,
     }));
-    // dbType 记进缓存：导出 SQL 时按它定方言（见 buildExport）
-    const cacheId = cacheResult({ columns, rows: qr.rows, dbType });
+    // dbType 记进缓存：导出 SQL 时按它定方言（见 buildExport）。
+    // truncated 也记进来：图表拿全量行时要如实说明「这只是前 9000 行」——
+    // 它只在本次的返回值里出现，不存进缓存的话翻页/出图都会丢掉这个事实。
+    const cacheId = cacheResult({ columns, rows: qr.rows, dbType, truncated: !!qr.truncated });
 
     return {
       kind: "table",
@@ -1493,6 +1499,39 @@ async function handle(req, res) {
         filters: url.searchParams.get("filters"),
       };
       return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200, view) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // 图表用：**全量行**（不是一页）。与 /api/result-page 同一套排序过滤 ——
+  // 「表格显示什么，图就画什么」。用当前页画图会把第 1 页冒充全量，
+  // 那是最容易让人得出错误结论的一类误导。
+  if (url.pathname === "/api/result-data" && req.method === "GET") {
+    try {
+      const cacheId = url.searchParams.get("cacheId");
+      if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
+      const hit = resultCache.get(cacheId);
+      if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
+      hit.at = Date.now();
+      const { sort, filters } = parseView({
+        sort: url.searchParams.get("sort"),
+        filters: url.searchParams.get("filters"),
+      });
+      const rows = applyQueryView(hit.rows, hit.columns, { sort, filters });
+      return json(res, 200, {
+        ok: true,
+        result: {
+          // 与 /api/result-page 同一个概念（表格结果），字段形状必须一致
+          kind: "table",
+          cacheId,
+          columns: hit.columns,
+          rows,
+          totalRows: rows.length,
+          unfilteredRows: hit.rows.length,
+          truncated: !!hit.truncated,
+        },
+      });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }

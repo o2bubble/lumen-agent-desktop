@@ -6,6 +6,7 @@ import { useResultStore } from "./state/resultStore";
 import { useEditStore } from "./state/editStore";
 import { usePlanStore } from "./state/planStore";
 import { PlanView } from "./components/plan/PlanView";
+import { ChartView } from "./components/chart/ChartView";
 import { Sidebar } from "./components/Sidebar";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ErPane } from "./components/ErPane";
@@ -51,7 +52,7 @@ export function App() {
   const plan = usePlanStore((s) => s.plan);
   const planError = usePlanStore((s) => s.error);
   /** 结果区当前标签。执行查询**不**自动切走 —— 用户自己选。 */
-  const [resultTab, setResultTab] = useState<"result" | "plan">("result");
+  const [resultTab, setResultTab] = useState<"result" | "plan" | "chart">("result");
 
   const openedTable = useConnectionStore((s) => s.openedTable);
   const prepareEdit = useEditStore((s) => s.prepare);
@@ -282,10 +283,11 @@ export function App() {
 
         <section className="pane pane-result">
           <div className="pane-head" style={{ display: "flex", gap: 4, padding: 0 }}>
-            {/* 结果 / 执行计划 两个标签：不覆盖结果集（规格 D5） */}
+            {/* 结果 / 图表 / 执行计划：三者互不覆盖（规格 D5） */}
             {(
               [
                 ["result", "结果"],
+                ["chart", "图表"],
                 ["plan", "执行计划"],
               ] as const
             ).map(([id, label]) => (
@@ -319,6 +321,8 @@ export function App() {
                   if (sql) void runQuery(currentId, sql, currentDb);
                 }}
               />
+            ) : resultTab === "chart" ? (
+              <ChartView />
             ) : planPhase === "loading" ? (
               <div className="pane-placeholder">正在获取执行计划…</div>
             ) : planPhase === "error" ? (
