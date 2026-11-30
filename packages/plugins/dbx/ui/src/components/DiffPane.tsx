@@ -7,6 +7,9 @@ import { requiresDatabase } from "../lib/dialect";
 import { SidePicker } from "./diff/SidePicker";
 import { DiffTableList } from "./diff/DiffTableList";
 import { DiffTableDetail } from "./diff/DiffTableDetail";
+import { SyncDialog } from "./diff/SyncDialog";
+import { useSyncStore, type SyncParamsInput } from "../state/syncStore";
+import type { SyncDirection } from "../types/sync";
 import type { DiffCounts } from "../types/diff";
 
 function countsText(label: string, c: DiffCounts | null): string {
@@ -44,6 +47,44 @@ export function DiffPane(props: {
   const [onlyDiff, setOnlyDiff] = useState(true);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
+
+  // 结构同步（spec P0 / D1）。方向**默认不选**，用户显式点了才进对话框。
+  const resetSync = useSyncStore((s) => s.reset);
+  const [syncParams, setSyncParams] = useState<SyncParamsInput | null>(null);
+
+  // 是否有任何「只在一侧」的差异 —— 决定同步入口是否可点（否则没什么可补的）
+  const syncableCount = result
+    ? result.summary.tables.onlyLeft +
+      result.summary.tables.onlyRight +
+      (result.summary.columns?.onlyLeft ?? 0) +
+      (result.summary.columns?.onlyRight ?? 0) +
+      (result.summary.indexes?.onlyLeft ?? 0) +
+      (result.summary.indexes?.onlyRight ?? 0) +
+      (result.summary.foreignKeys?.onlyLeft ?? 0) +
+      (result.summary.foreignKeys?.onlyRight ?? 0)
+    : 0;
+
+  function startSync(direction: SyncDirection) {
+    setSyncParams({
+      direction,
+      left: { connectionId: leftConnectionId, database: leftDatabase },
+      right: { connectionId: rightConnectionId, database: rightDatabase },
+    });
+  }
+  function closeSync() {
+    setSyncParams(null);
+    resetSync();
+  }
+  function afterExecute() {
+    // 执行完（无论成败）自动重跑对比，让用户看到差异消失 / 部分补上
+    void load(
+      {
+        left: { connectionId: leftConnectionId, database: leftDatabase },
+        right: { connectionId: rightConnectionId, database: rightDatabase },
+      },
+      { force: true },
+    );
+  }
 
   const connOf = (id: string | null) => connections.find((c) => c.id === id) ?? null;
   const leftConn = connOf(leftConnectionId);
@@ -191,6 +232,34 @@ export function DiffPane(props: {
           <span className="dim">
             {result.left.database ?? "默认库"} ↔ {result.right.database ?? "默认库"}
           </span>
+          {/* 结构同步入口（D1：方向由用户显式选，默认都不选中）。
+              只对 MySQL 两侧可用；没有「只在一侧」的差异时禁用。 */}
+          <span className="diff-sync-actions">
+            <button
+              type="button"
+              disabled={!ready || syncableCount === 0}
+              title={
+                syncableCount === 0
+                  ? "两侧没有「只在一侧」的差异，无需同步"
+                  : "把右侧独有的表/列/索引/外键补到左侧"
+              }
+              onClick={() => startSync("rightToLeft")}
+            >
+              把右侧的补到左侧
+            </button>
+            <button
+              type="button"
+              disabled={!ready || syncableCount === 0}
+              title={
+                syncableCount === 0
+                  ? "两侧没有「只在一侧」的差异，无需同步"
+                  : "把左侧独有的表/列/索引/外键补到右侧"
+              }
+              onClick={() => startSync("leftToRight")}
+            >
+              把左侧的补到右侧
+            </button>
+          </span>
         </div>
       )}
 
@@ -248,6 +317,10 @@ export function DiffPane(props: {
           </div>
         )}
       </div>
+
+      {syncParams && (
+        <SyncDialog params={syncParams} onClose={closeSync} onExecuted={afterExecute} />
+      )}
     </div>
   );
 }
