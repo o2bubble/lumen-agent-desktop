@@ -130,6 +130,71 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   white-space: pre-wrap;
 }
 
+/* 截断横幅（spec P0）：警告色，用户一看到结果就该看到它 */
+.app-banner.warn {
+  color: var(--semantic-warning);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--semantic-warning) 14%, transparent);
+  border-bottom: 1px solid var(--border-light);
+}
+.trunc-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.trunc-banner-text.muted {
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+/* 模式标识常驻工具栏：本地（前 9000 行）/ 全表分页 */
+.result-toolbar .mode-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-medium);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.result-toolbar .mode-badge.paged {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.mode-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mode-notice .chip-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.semantic-diff summary {
+  cursor: pointer;
+}
+.semantic-diff ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.menu-blocked-hint {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.chart-blocked {
+  gap: 8px;
+  text-align: left;
+}
+
 .app-body {
   flex: 1;
   display: flex;

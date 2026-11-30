@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   useResultStore,
   type FilterOp,
@@ -11,6 +11,13 @@ import { CopyMenu, ExportMenu } from "./CopyExportMenus";
 import { ScriptResultView } from "./script/ScriptResultView";
 import { cellText, isNull, CELL_TRUNCATE } from "./resultCells";
 import { dialectOf as dialectOfCjs } from "../lib/clipboard-formats.cjs";
+import {
+  canOfferPaging,
+  shouldShowTruncationBanner,
+  pagedSortWarning,
+  SEMANTIC_DIFFERENCES,
+  exportBlockedReason,
+} from "../lib/page-mode.cjs";
 
 /** 单页行数选项。下限 20 是服务端的 clampPageSize 决定的。 */
 const PAGE_SIZES = [50, 100, 200, 500, 1000];
@@ -233,6 +240,48 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
 
   const hasView = sort.length > 0 || filters.length > 0;
 
+  // ── 数据来源模式（spec P0）：本地（前 9000 行）/ 全表分页 ──
+  const mode = result.mode ?? "local";
+  const isPaged = mode === "paged";
+  const paging = useResultStore((s) => s.paging);
+  const counting = useResultStore((s) => s.counting);
+  const countError = useResultStore((s) => s.countError);
+  const lastRun = useResultStore((s) => s.lastRun);
+  const enterPagedMode = useResultStore((s) => s.enterPagedMode);
+  const exitPagedMode = useResultStore((s) => s.exitPagedMode);
+  const countTotal = useResultStore((s) => s.countTotal);
+  const setBeforeModeChange = useResultStore((s) => s.setBeforeModeChange);
+
+  // 模式切换的一次性提示：3 秒后自动消失，也可手动关
+  const modeNotice = useResultStore((s) => s.modeNotice);
+  const dismissModeNotice = useResultStore((s) => s.dismissModeNotice);
+  useEffect(() => {
+    if (!modeNotice) return;
+    const t = setTimeout(() => dismissModeNotice(), 3000);
+    return () => clearTimeout(t);
+    // seq 让同一文案再次出现时也重新计时
+  }, [modeNotice?.seq, dismissModeNotice]);
+
+  const offerPaging = canOfferPaging(lastRun?.sql);
+  const showTruncBanner = shouldShowTruncationBanner(result, mode);
+  const sortWarning = pagedSortWarning(mode, sort);
+
+  // 切换模式会换成另一批行 → 未提交的单元格改动已不在可见行上，切换前放弃
+  useEffect(() => {
+    setBeforeModeChange(() => {
+      if (dirtyCount > 0) revertAll();
+    });
+    return () => setBeforeModeChange(null);
+  });
+
+  /** 翻页是否还能继续：分页模式总数未知时按「本页是否装满」判断。 */
+  const hasNext = isPaged
+    ? typeof result.totalPages === "number"
+      ? result.page < result.totalPages - 1
+      : result.rows.length >= result.pageSize
+    : typeof result.totalPages === "number" && result.page < result.totalPages - 1;
+  const hasPrev = result.page > 0;
+
   /**
    * 复制/导出的上下文。
    *
@@ -246,7 +295,7 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
   const copyCtx = {
     columns: result.columns,
     rows: effectiveRows,
-    cacheId: result.cacheId,
+    cacheId: result.cacheId ?? "",
     table: target?.table ?? null,
     dialect: target ? dialectOfCjs(connType) : null,
     pkCols: schema?.pk ?? [],
@@ -255,6 +304,19 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
   return (
     <>
       <div className="result-toolbar">
+        {/* 模式标识**常驻**：人随时要能看出排序过滤作用在哪（spec P0） */}
+        <span
+          className={isPaged ? "mode-badge paged" : "mode-badge"}
+          title={
+            isPaged
+              ? "排序、过滤、翻页都下推到数据库，作用于全表"
+              : result.truncated
+                ? "只取回了前 9000 行；排序与过滤只作用于这些行"
+                : "已取回全部结果，排序与过滤作用于全部行"
+          }
+        >
+          {isPaged ? "全表分页" : "本地（前 9000 行）"}
+        </span>
         <button onClick={() => setShowFilters((v) => !v)}>
           过滤{filters.length ? ` (${filters.length})` : ""}
         </button>
@@ -292,13 +354,45 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
         )}
 
         <CopyMenu ctx={copyCtx} />
-        <ExportMenu ctx={copyCtx} />
+        <ExportMenu
+          ctx={copyCtx}
+          // D7：分页模式下只拿得到当前页；**不给「导出当前页」**（最容易被当成导出全部）
+          blockedReason={exportBlockedReason(mode)}
+        />
         {selected.size > 0 && (
           <span className="rows-info" style={{ color: "var(--accent)" }}>
             已选 {selected.size} 行
           </span>
         )}
         <span style={{ flex: 1 }} />
+        {/* 模式切换按钮：只在可能是 SELECT 时给入口（spec P0 非 SELECT） */}
+        {offerPaging &&
+          (isPaged ? (
+            <button
+              onClick={() => void exitPagedMode()}
+              disabled={paging}
+              title="切回本地：只取回前 9000 行，排序过滤改回只作用于已取回的行"
+            >
+              切回本地模式
+            </button>
+          ) : (
+            <button
+              onClick={() => void enterPagedMode()}
+              disabled={paging}
+              title="排序、过滤、翻页都交给数据库，作用于全表；每次操作要一个往返"
+            >
+              {paging ? "查询中…" : "改用数据库分页"}
+            </button>
+          ))}
+        {isPaged && result.totalRows === null && (
+          <button
+            onClick={() => void countTotal()}
+            disabled={counting}
+            title="对全表执行 COUNT(*)，大表可能要几秒；不点就不会跑"
+          >
+            {counting ? "计算中…" : "算总数"}
+          </button>
+        )}
         <select
           value={result.pageSize}
           onChange={(e) => void setPageSize(Number(e.target.value))}
@@ -314,13 +408,58 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
 
       {showFilters && <FilterBar columns={result.columns} />}
 
-      {/* 作用域提示：排序过滤只作用于已取回的结果集，不是全表。
-          不说清楚会让人以为「筛了就是全表筛了」。 */}
-      {hasView && (
+      {/* ① 截断横幅：**不等用户操作**。本地模式下排序过滤只作用于前 N 行，
+          界面却按全表呈现 —— 不说清楚就是静默的错答案（spec P0）。 */}
+      {showTruncBanner && (
+        <div className="app-banner warn trunc-banner">
+          <span className="trunc-banner-text">
+            只取到了前 {result.rowCap ?? "—"} 行，<strong>排序与过滤对全表无效</strong>。
+          </span>
+          {offerPaging ? (
+            <button className="primary" disabled={paging} onClick={() => void enterPagedMode()}>
+              {paging ? "查询中…" : "改用数据库分页"}
+            </button>
+          ) : (
+            <span className="trunc-banner-text muted">
+              这条语句不是查询语句，无法分页；请在 SQL 里自己加 LIMIT。
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* 模式切换的一次性提示（自动消失 + 可手动关） */}
+      {modeNotice && (
+        <div className="result-scope-hint mode-notice">
+          {modeNotice.text}
+          <button className="chip-x" onClick={dismissModeNotice}>
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* ② 分页模式：没有排序键时 OFFSET 翻页可能重复/漏行 */}
+      {isPaged && sortWarning && <div className="result-scope-hint">{sortWarning}</div>}
+
+      {/* ③ 两种模式的语义差异：取舍不是 bug，但用户必须知道结果可能不同 */}
+      {isPaged && (
+        <details className="result-scope-hint semantic-diff">
+          <summary>本地模式与数据库模式的筛选结果可能不同（点开看原因）</summary>
+          <ul>
+            {SEMANTIC_DIFFERENCES.map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {/* 本地模式下的作用域提示（未截断也要说清排序过滤的范围） */}
+      {!isPaged && hasView && (
         <div className="result-scope-hint">
           排序与过滤只作用于本次已取回的 {result.unfilteredRows ?? "—"} 行，不影响数据库
         </div>
       )}
+
+      {countError && <div className="app-banner error">算总数失败：{countError}</div>}
 
       <div className="grid-scroll">
         <table className="result-grid">
@@ -411,12 +550,24 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
       </div>
 
       <div className="result-footer">
-        {result.totalPages > 1 ? (
+        {isPaged ? (
+          // 分页模式：总数未知时按「本页是否装满」决定下一页可不可点
           <>
-            <button
-              disabled={result.page <= 0}
-              onClick={() => void gotoPage(result.page - 1)}
-            >
+            <button disabled={!hasPrev || paging} onClick={() => void gotoPage(result.page - 1)}>
+              ‹ 上一页
+            </button>
+            <span className="pg">
+              第 {result.page + 1} 页
+              {typeof result.totalPages === "number" ? ` / ${result.totalPages}` : ""}
+            </span>
+            <button disabled={!hasNext || paging} onClick={() => void gotoPage(result.page + 1)}>
+              下一页 ›
+            </button>
+            {paging && <span className="rows-info">查询中…</span>}
+          </>
+        ) : typeof result.totalPages === "number" && result.totalPages > 1 ? (
+          <>
+            <button disabled={result.page <= 0} onClick={() => void gotoPage(result.page - 1)}>
               ‹ 上一页
             </button>
             <span className="pg">
@@ -433,13 +584,18 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
           <span className="pg">1 / 1</span>
         )}
         <span className="rows-info">
-          第 {result.totalRows === 0 ? 0 : result.rowOffset + 1}–
-          {result.rowOffset + result.rows.length} 行 / 共 {result.totalRows} 行
-          {typeof result.unfilteredRows === "number" && result.unfilteredRows !== result.totalRows
+          {result.rows.length === 0
+            ? "本页没有数据"
+            : `第 ${result.rowOffset + 1}–${result.rowOffset + result.rows.length} 行`}
+          {" / "}
+          {typeof result.totalRows === "number" ? `共 ${result.totalRows} 行` : "行数未知"}
+          {!isPaged &&
+          typeof result.unfilteredRows === "number" &&
+          result.unfilteredRows !== result.totalRows
             ? `（原始 ${result.unfilteredRows} 行）`
             : ""}
         </span>
-        {result.truncated && (
+        {!isPaged && result.truncated && (
           <span className="truncate-warn">
             结果已达上限 {result.rowCap} 行，可能还有更多
           </span>

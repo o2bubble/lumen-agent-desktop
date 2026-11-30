@@ -215,9 +215,12 @@ export function CopyMenu({ ctx }: { ctx: CopyExportContext }) {
  * 与复制的区别：导出**走服务端取全量**，不是当前页也不是选中行。
  * 按钮文案要让人看出这一点（「导出全部」而不是「导出」）。
  */
-export function ExportMenu({ ctx }: { ctx: CopyExportContext }) {
+export function ExportMenu({ ctx, blockedReason }: { ctx: CopyExportContext; blockedReason?: string | null }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // 分页模式下只拿得到当前页（spec D7）→ 导出整体置灰并说明；
+  // **不给「导出当前页」** —— 那个按钮最容易被当成「导出全部」误用。
+  const blocked = !!blockedReason;
 
   useEffect(() => {
     if (!open) return;
@@ -250,10 +253,20 @@ export function ExportMenu({ ctx }: { ctx: CopyExportContext }) {
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button onClick={() => setOpen((v) => !v)} title="导出整个结果集（不只是当前页）">
+      <button
+        disabled={blocked}
+        onClick={() => setOpen((v) => !v)}
+        title={blockedReason ?? "导出整个结果集（不只是当前页）"}
+        style={blocked ? { opacity: 0.4 } : undefined}
+      >
         导出全部 ▾
       </button>
-      {open && (
+      {blocked && (
+        <span className="menu-blocked-hint" title={blockedReason ?? undefined}>
+          分页模式下不可导出
+        </span>
+      )}
+      {open && !blocked && (
         <div style={{ ...MENU_STYLE, right: 0, left: "auto" }}>
           {/* 两种 CSV 内容完全一样，差别只在文件头有没有 BOM —— 菜单要写明给谁用，
               别让用户靠试错区分。csv-excel 加 BOM 是给中文 Windows 的 Excel 认 UTF-8。 */}
