@@ -1019,3 +1019,215 @@ table.result-grid {
   padding: 8px 10px;
   color: var(--fg-secondary);
 }
+
+/* ── 结构同步（spec P0 / D3 / D5 / D6）── */
+
+/* 入口按钮：贴在摘要行末尾，两个方向并排 */
+.diff-sync-actions {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.diff-sync-actions button {
+  font-size: 11.5px;
+}
+
+.sync-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.sync-dialog-dir {
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+/* 不可回滚警告：红底，压在对话框最上方 */
+.sync-warn {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--semantic-error);
+  background: color-mix(in srgb, var(--semantic-error) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--semantic-error) 40%, transparent);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.sync-empty {
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  padding: 12px 0;
+}
+
+/* 风险分组计数行 */
+.sync-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.sync-group-tag {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+}
+.sync-group-tag.safe {
+  color: var(--semantic-success);
+  border-color: color-mix(in srgb, var(--semantic-success) 40%, transparent);
+}
+.sync-group-tag.risky {
+  color: var(--semantic-warning);
+  border-color: color-mix(in srgb, var(--semantic-warning) 40%, transparent);
+}
+.sync-group-tag.skipped {
+  color: var(--fg-muted);
+}
+
+.sync-notes {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+
+/* 逐条语句列表：可能很多条，限高滚动，按钮不被挤走 */
+.sync-statements {
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+.sync-statement {
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--bg-root);
+}
+.sync-statement-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.sync-statement-n {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+}
+.sync-statement-table {
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.sync-statement-reason {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin: 2px 0 6px;
+}
+.sync-sql {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+
+/* 危险项（D3：只展示不执行） */
+.sync-skipped-block {
+  margin-top: 12px;
+  border-top: 1px dashed var(--border-light);
+  padding-top: 10px;
+}
+.sync-skipped-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--semantic-warning);
+  margin-bottom: 4px;
+}
+.sync-skipped-title.sync-skipped-muted {
+  color: var(--fg-muted);
+  font-weight: 400;
+  margin-top: 8px;
+}
+.sync-skipped-list {
+  max-height: 120px;
+  overflow-y: auto;
+  background: var(--bg-root);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.sync-skipped-line {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--fg-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 执行结果（D5：绿=全成功 / 红=前 N-1 条已生效） */
+.sync-result {
+  margin-top: 12px;
+}
+.sync-result-banner {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  border-radius: 8px;
+  padding: 8px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sync-result-banner.ok {
+  color: var(--semantic-success);
+  background: color-mix(in srgb, var(--semantic-success) 14%, transparent);
+}
+.sync-result-banner.fail {
+  color: var(--semantic-error);
+  background: color-mix(in srgb, var(--semantic-error) 14%, transparent);
+}
+.sync-result-lines {
+  margin-top: 8px;
+  max-height: 160px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.sync-result-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.sync-result-line.ok {
+  color: var(--semantic-success);
+}
+.sync-result-line.fail {
+  color: var(--semantic-error);
+}
+.sync-result-table {
+  color: var(--fg-secondary);
+}
+.sync-result-err {
+  color: var(--semantic-error);
+}
+
+/* 确认勾选 */
+.sync-confirm {
+  margin-top: 14px;
+}
+.sync-ack {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}

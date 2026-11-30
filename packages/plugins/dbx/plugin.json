@@ -1,7 +1,7 @@
 {
   "pluginName": "dbx",
   "displayName": "数据库工作台",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "apiVersion": "1.0",
   "description": "内置 100+ 数据库的 SQL 工作台（基于开源的 DBX 引擎，Apache-2.0）：连接管理、SQL 编辑与执行、表结构浏览、大表分页（超 9000 行时把排序/过滤/翻页下推到数据库，可看全表）、结果出图（柱状/折线/饼图）、多语句脚本（逐条结果与错误定位）、数据导入（CSV/JSON）、ER 图（表关系可视化，可拖拽缩放）、执行计划（索引/扫描/排序一目了然）、结构对比（两个库的表/列/索引/外键差异，发版前核对 test 库最常用）。完全自包含 —— 不需要用户另行安装 DBX，数据与凭据存在插件自己的目录里。",
   "icon": "grid3x3",
@@ -81,24 +81,6 @@
             "database": {
               "type": "string",
               "description": "Default database/schema name (ignored by file-based engines)."
-            }
-          },
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "dbx_remove_source",
-        "process": "dbx-server",
-        "description": "Delete a saved connection by id. The stored password is removed with it.",
-        "inputSchema": {
-          "type": "object",
-          "required": [
-            "connectionId"
-          ],
-          "properties": {
-            "connectionId": {
-              "type": "string",
-              "description": "id from dbx_list_sources."
             }
           },
           "additionalProperties": false
@@ -205,7 +187,7 @@
       {
         "name": "dbx_query_batch",
         "process": "dbx-server",
-        "description": "Run several SQL statements in order in one round trip. Use this for scripts (DDL + inserts + a check query). Each statement returns at most 100 rows to keep the response size sane (raw counts are reported). Stops at the first error unless `continueOnError` is true.",
+        "description": "Run several SQL statements in order in one round trip. Use this for scripts (DDL + inserts + a check query). Each statement returns at most 100 rows (raw counts are reported). Stops at the first error unless `continueOnError` is true. **For multi-statement writes, pass `useTransaction: true`**: non-DDL writes then run in one transaction that rolls back entirely if any statement fails (default false keeps the old partial-success behavior). Note DDL implicitly commits in MySQL, so the transaction does not protect DDL.",
         "inputSchema": {
           "type": "object",
           "required": [
@@ -228,26 +210,113 @@
             "continueOnError": {
               "type": "boolean",
               "description": "Default false."
+            },
+            "useTransaction": {
+              "type": "boolean",
+              "description": "Default false. Wrap the batch in one transaction: non-DDL writes roll back entirely if any statement fails. DDL is NOT covered (MySQL implicitly commits DDL)."
             }
           },
           "additionalProperties": false
         }
       },
       {
-        "name": "dbx_get_schema_context",
+        "name": "dbx_schema_diff",
         "process": "dbx-server",
-        "description": "Fetch a compact schema summary (tables + key columns) so you can write a complex query without several round trips. Prefer this over calling dbx_describe_table many times.",
+        "description": "Compare the schema (tables / columns / indexes / foreign keys) of two connections and return the differences. Use this instead of hand-writing information_schema queries — it normalizes each side's self-references so identical DDL in two schemas is not reported as a flood of fake diffs. Returns a one-line summary followed by the full diff JSON.",
         "inputSchema": {
           "type": "object",
           "required": [
-            "connectionId"
+            "left",
+            "right"
           ],
           "properties": {
-            "connectionId": {
-              "type": "string"
+            "left": {
+              "type": "object",
+              "description": "Source of comparison: { connectionId, database? }.",
+              "properties": {
+                "connectionId": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connectionId"
+              ]
             },
-            "database": {
-              "type": "string"
+            "right": {
+              "type": "object",
+              "description": "Other side: { connectionId, database? }.",
+              "properties": {
+                "connectionId": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connectionId"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbx_schema_sync",
+        "process": "dbx-server",
+        "description": "Generate (and optionally run) DDL that brings one MySQL schema in line with another. ONLY ADDS things — it never DROPs or MODIFYs; anything unsafe is listed in `skipped`. **Defaults to `dryRun: true`**, which only returns the statements and does NOT execute anything. To actually run, pass `dryRun: false` explicitly. DDL 不可回滚 (MySQL implicitly commits DDL), so review the dryRun output first.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "left",
+            "right",
+            "direction"
+          ],
+          "properties": {
+            "left": {
+              "type": "object",
+              "properties": {
+                "connectionId": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connectionId",
+                "database"
+              ]
+            },
+            "right": {
+              "type": "object",
+              "properties": {
+                "connectionId": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connectionId",
+                "database"
+              ]
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "leftToRight",
+                "rightToLeft"
+              ],
+              "description": "Which side is the source. Required; never guessed."
+            },
+            "dryRun": {
+              "type": "boolean",
+              "description": "Default true (generate only, do not execute). Pass false to actually run the DDL — irreversible."
             }
           },
           "additionalProperties": false

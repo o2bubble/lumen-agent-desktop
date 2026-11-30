@@ -24,6 +24,7 @@ const { applyQueryView } = require("./lib/sort-filter.cjs");
 const erSql = require("./lib/er-sql.cjs");
 const { buildGraph } = require("./lib/er-graph.cjs");
 const schemaDiff = require("./lib/schema-diff.cjs");
+const { buildSyncPlan } = require("./lib/schema-sync.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
@@ -378,6 +379,19 @@ function parseConnectionTable(md) {
   return out;
 }
 
+/**
+ * 删除一个连接（面板用，/api/connections/remove）。
+ *
+ * spec P2 把 `dbx_remove_source` 从 AI 工具里移除了（不可逆：连加密保存的密码一起删，
+ * AI 没有合理场景），但**面板的删除按钮仍需要它** —— 所以逻辑落在这里，不经 TOOLS。
+ */
+async function removeConnection(connectionId) {
+  const id = await resolveId(connectionId);
+  const text = await dbx.callTool("dbx_remove_connection", { connection_id: id });
+  connCache.at = 0;
+  return text;
+}
+
 /** 名字或 id 都能接受；找不到就报一个"你有哪些可选"的错。 */
 async function resolveId(connectionId) {
   if (!connectionId) {
@@ -610,13 +624,6 @@ const TOOLS = {
       database: String(a.database ?? ""),
     });
     connCache.at = 0;   // 让下一次 listConnections 重新拉
-    return text;
-  },
-
-  async dbx_remove_source(a) {
-    const id = await resolveId(a?.connectionId);
-    const text = await dbx.callTool("dbx_remove_connection", { connection_id: id });
-    connCache.at = 0;
     return text;
   },
 
@@ -905,17 +912,87 @@ const TOOLS = {
       sql: script,
       ...(a?.database ? { database: a.database } : {}),
       ...(a?.continueOnError ? { continue_on_error: true } : {}),
+      // 事务（spec P1）：默认关 —— 有些脚本本来就期望部分成功，改默认是破坏性变更。
+      // 引擎负责 BEGIN/COMMIT/ROLLBACK：非 DDL 写入失败会整体回滚；
+      // ⚠️ DDL 在 MySQL 里隐式提交，事务对 DDL 无效（工具描述里也写明了）。
+      ...(a?.useTransaction ? { use_transaction: true } : {}),
     });
   },
 
-  async dbx_get_schema_context(a) {
-    const id = await resolveId(a?.connectionId);
-    return dbx.callTool("dbx_get_schema_context", {
-      connection_id: id,
-      ...(a?.database ? { database: a.database } : {}),
-    });
+  /**
+   * 结构对比（spec D7）：复用面板的 buildSchemaDiff，而不是让 AI 自己查
+   * information_schema 再 diff。**理由**：AI 一定会踩 refSchema 那个坑 ——
+   * 同一份 DDL 灌进两个库时，外键的 refSchema 是各自的库名，不归一会报
+   * 一整屏假差异。buildSchemaDiff → buildSide 已经做了「本库引用归一」。
+   */
+  async dbx_schema_diff(a) {
+    const left = await resolveDiffSide(a?.left, "左");
+    const right = await resolveDiffSide(a?.right, "右");
+    const pair = schemaDiff.checkPair(left, right);
+    if (!pair.ok) throw new Error(pair.error);
+    const diff = await buildSchemaDiff({ left, right, channelOf: erQueryChannel });
+    // 首行是人读的小结，其后是每一项注意，**最后一行是单行 JSON** —— AI 两种都能用，
+    // 程序也能按行首 `{` 稳定取到 JSON。
+    const s = diff.summary;
+    return [
+      `结构对比：仅左 ${s.tables.onlyLeft} / 仅右 ${s.tables.onlyRight} / 有差异 ${s.tables.changed} / 相同 ${s.tables.same} 张表`,
+      ...diff.notes.map((n) => `注意：${n}`),
+      JSON.stringify(diff),
+    ].join("\n");
+  },
+
+  /**
+   * 结构同步（spec D7）：复用 `lib/schema-sync.cjs` 生成器，与面板端点是**同一段
+   * 纯逻辑**（D7：两份实现必然漂移）。
+   *
+   * 默认 `dryRun: true` —— 只生成不执行；要执行必须显式 `dryRun: false`。
+   * 只做加法（不 DROP / 不 MODIFY），危险项在 `skipped` 里。
+   */
+  async dbx_schema_sync(a) {
+    const out = await runSchemaSyncTool(
+      {
+        left: a?.left,
+        right: a?.right,
+        direction: a?.direction,
+        dryRun: a?.dryRun,
+      },
+      resolveSyncDeps(),
+    );
+    if (out.executed === undefined) {
+      const p = out.plan;
+      return (
+        `${out.note}\n\n` +
+        `DDL 不可回滚（MySQL 隐式提交）。确认无误后在调用时传 dryRun: false 才会真正执行。\n\n` +
+        `${JSON.stringify({ statements: p.statements, skipped: p.skipped, notes: p.notes, sourceTables: p.sourceTables })}`
+      );
+    }
+    const r = out.result;
+    return (
+      `已执行 ${r.executed.length} / ${r.total} 条${r.allOk ? "（全部成功）" : `（在第 ${r.stoppedAt + 1} 条停下）`}。` +
+      `\n\n${JSON.stringify(r)}`
+    );
   },
 };
+
+/**
+ * **暴露给宿主的 AI 工具有哪些**（= plugin.json 的 contributes.mcpTools 的真相源）。
+ *
+ * `TOOLS` 里还挂着 `dbx_query_panel` / `dbx_page` / `dbx_count` 三个 —— 它们只被
+ * 面板的 HTTP 端点（/api/query、/api/page、/api/count）经 `TOOLS.xxx()` 调用，
+ * **不声明给宿主**。所以「plugin.json 与 server.cjs 一致」比的是这一份，
+ * 而不是 TOOLS 的全部键。
+ */
+const AI_TOOLS = [
+  "dbx_list_sources",
+  "dbx_add_source",
+  "dbx_list_databases",
+  "dbx_list_tables",
+  "dbx_describe_table",
+  "dbx_query",
+  "dbx_query_batch",
+  "dbx_schema_diff",
+  "dbx_schema_sync",
+];
 
 // ── 表结构与数据变更 ──────────────────────────────────────────────
 //
@@ -1805,6 +1882,303 @@ async function resolveDiffSide(raw, label) {
   return { connectionId: id, database, dialect, dbType };
 }
 
+// ── 结构同步（spec P0 / D2 / D5）─────────────────────────────────────
+//
+// 所有「引擎」访问都从 `deps` 注入（见 resolveSyncRequest 注释），生产路径用
+// resolveSyncDeps() 拿到真实实现。
+//
+// 预览与执行**共用** `buildSchemaSyncPlan`：执行端重新生成一遍，**不信任前端
+// 回传的 SQL** —— 中间被改过就危险（与导入「重新解析」同一原则）。
+//
+// D5：逐条执行、遇错即停、如实报告。DDL 在 MySQL 里隐式提交（技术前提 ④），
+// 所以**不能**用 execute_batch 的 use_transaction 包一轮 —— 那是假象；也不能把
+// 整个 plan 拼成一个大脚本一次发 —— 那样无法报告「第几条失败」。
+//
+// 源侧独有表的 DDL 来自 `SHOW CREATE TABLE`（D2），原样照抄：
+//   · 它自带主键/唯一键/索引/外键/引擎/字符集/AUTO_INCREMENT
+//   · 外键不带库名前缀（技术前提 ②）→ 搬到目标库自动指向目标库
+//   · 唯一加工（去掉 AUTO_INCREMENT=<数字>）在 lib/schema-sync.cjs 里做
+//
+// 方言：`SHOW CREATE TABLE` 只有 MySQL 有；SQLite 要读 sqlite_master、PG 没有
+// 等价物。这里**明确拒绝**其它方言，不给半吊子实现（spec Out of Scope）。
+
+const SYNC_DIRECTIONS = new Set(["leftToRight", "rightToLeft"]);
+const SYNC_SOURCE_PROP = { leftToRight: "left", rightToLeft: "right" };
+
+/** 一侧的选择校验（同 resolveDiffSide，但 SQLite 也要求库名：结构同步只认 MySQL 且要限库）。 */
+async function resolveSyncSide(raw, label, { resolveId = resolveId, connectionDialect: useConnectionDialect = connectionDialect } = {}) {
+  if (!raw || typeof raw !== "object" || !raw.connectionId) {
+    throw new Error(`${label}侧没有选择连接`);
+  }
+  let id;
+  let dialect;
+  let dbType;
+  try {
+    ({ id, dialect, dbType } = await useConnectionDialect(raw.connectionId, resolveId));
+  } catch (e) {
+    throw new Error(`${label}侧：${String(e?.message || e)}`);
+  }
+  if (!dialect) throw new Error(`${label}侧：数据库类型 ${JSON.stringify(dbType)} 不支持结构同步`);
+  const database =
+    raw.database === null || raw.database === undefined || String(raw.database).trim() === ""
+      ? null
+      : String(raw.database);
+  if (!database) throw new Error(`${label}侧没有选择数据库`);
+  return { connectionId: id, database, dialect, dbType };
+}
+
+/**
+ * 结构同步的「引擎」依赖。生产实现就是模块内的全局 `dbx` / TOOLS 等；
+ * 测试可整体替换（依赖注入）。
+ *
+ * 为什么需要注入：server.cjs 的 `dbx` 是模块内 `const`，测试无法替换内部绑定；
+ * 本机的引擎加密凭据 store 起不来（没有 keyring 后端），`listConnections` 恒空
+ * → 模块内的 `resolveId` 永远抛「找不到连接」。而测试机也没有真的 MySQL，
+ * `SHOW CREATE TABLE` 只能打桩。所以「连接解析、查询通道、执行语句」都从这里来。
+ */
+function resolveSyncDeps() {
+  return {
+    resolveId,
+    connectionDialect,
+    channelOf: erQueryChannel,
+    // 构建差异：取两侧元数据 → diff（与 /api/schema-diff 同一个）
+    buildDiff: (l, r) => buildSchemaDiff({ left: l, right: r, channelOf: erQueryChannel }),
+    // 执行一条 DDL（不包事务）
+    execute: executeSchemaStatement,
+  };
+}
+
+/** 校验请求：两侧选择 + 方向。错误一律带中文、说清楚哪里缺。 */
+async function resolveSyncRequest({ left, right, direction }, deps) {
+  if (!SYNC_DIRECTIONS.has(direction)) {
+    throw new Error(
+      `同步方向 direction 必须是 ${[...SYNC_DIRECTIONS].join(" / ")} 之一，实得 ${JSON.stringify(direction)}`,
+    );
+  }
+  const l = await resolveSyncSide(left, "左", deps);
+  const r = await resolveSyncSide(right, "右", deps);
+  // 两侧必须是同一种数据库；异构库的结构同步本期不支持
+  if (l.dialect !== r.dialect) {
+    throw new Error(`两侧数据库类型不同（${l.dialect} / ${r.dialect}），无法结构同步`);
+  }
+  // 「同一个库」先于方言判：两侧指同一个库本身就是用户失误，不管什么方言都该说这个，
+  // 而方言守卫会把它盖成「只支持 MySQL」，用户改哪一侧都不知道。
+  const pair = schemaDiff.checkPair(l, r);
+  if (!pair.ok) throw new Error(pair.error);
+  if (l.dialect !== "mysql") {
+    throw new Error("当前只支持 MySQL 的结构同步（SHOW CREATE TABLE 是 MySQL 语法）");
+  }
+  return { left: l, right: r, direction };
+}
+
+/** 取 `SHOW CREATE TABLE` 原文。结果集两列：表名、DDL。 */
+async function showCreateTable({ runQuery }, database, table) {
+  const { ok, result, error } = await runQuery(
+    `SHOW CREATE TABLE ${quoteIdent(database, "mysql")}.${quoteIdent(table, "mysql")}`,
+  );
+  if (!ok || !result) throw new Error(`获取表 ${table} 的建表语句失败：${error || "未知错误"}`);
+  const row = (result.rows || [])[0];
+  const ddl = Array.isArray(row) ? row[1] : row?.CreateTable ?? row?.["Create Table"];
+  if (typeof ddl !== "string" || ddl.trim() === "") {
+    throw new Error(`表 ${table} 的 SHOW CREATE TABLE 没有返回建表语句`);
+  }
+  return { ddl, rowCount: (result.rows || []).length };
+}
+
+/**
+ * 表里有没有数据。**只看是否返回行**（`SELECT 1 ... LIMIT 1`），不看
+ * `TABLE_ROWS` —— 后者是估算值，可能为 0 而实际有数据（spec D6）。
+ */
+async function tableHasRows({ runQuery }, database, table) {
+  const { ok, result, error } = await runQuery(
+    `SELECT 1 FROM ${quoteIdent(database, "mysql")}.${quoteIdent(table, "mysql")} LIMIT 1`,
+  );
+  if (!ok || !result) throw new Error(`检查表 ${table} 是否有数据失败：${error || "未知错误"}`);
+  return (result.rows || []).length > 0;
+}
+
+/**
+ * 生成同步计划（预览与执行共用）。返回 `{ plan, diff }`：
+ *   plan  = 对外形状（spec 01 的 SyncPlan + sourceTables / dialect）
+ *   diff  = 差异结构，执行端**不需要**，但保留给日志/诊断
+ *
+ * 过程：diff → 源侧独有的表逐个 SHOW CREATE TABLE → 逐个判非空 → buildSyncPlan。
+ *
+ * ⚠️ 建表只看结构、不看数据：**非空表也要拿到 DDL**，否则会把「源侧那张有数据
+ * 的表」漏掉。只有「共有表要 ADD COLUMN」时才需要判空（D6 的风险标签用）。
+ */
+async function buildSchemaSyncPlan({ left, right, direction }, deps = resolveSyncDeps()) {
+  const req = await resolveSyncRequest({ left, right, direction }, deps);
+  const diff = await deps.buildDiff(req.left, req.right);
+  // diff 已经把两侧库名的「引用本库」归一了（见 schema-diff buildSide）——
+  // 所以外键 refSchema 为空 = 本库引用，generate 时不带库名前缀正是我们要的。
+
+  const srcSide = req[SYNC_SOURCE_PROP[direction]];
+  const srcStatus = direction === "leftToRight" ? "onlyLeft" : "onlyRight";
+  const channel = deps.channelOf(srcSide.connectionId, srcSide.database);
+
+  const sourceDdl = new Map();
+  const tableEmptiness = new Map();
+  let sourceTables = 0;
+  for (const t of diff.tables) {
+    if (t.status !== srcStatus) continue;
+    sourceTables++;
+    const { ddl } = await showCreateTable(channel, srcSide.database, t.name);
+    sourceDdl.set(t.name, ddl);
+    // 非空信息给生成器（D6 标签依赖它）；建表本身不因非空而被跳过
+    tableEmptiness.set(t.name, await tableHasRows(channel, srcSide.database, t.name));
+  }
+
+  const plan = buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness });
+  return {
+    diff,
+    plan: {
+      statements: plan.statements,
+      skipped: plan.skipped,
+      notes: [...diff.notes, ...plan.notes],
+      sourceTables,
+      dialect: req.left.dialect,
+    },
+  };
+}
+
+/**
+ * 把引擎的原始响应翻译成「成功 / 失败」。
+ *
+ * 单抽出来是为了能被测试直接喂各种形状 —— 尤其是 `results`（复数）与空回执，
+ * 那两种正是「失败被当成成功」的高危形状。
+ *
+ * 规则：
+ *   · `results`（复数）里任一条 `execution_error === true` → 抛
+ *   · 两种形状都没有 → 抛（拿不到回执不猜「应该成功了」）
+ *   · 否则取最后一条的 affected/time
+ */
+function interpretSchemaExecuteResult(raw, started) {
+  const sc = raw?.structuredContent;
+  const rows = Array.isArray(sc?.results) ? sc.results : sc?.result ? [sc.result] : [];
+  for (const r of rows) {
+    if (r && r.execution_error === true) throw new Error(String(r.error_message || "执行失败"));
+  }
+  if (rows.length === 0) {
+    throw new Error("数据库没有返回执行回执，无法确认这条语句是否生效");
+  }
+  const last = rows[rows.length - 1];
+  return {
+    affected_rows: last?.affected_rows ?? null,
+    execution_time_ms: last?.execution_time_ms ?? Date.now() - started,
+  };
+}
+
+/**
+ * 执行一条 DDL。**不包事务**（DDL 隐式提交）、**不 continue_on_error**（遇错即停
+ * 由调用方保证 —— 这里每条单独调用一次，失败会抛）。
+ *
+ * 单独抽成函数是为了测试能经 deps.execute 在「第 N 条」注入失败，观察调用方
+ * 是否真的遇错即停。
+ */
+async function executeSchemaStatement(engine, sql) {
+  const started = Date.now();
+  const raw = await dbx.callToolRaw("dbx_execute_query", {
+    connection_id: engine.connectionId,
+    sql,
+    ...(engine.database ? { database: engine.database } : {}),
+  });
+  return interpretSchemaExecuteResult(raw, started);
+}
+
+
+/**
+ * 执行同步（spec D5）。三条硬约束：
+ *   1. **必须 confirmed === true** —— 防止界面漏了确认
+ *   2. **重新生成 plan**，不信任前端回传的 SQL
+ *   3. **逐条执行、遇错即停、如实报告**；绝不把「全部成功」编出来
+ *
+ * 返回：
+ *   { result: { executed: [{index, sql, kind, table, ok, error?, elapsedMs}],
+ *               stoppedAt?, total, allOk } }
+ *   · stoppedAt 是**失败那条的下标**；全部成功时没有这个字段
+ *   · allOk 只在「每条都 ok」时为 true
+ */
+async function executeSchemaSync({ left, right, direction, confirmed }, deps = resolveSyncDeps()) {
+  if (confirmed !== true) {
+    throw new Error("结构同步会直接修改数据库（DDL 不可回滚），请在确认后重新提交（confirmed: true）");
+  }
+  // **重新生成一遍 plan**：不信任前端回传的 SQL（中间被改过就危险）
+  const { plan } = await buildSchemaSyncPlan({ left, right, direction }, deps);
+  if (plan.statements.length === 0) {
+    throw new Error("没有可执行的同步语句（两侧结构看起来一致，或差异都属于不自动同步的类型）");
+  }
+  const target = direction === "leftToRight" ? right : left;
+  const targetSide = await resolveSyncSide(target, direction === "leftToRight" ? "右" : "左", deps);
+  const engine = { connectionId: targetSide.connectionId, database: targetSide.database };
+
+  const executed = [];
+  let stoppedAt;
+  for (let i = 0; i < plan.statements.length; i++) {
+    const st = plan.statements[i];
+    const started = Date.now();
+    try {
+      const r = await deps.execute(engine, st.sql);
+      executed.push({
+        index: i,
+        sql: st.sql,
+        kind: st.kind,
+        table: st.table,
+        ok: true,
+        elapsedMs: Number(r?.execution_time_ms) || Date.now() - started,
+      });
+    } catch (e) {
+      executed.push({
+        index: i,
+        sql: st.sql,
+        kind: st.kind,
+        table: st.table,
+        ok: false,
+        error: String(e?.message || e),
+        elapsedMs: Date.now() - started,
+      });
+      stoppedAt = i; // 遇错即停：后面的不执行
+      break;
+    }
+  }
+
+  return {
+    result: {
+      executed,
+      ...(stoppedAt !== undefined ? { stoppedAt } : {}),
+      total: plan.statements.length,
+      // 只在下标全都跑完且都 ok 时才为 true —— 中途停下的必然有未执行条目
+      allOk: stoppedAt === undefined && executed.every((x) => x.ok),
+    },
+  };
+}
+
+/**
+ * AI 工具 `dbx_schema_sync` 的编排（spec D7：「默认只生成不执行」）。
+ *
+ * **严格 `dryRun === false` 才执行**：漏传 / 传 `true` / 传字符串 `"false"` 一律当
+ * 「只预览」—— DDL 不可回滚，宁可让 AI 多显式确认一次，也不能因为一个宽松判断
+ * 就替用户动了库。预览与执行共用 `buildSchemaSyncPlan`（面板端点同一套）。
+ */
+async function runSchemaSyncTool({ left, right, direction, dryRun }, deps = resolveSyncDeps()) {
+  if (dryRun === false) {
+    // executeSchemaSync 内部会重新生成一遍 plan（不信任传入的 SQL），并逐条遇错即停
+    const { result } = await executeSchemaSync(
+      { left, right, direction, confirmed: true },
+      deps,
+    );
+    return { executed: true, result };
+  }
+  const { plan } = await buildSchemaSyncPlan({ left, right, direction }, deps);
+  return {
+    plan,
+    note:
+      "dryRun：以下为将要执行的语句，**尚未执行**。DDL 不可回滚（MySQL 隐式提交），" +
+      "执行前请先看 statements / skipped / notes；确认后传 dryRun: false 才会执行。" +
+      "本工具只做加法（不 DROP / 不 MODIFY），危险项在 skipped 里。",
+  };
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -1942,7 +2316,8 @@ async function handle(req, res) {
   if (url.pathname === "/api/connections/remove" && req.method === "POST") {
     try {
       const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_remove_source(a);
+      // 面板删除按钮 —— AI 工具 dbx_remove_source 已移除（spec P2），这里直接走 removeConnection
+      const text = await removeConnection(a?.connectionId);
       return json(res, 200, { ok: true, text });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
@@ -2111,6 +2486,27 @@ async function handle(req, res) {
       if (!pair.ok) throw new Error(pair.error);
       const diff = await buildSchemaDiff({ left, right, channelOf: erQueryChannel });
       return json(res, 200, { ok: true, diff });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 结构同步预览：生成 plan，不写库（spec P0 / D2）──
+  if (url.pathname === "/api/schema-sync/preview" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const { plan } = await buildSchemaSyncPlan(a || {});
+      return json(res, 200, { ok: true, plan });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 结构同步执行：重新生成 plan + 逐条 + 遇错即停（D5）──
+  if (url.pathname === "/api/schema-sync/execute" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      return json(res, 200, { ok: true, ...(await executeSchemaSync(a || {})) });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
@@ -2335,7 +2731,22 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
   // 不监听端口、不打印 PLUGIN_PORT；由测试自己 listen 到随机端口，
   // 并且可以直接替换 dbx，让「引擎」返回白名单外的行
   // （翻页取全这条只能在进程内模拟超过 9000 行的结果）。
-  module.exports = { handle, dbx, TOOLS, fetchAllRows, buildErGraph, buildSchemaDiff };
+  module.exports = {
+    handle,
+    dbx,
+    TOOLS,
+    AI_TOOLS,
+    fetchAllRows,
+    buildErGraph,
+    buildSchemaDiff,
+    // 结构同步（02）：测试经 deps 注入假引擎/假查询通道来覆盖编排语义
+    buildSchemaSyncPlan,
+    executeSchemaSync,
+    runSchemaSyncTool,
+    resolveSyncDeps,
+    // 引擎回执 → 成功/失败的翻译（`results` 复数与空回执两种高危形状）
+    interpretSchemaExecuteResult,
+  };
 }
 
 /** 进程内测试：监听随机端口并 resolve 端口号。 */
