@@ -11,6 +11,9 @@ import type { ResultColumn } from "../state/resultStore";
 
 type Dialect = "mysql" | "pg" | "sqlite";
 
+/** 服务端 /api/export 支持的格式 id。csv-excel = 与 csv 同内容 + UTF-8 BOM（给 Excel）。 */
+type DownloadFormat = "csv" | "csv-excel" | "json" | "sql";
+
 export interface CopyExportContext {
   columns: ResultColumn[];
   /** 复制的行（选中行或当前页全部）。 */
@@ -225,7 +228,7 @@ export function ExportMenu({ ctx }: { ctx: CopyExportContext }) {
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  const download = (format: "csv" | "json" | "sql") => {
+  const download = (format: DownloadFormat) => {
     // 直接交给浏览器下载 —— 服务端会带 Content-Disposition
     const qs = new URLSearchParams({
       cacheId: ctx.cacheId,
@@ -252,8 +255,21 @@ export function ExportMenu({ ctx }: { ctx: CopyExportContext }) {
       </button>
       {open && (
         <div style={{ ...MENU_STYLE, right: 0, left: "auto" }}>
-          <button style={ITEM_STYLE} onClick={() => download("csv")}>
-            CSV（{ctx.rows.length >= 0 ? "全部行" : ""}）
+          {/* 两种 CSV 内容完全一样，差别只在文件头有没有 BOM —— 菜单要写明给谁用，
+              别让用户靠试错区分。csv-excel 加 BOM 是给中文 Windows 的 Excel 认 UTF-8。 */}
+          <button
+            style={ITEM_STYLE}
+            title="不带 BOM，给 pandas / 脚本读入用（有 BOM 会跑进第一列列名）"
+            onClick={() => download("csv")}
+          >
+            CSV（UTF-8）全部行 · 给程序
+          </button>
+          <button
+            style={ITEM_STYLE}
+            title="带 UTF-8 BOM，给 Excel 打开不乱码（中文 Windows 默认按 GBK 猜）"
+            onClick={() => download("csv-excel")}
+          >
+            CSV（Excel）全部行 · 给 Excel
           </button>
           <button style={ITEM_STYLE} onClick={() => download("json")}>
             JSON（全部行）

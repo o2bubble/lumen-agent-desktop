@@ -896,11 +896,19 @@ async function executeMutation({ database }, plan) {
 // 导出的对象是**整个结果集**（缓存里的全部行），不是面板当前页 ——
 // 「看到第 1 页就以为是全部」正是这个端点要避免的误用。
 
-/** 各格式的 MIME。CSV 用 text/csv，JSON 用 application/json，SQL 脚本用 text/plain。 */
+/**
+ * 各格式的 MIME。CSV 用 text/csv，JSON 用 application/json，SQL 脚本用 text/plain。
+ *
+ * `bom: true` 的格式在传输层加上 UTF-8 BOM（见 /api/export）—— BOM 是「文件怎么落地」
+ * 的事，不是「内容是什么」的事，所以不进 export-serialize。为什么分出 `csv-excel`：
+ * 中文 Windows 的 Excel 见不到 BOM 就按 GBK 猜编码 → 中文乱码；而 pandas / 脚本
+ * 读入时 BOM 会跑进第一列列名，所以给程序用的 `csv` 必须保持无 BOM。
+ */
 const FORMATS = {
-  csv: { contentType: "text/csv" },
-  json: { contentType: "application/json" },
-  sql: { contentType: "text/plain" },
+  csv: { contentType: "text/csv", ext: "csv" },
+  "csv-excel": { contentType: "text/csv", ext: "csv", bom: true },
+  json: { contentType: "application/json", ext: "json" },
+  sql: { contentType: "text/plain", ext: "sql" },
 };
 
 /** 文件名：`<表名>-<YYYYMMDD-HHmmss>.<ext>`，表名清洗掉路径/保留字符。 */
@@ -913,7 +921,9 @@ function exportFileName(table, format, now = new Date()) {
   const stamp =
     `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
     `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${safe}-${stamp}.${format}`;
+  // 扩展名按格式定义取，不是直接用 format id：csv-excel 的文件后缀也是 .csv
+  const ext = FORMATS[format]?.ext || format;
+  return `${safe}-${stamp}.${ext}`;
 }
 
 /**
@@ -924,7 +934,8 @@ function exportFileName(table, format, now = new Date()) {
  */
 function buildExport(format, hit, table) {
   const { toCsv, toJson, toSqlInsert } = require("./lib/export-serialize.cjs");
-  if (format === "csv") return toCsv(hit.columns, hit.rows);
+  // csv-excel 的**内容**与 csv 完全一致（BOM 在传输层加，见 /api/export）
+  if (format === "csv" || format === "csv-excel") return toCsv(hit.columns, hit.rows);
   if (format === "json") return toJson(hit.columns, hit.rows);
   const dbType = hit.dbType ?? null;
   const dialect = dialectOf(dbType);
@@ -1658,9 +1669,9 @@ async function handle(req, res) {
     const format = String(url.searchParams.get("format") || "").toLowerCase();
     const table = url.searchParams.get("table") || "query";
     if (!cacheId) return jsonUtf8(res, 400, { ok: false, error: "缺少 cacheId" });
-    if (!format) return jsonUtf8(res, 400, { ok: false, error: "缺少 format（csv / json / sql）" });
+    if (!format) return jsonUtf8(res, 400, { ok: false, error: "缺少 format（csv / csv-excel / json / sql）" });
     if (!FORMATS[format]) {
-      return jsonUtf8(res, 400, { ok: false, error: `不支持的导出格式 ${JSON.stringify(format)}（只接受 csv / json / sql）` });
+      return jsonUtf8(res, 400, { ok: false, error: `不支持的导出格式 ${JSON.stringify(format)}（只接受 csv / csv-excel / json / sql）` });
     }
 
     const hit = resultCache.get(cacheId);
@@ -1671,7 +1682,13 @@ async function handle(req, res) {
       });
     }
     try {
-      const body = buildExport(format, hit, table);
+      let body = buildExport(format, hit, table);
+      // BOM 在**传输层**加：内容和 csv 逐字节相同，只是文件头多 3 字节。
+      // 交给 sendFile 时它按 Buffer 重新算 Content-Length —— 否则浏览器按字节数
+      // 截断，末尾会少一截。
+      if (FORMATS[format].bom) {
+        body = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(body, "utf8")]);
+      }
       return sendFile(res, {
         contentType: FORMATS[format].contentType,
         fileName: exportFileName(table, format),
