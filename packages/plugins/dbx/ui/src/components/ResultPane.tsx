@@ -8,30 +8,12 @@ import {
 import { useEditStore } from "../state/editStore";
 import { useConnectionStore } from "../state/connectionStore";
 import { CopyMenu, ExportMenu } from "./CopyExportMenus";
+import { ScriptResultView } from "./script/ScriptResultView";
+import { cellText, isNull, CELL_TRUNCATE } from "./resultCells";
 import { dialectOf as dialectOfCjs } from "../lib/clipboard-formats.cjs";
 
 /** 单页行数选项。下限 20 是服务端的 clampPageSize 决定的。 */
 const PAGE_SIZES = [50, 100, 200, 500, 1000];
-
-/** 单元格显示文本。 */
-function cellText(v: unknown): string {
-  if (v === null || v === undefined) return "NULL";
-  if (typeof v === "object") {
-    try {
-      return JSON.stringify(v);
-    } catch {
-      return String(v);
-    }
-  }
-  return String(v);
-}
-
-function isNull(v: unknown): boolean {
-  return v === null || v === undefined;
-}
-
-/** 超过这个长度就截断显示，避免一行撑爆横向滚动。 */
-const CELL_TRUNCATE = 120;
 
 const FILTER_OPS: { op: FilterOp; label: string }[] = [
   { op: "eq", label: "等于" },
@@ -577,6 +559,10 @@ export function ResultPane({ onCommitted }: { onCommitted?: () => void } = {}) {
           )}
         </div>
       );
+    }
+    // 多语句脚本：逐条视图（spec P2）。不走表格那套翻页/排序/导出 —— 它不是一个结果集。
+    if (result.kind === "script") {
+      return <ScriptResultView result={result} />;
     }
     return <TableView result={result} onCommitted={onCommitted} />;
   }, [phase, error, result, onCommitted]);

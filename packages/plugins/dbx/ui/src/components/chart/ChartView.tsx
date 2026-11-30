@@ -82,6 +82,14 @@ export function ChartView() {
   }, [data, config]);
 
   if (!result || result.kind !== "table") {
+    // D7：脚本结果不是一张表，出图无意义 —— 说清原因，别让人以为是没数据
+    if (result?.kind === "script") {
+      return (
+        <div className="pane-placeholder">
+          脚本结果是多条语句的集合，没有一张可画的表；请单独执行需要出图的那条语句
+        </div>
+      );
+    }
     return <div className="pane-placeholder">执行一条有结果集的查询后，这里可以画图</div>;
   }
   if (status === "error") {
