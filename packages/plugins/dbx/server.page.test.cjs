@@ -239,4 +239,42 @@ describe("POST /api/page 与 /api/count：数据库层分页（ticket 02）", ()
     assert.equal(h.ok, true, h.error);
     assert.deepEqual(h.history, [], "分页端点不记查询历史，否则翻 50 页刷 50 条");
   });
+
+  // ── canPage：判定由服务端下发，前端不再复制一份 ──
+  //
+  // 前端曾自己实现过一份同规则的正则（ui/src/lib/page-mode.cjs 的 canOfferPaging）。
+  // 两份规则分居不同构建单元，改一边漏一边就会出现「服务端拒绝分页、前端却给了入口」，
+  // 而两边各自测各自的全绿。现在判定只在这里，随 `/api/query` 的 result.canPage 下发。
+
+  test("canPage 放在 result 里下发（放顶层会被 client 的「取 result」规则吞掉）", async () => {
+    const r = await request(server.port, "POST", "/api/query", {
+      connectionId,
+      sql: "SELECT * FROM t LIMIT 5",
+    });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.result.kind, "table");
+    assert.equal(r.result.canPage, true, "结果对象本身要带 canPage");
+  });
+
+  test("canPage：写操作与 DDL 为 false，SELECT / WITH 为 true", async () => {
+    const cases = [
+      ["SELECT * FROM t LIMIT 1", true],
+      ["WITH c AS (SELECT 1 AS a) SELECT * FROM c", true],
+      ["  -- 前导注释\nSELECT 1", true],
+      ["UPDATE t SET name = name WHERE id = 1", false],
+      ["DROP TABLE IF EXISTS __nope__", false],
+    ];
+    for (const [sql, expected] of cases) {
+      // UPDATE/DROP 会报错（或不产生结果集），但 canPage 仍应随响应下发；
+      // 这里只看成功的那些，失败的只断言 ok 字段形状不影响判定
+      const r = await request(server.port, "POST", "/api/query", { connectionId, sql });
+      if (expected) {
+        assert.equal(r.ok, true, `${sql} 应执行成功：${r.error}`);
+        assert.equal(r.result.canPage, true, sql);
+      } else {
+        // 写操作可能因策略被拒（ok:false）—— 那种情况下没有 result，跳过
+        if (r.ok) assert.equal(r.result.canPage, false, sql);
+      }
+    }
+  });
 });

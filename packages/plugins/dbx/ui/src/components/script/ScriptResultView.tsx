@@ -10,13 +10,11 @@ import { cellText, isNull, CELL_TRUNCATE } from "../resultCells";
 const STATUS_ICON: Record<StatementStatus, string> = {
   ok: "✓",
   error: "✗",
-  skipped: "—",
 };
 
 const STATUS_COLOR: Record<StatementStatus, string> = {
   ok: "var(--semantic-success)",
   error: "var(--semantic-error)",
-  skipped: "var(--fg-muted)",
 };
 
 /** 表格语句：与单条查询结果表一致的行号 + 列头的观感（不提供翻页/排序 —— 脚本结果不走缓存）。 */

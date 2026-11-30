@@ -47,5 +47,11 @@ export interface ScriptResult {
   rowCapPerStatement: number;
 }
 
-/** 选择器上每一格的状态：成功 / 出错 / 未执行（停在这条之前）。 */
-export type StatementStatus = "ok" | "error" | "skipped";
+/**
+ * 选择器上每一格的状态：成功 / 出错。
+ *
+ * **没有 `skipped`**：引擎不告诉我们「总共几条」，停下位置之后根本没有结果条目 ——
+ * 未执行的那些不在 `statements` 里，也就没有它们的格子可标。为此保留一个
+ * 永不产生的状态只会让读代码的人以为它会用到。
+ */
+export type StatementStatus = "ok" | "error";

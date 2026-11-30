@@ -52,7 +52,13 @@ export interface MessageResult {
 /** 多语句（或走 batch）的结构化结果：每条语句一个 StatementResult。 */
 export type { ScriptResult } from "../types/script";
 
-export type QueryResult = TableResult | MessageResult | ScriptResult;
+/**
+ * 服务端在每种查询结果上都附带 `canPage`（`isProbablySelect` 的判定）。
+ * 前端用它决定是否显示「改用数据库分页」入口 —— **不在本地复制那份规则**。
+ */
+export type QueryResult = (TableResult | MessageResult | ScriptResult) & {
+  canPage?: boolean;
+};
 
 /** 执行选项。「出错后继续」「包在事务里」任一为真时服务端改走 execute_batch（spec D1b）。 */
 export interface RunOptions {
@@ -99,8 +105,18 @@ interface ResultState {
   counting: boolean;
   /** 「算总数」的错误（如非 SELECT 包装失败），原样显示库的报错。 */
   countError: string | null;
-  /** 最近一次成功查询的来源（分页模式下每次翻页都要带上）。 */
-  lastRun: { connectionId: string; sql: string; database: string | null } | null;
+  /**
+   * 最近一次成功查询的来源（分页模式下每次翻页都要带上）。
+   *
+   * `canPage` 由**服务端**判定（`isProbablySelect`）—— 前端不在本地复制那份规则，
+   * 两份实现一旦漂移就会出现「服务端拒绝分页、前端却给了入口」。
+   */
+  lastRun: {
+    connectionId: string;
+    sql: string;
+    database: string | null;
+    canPage: boolean;
+  } | null;
   /**
    * 模式切换前后表格会换成另一批行 → 未提交的单元格改动已不再指向可见的行。
    * 由 TableView 注册一个「放弃改动」回调；本 store 不 import editStore，
@@ -245,8 +261,10 @@ export const useResultStore = create<ResultState>((set, getState) => {
       set({ phase: "running", error: null });
       try {
         const { sort, filters, mode } = getState();
-        // 记住来源：切到分页后翻页要用同一条 SQL 重新下推
-        set({ lastRun: { connectionId, sql, database: database ?? null } });
+        // 记住来源：切到分页后翻页要用同一条 SQL 重新下推。
+        // canPage 要等响应回来才知道（服务端判定），先占位为 false 保守处理。
+        const base = { connectionId, sql, database: database ?? null, canPage: false };
+        set({ lastRun: base });
         const result = await post<QueryResult>("/api/query", {
           connectionId,
           sql,
@@ -257,6 +275,7 @@ export const useResultStore = create<ResultState>((set, getState) => {
           continueOnError: opts?.continueOnError || undefined,
           useTransaction: opts?.useTransaction || undefined,
         });
+        set({ lastRun: { ...base, canPage: result.canPage === true } });
         set({
           result,
           phase: "done",

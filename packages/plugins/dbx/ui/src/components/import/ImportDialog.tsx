@@ -21,10 +21,14 @@ interface ImportPreview {
   sampleRows: unknown[][];
   totalRows: number;
   failures: ImportFailure[];
+  /** 结构性问题（列数不齐等）。与 `failures`（值转换失败）分开，两类都要显示。 */
+  parseErrors: string[];
   canExecute: boolean;
   blockingReason?: string;
   statementCount: number;
   scriptBytes: number;
+  /** 将要执行的前几条 INSERT（完整脚本可能有几 MB，只给前几条） */
+  sqlPreview: string;
 }
 
 interface Props {
@@ -149,6 +153,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
 
   const headers = preview && targetColumns ? sampleHeaders(targetColumns, preview.mapping) : null;
   const failureLines = preview ? failureRowLines(preview.failures) : [];
+  const parseErrors = preview?.parseErrors ?? [];
 
   return (
     <div className="modal-mask" onClick={onClose}>
@@ -281,6 +286,23 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
               </>
             )}
 
+            {/* 解析错误（列数不齐等）：单独一块。混进「转换失败」会让
+                「第 N 行第 M 列」的语义变模糊 —— 这类错误没有列。 */}
+            {parseErrors.length > 0 && (
+              <>
+                <div className="import-section-title" style={{ color: "var(--semantic-error)" }}>
+                  文件解析出错 {parseErrors.length} 处
+                </div>
+                <div className="import-failures">
+                  {parseErrors.map((e, i) => (
+                    <div key={i} className="import-failure-line">
+                      {e}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
             {/* 逐条失败：行号 + 列名 + 原值 + 原因，列表可滚动（行号可读） */}
             {failureLines.length > 0 && (
               <>
@@ -298,9 +320,15 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
             )}
 
             {preview.canExecute && (
-              <div className="modal-hint" style={{ marginTop: 10 }}>
-                将一次性执行 {preview.statementCount} 条 INSERT（脚本 {fmtBytes(preview.scriptBytes)}）。
-              </div>
+              <>
+                <div className="modal-hint" style={{ marginTop: 10 }}>
+                  将一次性执行 {preview.statementCount} 条 INSERT（脚本 {fmtBytes(preview.scriptBytes)}），
+                  全部在**同一个事务**里。下面是前几条：
+                </div>
+                {/* 规格 P3 第 3 步要求「生成 SQL 并预览」—— 与单元格编辑提交前
+                    必须看到 SQL 是同一个道理。只给前几条：完整脚本可能几 MB。 */}
+                <pre className="import-sql-preview">{preview.sqlPreview}</pre>
+              </>
             )}
           </div>
         )}

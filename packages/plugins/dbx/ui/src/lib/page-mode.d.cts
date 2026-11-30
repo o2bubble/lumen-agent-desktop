@@ -2,7 +2,6 @@
 
 export type PageMode = "local" | "paged";
 
-export function canOfferPaging(sql: string | null | undefined): boolean;
 
 export function shouldShowTruncationBanner(
   result: { truncated?: boolean } | null | undefined,

@@ -127,7 +127,12 @@ cp target/release/dbx-mcp.exe \
 
 ```bash
 cd packages/plugins/dbx
-DBX_DATA_DIR=$(mktemp -d) node --test lib/*.test.cjs server*.test.cjs
+DBX_DATA_DIR=$(mktemp -d) node --test *.test.cjs *.test.mjs lib/*.test.cjs lib/*.test.mjs
+cd ui && node --test src/lib/*.test.mjs            # UI 侧纯逻辑
 ```
+
+⚠️ **glob 必须同时覆盖 `.test.cjs` 与 `.test.mjs`**。纯逻辑测试是 `.mjs`（ESM），
+老的命令只写了 `lib/*.test.cjs server*.test.cjs` —— 照着它跑会**一条 .mjs 都不执行**，
+看起来全绿实际漏掉一大半。这是本仓最容易踩的「假绿」。
 
 `DBX_DATA_DIR` 必须指向临时目录 —— 否则会把开发者的真实连接配置搅进测试。

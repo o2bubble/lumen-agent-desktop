@@ -104,6 +104,38 @@ describe("server.cjs 导入契约（ticket 08）", () => {
       assert.deepEqual(p.sampleRows, [[1, "alice", 10], [2, "bob", 20], [3, "carol", 30]]);
     });
 
+    test("列数不齐的行：进 parseErrors 且阻断（不只藏在 blockingReason 里）", async () => {
+      // 第 2 行只有 2 个字段（表头 3 个）—— 结构性问题，不是值转换失败
+      const r = await preview({
+        table: "imp",
+        format: "csv",
+        text: "id,name,n\n1,alice,10\n2,bob\n3,carol,30\n",
+      });
+      assert.equal(r.ok, true, r.error);
+      const p = r.preview;
+      assert.equal(p.canExecute, false, "列数不齐必须阻断");
+      // 关键：明细要能拿到，不能只有 blockingReason 里那 3 条字符串
+      assert.ok(Array.isArray(p.parseErrors), "响应要有 parseErrors 数组");
+      assert.equal(p.parseErrors.length, 1);
+      assert.match(p.parseErrors[0], /第 2 行/, `要带行号：${p.parseErrors[0]}`);
+      // 结构性问题不混进 failures（那是「值转不了」的语义）
+      assert.deepEqual(p.failures, [], "列数不齐不是值转换失败");
+    });
+
+    test("canExecute 时给前几条 INSERT 预览（规格 P3 第 3 步）", async () => {
+      const r = await preview({
+        table: "imp",
+        format: "csv",
+        text: "id,name,n\n1,alice,10\n2,bob,20\n",
+      });
+      assert.equal(r.ok, true, r.error);
+      const p = r.preview;
+      assert.equal(p.canExecute, true, p.blockingReason);
+      assert.equal(typeof p.sqlPreview, "string");
+      assert.match(p.sqlPreview, /INSERT INTO/i, "预览要能看到将要执行的 INSERT");
+      assert.match(p.sqlPreview, /alice/, "预览里要有数据");
+    });
+
     test("文件多一列：unmappedFileColumns 有它，仍 canExecute", async () => {
       const r = await preview({
         table: "imp",

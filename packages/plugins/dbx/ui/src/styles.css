@@ -993,3 +993,20 @@ table.result-grid {
   align-items: center;
   justify-content: center;
 }
+
+/* 导入前预览将要执行的 INSERT（规格 P3 第 3 步）。
+   只给前几条，但每条可能很长 —— 横向不换行，竖向限高。 */
+.import-sql-preview {
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre;
+  background: var(--bg-root);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--fg-secondary);
+}

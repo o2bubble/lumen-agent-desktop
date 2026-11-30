@@ -28,7 +28,7 @@ const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
 const importParse = require("./lib/import-parse.cjs");
-const { buildPageSql, buildCountSql } = require("./lib/page-sql.cjs");
+const { buildPageSql, buildCountSql, isProbablySelect } = require("./lib/page-sql.cjs");
 const {
   dialectOf,
   quoteIdent,
@@ -727,9 +727,12 @@ const TOOLS = {
       const text = (raw?.content || [])
         .map((c) => (c.type === "text" ? c.text : ""))
         .join("\n");
+      const message = text || "执行出错";
       return {
         kind: "script",
-        statements: [{ index: 0, kind: "error", error: { message: text || "执行出错" } }],
+        // 错误码从文本里提（引擎把它埋在 `ERROR 1146 (42S02)` 这类串里）。
+        // 不留空 —— 面板的错误块要显示它，空着用户就没法拿错误码去搜。
+        statements: [{ index: 0, kind: "error", error: { message, code: errorCodeOf(message) } }],
         elapsedMs: Date.now() - started,
         rowCapPerStatement: SCRIPT_ROW_CAP,
       };
@@ -1209,6 +1212,9 @@ function fmtBytes(n) {
 /** 预览里最多回传多少行转换后的样本（spec P3：解析前 20 行）。 */
 const IMPORT_SAMPLE_ROWS = 20;
 
+/** 预览里最多回传几条 INSERT 语句。完整脚本可能有几 MB，用户看不完，也没必要传。 */
+const IMPORT_SQL_PREVIEW = 5;
+
 /**
  * 必填但文件没给的列：目标表 **NOT NULL、无默认值、非自增** 且没有被映射到的列。
  *
@@ -1283,8 +1289,12 @@ async function planImport({ connectionId, database, table, format, text }) {
     mapping,
     targetColumns: schema.columns,
   });
-  // 「某文件列能不能转」按**文件列位置**判，不按目标列名 —— 两列映射到同一目标列时
-  // 按名字判会把两条文件列混成一条。
+  // 「某文件列能不能转」的标记：遍历**文件列位置** i，看它映射到的目标列
+  // 有没有出现在 failures 里。
+  //
+  // 注意判的是**目标列名**（`failures[].column` 与 `mapping[i]` 都是目标列名），
+  // 不是文件列名 —— 两个文件列映射到同一个目标列时，两条会一起标红，
+  // 这是可接受的（它们写的是同一列，转换规则也一样）。
   const failedCols = new Set(failures.map((f) => f.column));
   const okByPosition = (i) => mapping[i] === null || !failedCols.has(mapping[i]);
 
@@ -1357,13 +1367,17 @@ async function planImport({ connectionId, database, table, format, text }) {
     sampleRows,
     totalRows: rows.length,
     failures,
+    // 结构性问题（列数不齐等）单独给一份：`failures` 只装**值转换**失败，
+    // 把解析错误混进去会让「第 N 行第 M 列」的语义变模糊。
+    // 前端两者都要显示 —— 只塞进 blockingReason 的话，用户只看到前 3 条字符串。
+    parseErrors: parsed.errors,
     canExecute,
     ...(canExecute ? {} : { blockingReason: reasons.join("\n") }),
-    // 执行端内部用（sql 不进 preview 响应体，只作为同一份生成的语句）；
-    // 预览端可据 scriptBytes 展示规模
+    // 执行端内部用（完整 sql）；预览端只给前几条，见 /api/import/preview
     statementCount: statements.length,
     scriptBytes: byteLen(sql),
     sql,
+    statements,
   };
 }
 
@@ -1936,7 +1950,16 @@ async function handle(req, res) {
       const a = JSON.parse(await readBody(req));
       // 面板查询自动记入历史（AI 走 /__mcp，不经过这里 —— 见「查询历史」一节）
       const result = await runPanelQuery(a);
-      return json(res, 200, { ok: true, result });
+      // `canPage` 由服务端判 —— 前端不要在本地再复制一份 `isProbablySelect`。
+      // 两份实现一旦漂移，会出现「服务端拒绝分页、前端却给了入口」这类不一致，
+      // 而两边各自测各自的全绿。
+      //
+      // ⚠️ 必须放进 `result` 里，不能放顶层：client.ts 见到 `result` 字段就只返回它，
+      // 顶层的其它字段前端根本收不到。
+      return json(res, 200, {
+        ok: true,
+        result: { ...result, canPage: isProbablySelect(a?.sql) },
+      });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
@@ -2158,10 +2181,14 @@ async function handle(req, res) {
           sampleRows: p.sampleRows,
           totalRows: p.totalRows,
           failures: p.failures,
+          parseErrors: p.parseErrors,
           canExecute: p.canExecute,
           ...(p.blockingReason ? { blockingReason: p.blockingReason } : {}),
           statementCount: p.statementCount,
           scriptBytes: p.scriptBytes,
+          // 规格 P3 第 3 步要求「生成 SQL 并预览」。给**前几条**而不是整个脚本：
+          // 完整的可能有几 MB，用户看不完，还白占带宽。
+          sqlPreview: p.statements.slice(0, IMPORT_SQL_PREVIEW).join("\n"),
         },
       });
     } catch (e) {

@@ -14,7 +14,6 @@ import { ScriptResultView } from "./script/ScriptResultView";
 import { cellText, isNull, CELL_TRUNCATE } from "./resultCells";
 import { dialectOf as dialectOfCjs } from "../lib/clipboard-formats.cjs";
 import {
-  canOfferPaging,
   shouldShowTruncationBanner,
   pagedSortWarning,
   SEMANTIC_DIFFERENCES,
@@ -264,7 +263,9 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
     // seq 让同一文案再次出现时也重新计时
   }, [modeNotice?.seq, dismissModeNotice]);
 
-  const offerPaging = canOfferPaging(lastRun?.sql);
+  // `canPage` 由服务端判定（isProbablySelect）—— 不在前端复制那份规则。
+  // 脚本结果不会走到这里（TableView 只渲染 TableResult），所以不用再判 kind。
+  const offerPaging = lastRun?.canPage === true;
   const showTruncBanner = shouldShowTruncationBanner(result, mode);
   const sortWarning = pagedSortWarning(mode, sort);
 

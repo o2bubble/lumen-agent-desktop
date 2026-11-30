@@ -20,7 +20,6 @@ const {
   SEMANTIC_DIFFERENCES,
   chartBlockedReason,
   exportBlockedReason,
-  canOfferPaging,
 } = require("./page-mode.cjs");
 
 // ── 截断横幅 ──
@@ -89,18 +88,9 @@ test("本地模式：图表与导出可用（返回 null）", () => {
   assert.equal(exportBlockedReason("local"), null);
 });
 
-// ── 非 SELECT 不给入口（与服务端 isProbablySelect 同口径）──
-
-test("SELECT / WITH / 带前导注释的查询：给分页入口", () => {
-  assert.equal(canOfferPaging("select * from t"), true);
-  assert.equal(canOfferPaging("  -- 注释\n SELECT 1"), true);
-  assert.equal(canOfferPaging("WITH c AS (SELECT 1) SELECT * FROM c"), true);
-});
-
-test("写操作 / DDL：不给分页入口", () => {
-  for (const sql of ["update t set a=1", "insert into t values(1)", "drop table t", "call p()"]) {
-    assert.equal(canOfferPaging(sql), false, sql);
-  }
-  assert.equal(canOfferPaging(""), false);
-  assert.equal(canOfferPaging(null), false);
-});
+// ── 「能不能分页」的判定不在这里 ──
+//
+// 它由服务端 `isProbablySelect` 判定、随 `/api/query` 的 `result.canPage` 下发。
+// 前端曾复制过一份同规则的正则 —— 两份分居不同构建单元，改一边漏一边就会
+// 出现「服务端拒绝分页、前端却给了入口」。所以这里的测试也一并删掉，
+// 判定归 `lib/page-sql.test.mjs` 与 `server.page.test.cjs` 覆盖。

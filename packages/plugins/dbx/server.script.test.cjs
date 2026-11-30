@@ -119,6 +119,11 @@ describe("多语句脚本 → kind:\"script\"", () => {
     assert.equal(res.statements[0].kind, "error");
     assert.ok(/no_such/.test(res.statements[0].error.message),
       `应带引擎的错误文本：${JSON.stringify(res.statements[0])}`);
+    // 错误码要从引擎文本里提出来，不能留空 —— 面板的错误块要显示它，
+    // 空着用户就没法拿错误码去搜
+    assert.equal(typeof res.statements[0].error.code, "string");
+    assert.notEqual(res.statements[0].error.code, "UNKNOWN_ERROR",
+      `引擎文本里带了 ERROR 号，应能提取：${JSON.stringify(res.statements[0].error)}`);
   });
 
   test("单条 SELECT 回归 → 返回形状与改前一致（cacheId / pageSize / truncated / rowCap）", async () => {

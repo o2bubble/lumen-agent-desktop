@@ -4,48 +4,14 @@
 // 放成纯函数的原因：这些判据是给用户的**语义说明**，不是布局 ——
 // 出错时用户会得出错误结论（以为排序作用于全表），因此每条都有单测钉住。
 //
-// 与 server.cjs 的 `isProbablySelect`、`lib/page-sql.cjs` 同口径：
-// 这里只做「常见非 SELECT 前缀」粗筛来藏入口，真实判定交给数据库
-// （包装失败时把数据库原始错误显示给用户，spec P0 非 SELECT）。
+// 「这条 SQL 能不能分页」的判定**不在这里** —— 它由服务端 `isProbablySelect`
+// 判定后随 `/api/query` 的 `result.canPage` 下发（见 resultStore 的 lastRun）。
+// 早先这里复制过一份同规则的正则，与实际判定分居两个构建单元：改一边漏一边时，
+// 会出现「服务端拒绝分页、前端却给了入口」，而两边各自测各自的全绿。
 //
 // 运行测试: node --test src/lib/page-mode.test.mjs
 
 "use strict";
-
-const SELECT_LEADING_RE = /^(select|with|show|describe|desc|explain)\b/i;
-
-/** 跳过前导空白与注释，返回第一个有效字符的下标（无有效字符返回 -1）。 */
-function firstSignificantIndex(sql) {
-  let i = 0;
-  while (i < sql.length) {
-    if (/\s/.test(sql[i])) {
-      i++;
-      continue;
-    }
-    if (sql[i] === "-" && sql[i + 1] === "-") {
-      while (i < sql.length && sql[i] !== "\n") i++;
-      continue;
-    }
-    if (sql[i] === "/" && sql[i + 1] === "*") {
-      const end = sql.indexOf("*/", i + 2);
-      i = end === -1 ? sql.length : end + 2;
-      continue;
-    }
-    return i;
-  }
-  return -1;
-}
-
-/**
- * 这条 SQL 是否给「数据库分页」入口。
- * 只是粗筛：show/describe 等会给出入口，包装失败时由数据库报原始错误。
- */
-function canOfferPaging(sql) {
-  if (typeof sql !== "string") return false;
-  const i = firstSignificantIndex(sql);
-  if (i < 0) return false;
-  return SELECT_LEADING_RE.test(sql.slice(i));
-}
 
 /**
  * 截断横幅是否显示。
@@ -97,7 +63,6 @@ function exportBlockedReason(mode) {
 }
 
 module.exports = {
-  canOfferPaging,
   shouldShowTruncationBanner,
   pagedSortWarning,
   pagedModeNotice,
