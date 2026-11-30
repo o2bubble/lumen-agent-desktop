@@ -8,6 +8,8 @@ import {
 import { useEditStore } from "../state/editStore";
 import { useConnectionStore } from "../state/connectionStore";
 import { CopyMenu, ExportMenu } from "./CopyExportMenus";
+import { ImportDialog } from "./import/ImportDialog";
+import { importDisabledReason } from "../lib/import-ui.cjs";
 import { ScriptResultView } from "./script/ScriptResultView";
 import { cellText, isNull, CELL_TRUNCATE } from "./resultCells";
 import { dialectOf as dialectOfCjs } from "../lib/clipboard-formats.cjs";
@@ -301,6 +303,10 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
     pkCols: schema?.pk ?? [],
   };
 
+  // 导入：**只有「点表名打开」的结果**知道往哪张表导。手写 SQL 的结果禁用并说明原因。
+  const [showImport, setShowImport] = useState(false);
+  const importOffReason = importDisabledReason(target);
+
   return (
     <>
       <div className="result-toolbar">
@@ -359,6 +365,13 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
           // D7：分页模式下只拿得到当前页；**不给「导出当前页」**（最容易被当成导出全部）
           blockedReason={exportBlockedReason(mode)}
         />
+        <button
+          disabled={!!importOffReason}
+          title={importOffReason ?? "把本地 CSV / JSON 导入这张表"}
+          onClick={() => setShowImport(true)}
+        >
+          导入数据
+        </button>
         {selected.size > 0 && (
           <span className="rows-info" style={{ color: "var(--accent)" }}>
             已选 {selected.size} 行
@@ -606,6 +619,18 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
       </div>
 
       {detail !== null && <CellDetail value={detail} onClose={() => setDetail(null)} />}
+
+      {showImport && target && (
+        <ImportDialog
+          target={target}
+          onClose={() => setShowImport(false)}
+          onImported={() => {
+            setShowImport(false);
+            // 导入成功后**重跑当前查询** —— 与单元格编辑提交后一致
+            onCommitted?.();
+          }}
+        />
+      )}
 
       {/* 单元格编辑浮层 */}
       {editing && (
