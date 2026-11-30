@@ -95,6 +95,12 @@ describe("POST /api/page 与 /api/count：数据库层分页（ticket 02）", ()
     assert.equal(res.pageSize, SIZE);
     assert.equal(res.totalRows, null, "总数默认不自动算（spec P0）");
     assert.equal(res.truncated, false);
+    // 页脚按 rowOffset 算「第 N–M 行」；缺了就是 NaN（真机验收踩到过）
+    assert.equal(res.rowOffset, 0, "第 0 页偏移为 0");
+
+    const p2 = await page({ userSql: "SELECT * FROM t", page: 2, pageSize: SIZE, sort: [{ column: "id", dir: "asc" }] });
+    assert.equal(p2.result.rowOffset, 2 * SIZE, "第 N 页偏移 = N × pageSize");
+    assert.equal(p2.result.rows[0][0], 2 * SIZE + 1, "偏移与实际首行对得上");
     assert.equal(res.rows.length, SIZE);
   });
 

@@ -188,9 +188,22 @@ export const useResultStore = create<ResultState>((set, getState) => {
         sort: sort.length ? sort : undefined,
         filters: filters.length ? filters : undefined,
       });
-      // 翻页会覆盖结果，旧的总数/截断标记都属于上一次查询 → 不带过去
+      // 翻页会覆盖结果，旧的截断标记属于上一次查询 → 不带过去。
+      //
+      // 但**总数要带过去**：它取决于 (sql, 过滤)，与页码无关。用户点了「算总数」
+      // 在百万行表上可能等了几秒，翻一页就变回「行数未知」等于白等。
+      // 过滤一变这里会被 refetch 前的 setFilters 重置，所以不会串。
+      const carryTotal = t.totalRows;
       set({
-        result: { ...next, mode: "paged", totalRows: null, totalPages: null },
+        result: {
+          ...next,
+          mode: "paged",
+          totalRows: typeof carryTotal === "number" ? carryTotal : null,
+          totalPages:
+            typeof carryTotal === "number"
+              ? Math.max(1, Math.ceil(carryTotal / next.pageSize))
+              : null,
+        },
         paging: false,
         countError: null,
         phase: "done",
@@ -198,6 +211,13 @@ export const useResultStore = create<ResultState>((set, getState) => {
     } catch (e) {
       set({ paging: false, error: (e as Error).message, phase: "error" });
     }
+  };
+
+  /** 清掉已算出的总数（条件变了它就不再成立）。 */
+  const dropTotal = () => {
+    const t = tableOf();
+    if (!t || typeof t.totalRows !== "number") return;
+    set({ result: { ...t, totalRows: null, totalPages: null } });
   };
 
   /** 重取一页。按当前模式分流：paged 下推、local 从缓存切片。 */
@@ -312,11 +332,14 @@ export const useResultStore = create<ResultState>((set, getState) => {
 
     async setFilters(filters) {
       set({ filters });
+      // 过滤会改变总数 → 先清掉，否则 fetchPaged 会把过滤前的数带过来
+      dropTotal();
       await refetch(0);
     },
 
     async clearView() {
       set({ sort: [], filters: [] });
+      dropTotal();
       await refetch(0);
     },
 
@@ -325,7 +348,14 @@ export const useResultStore = create<ResultState>((set, getState) => {
       if (!t || !getState().lastRun) return;
       // **不清空**排序/过滤：用户往往正是因为刚排序发现不对才切过来
       getState().beforeModeChange?.();
-      set({ mode: "paged", result: { ...t, mode: "paged" }, countError: null });
+      // ⚠️ 必须清掉总页数/总数：本地模式的「共 9000 行 / 45 页」是**缓存里**的行数，
+      // 分页模式面对的是全表。带过去会让用户以为全表只有 9000 行
+      // （真机验收踩到：paged 页脚显示「共 9000 行」而全表其实 50000 行）。
+      set({
+        mode: "paged",
+        result: { ...t, mode: "paged", totalRows: null, totalPages: null },
+        countError: null,
+      });
       await fetchPaged(0, t.pageSize);
       // 下推失败（如 SELECT ... FOR UPDATE）时已经切到 error 页，就不再说「已切换」
       if (getState().phase !== "error") notice("paged");

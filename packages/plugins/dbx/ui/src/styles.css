@@ -496,6 +496,15 @@ button.danger:hover:not(:disabled) {
   padding: 6px 8px;
   border-bottom: 1px solid var(--border-light);
   flex-shrink: 0;
+  /* 窄侧栏（浮窗可拖到很窄）时按钮会被挤成「一个字一行」的竖条 ——
+     实测 473px 宽下「切回本地模式」变成 50×58 的方块。允许换行，禁止按钮内折行。 */
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.result-toolbar > button,
+.result-toolbar > .mode-badge {
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .filter-bar {

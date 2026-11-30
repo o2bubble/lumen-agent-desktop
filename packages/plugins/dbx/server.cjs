@@ -438,11 +438,13 @@ function toStatementResult(r) {
   const index = r?.statement_index ?? 0;
   const elapsedMs = Number(r?.execution_time_ms) || 0;
   if (r?.execution_error === true) {
+    // 此处 error_message **就是**错误文本（与「成功语句里它存原文片段」是两种用法）。
+    // 错误码从文本里提出来 —— 面板的错误块要显示它，空着用户就没法拿码去搜。
+    const message = String(r?.error_message ?? "") || "执行出错";
     return {
       index,
       kind: "error",
-      // 此处 error_message **就是**错误文本（与「成功语句里它存原文片段」是两种用法）
-      error: { message: String(r?.error_message ?? "") || "执行出错" },
+      error: { message, code: errorCodeOf(message) },
       elapsedMs,
     };
   }
@@ -843,6 +845,9 @@ const TOOLS = {
       rows: qr.rows,
       page: pageNo,
       pageSize,
+      // 本页第一行在全表中的偏移。表格页脚按它算「第 N–M 行」——
+      // 不给的话前端拿 undefined + 1 会渲染出「第 NaN–NaN 行」（实测踩到）。
+      rowOffset: pageNo * pageSize,
       // 惰性：分页模式默认不算总数（百万行 COUNT(*) 可能几秒）
       totalRows: null,
       // 本页已全量返回（LIMIT pageSize），够不够由 page.length 判断

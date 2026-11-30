@@ -80,6 +80,14 @@ describe("多语句脚本 → kind:\"script\"", () => {
     assert.equal(res.statements[1].kind, "error");
     assert.ok(res.statements[1].error && /no_such/.test(res.statements[1].error.message),
       `错误消息应提到表名：${JSON.stringify(res.statements[1])}`);
+    // 多语句里的失败条也要带错误码（与 batch 单条归一那条一致）。
+    // 2026-11-30 真机验收抓到过：只补了归一分支、漏了这里，面板错误块的码是空的。
+    //
+    // 这里只断言「字段存在且是字符串」：SQLite 的错误文本是 `no such table: x`，
+    // 没有 MySQL 那种 `ERROR 1146 (42S02)` 数字码，提取不到时给 UNKNOWN_ERROR 是对的。
+    assert.equal(typeof res.statements[1].error.code, "string",
+      `错误码字段不能缺：${JSON.stringify(res.statements[1].error)}`);
+    assert.ok(res.statements[1].error.code.length > 0);
     assert.equal(res.stoppedAtIndex, 1);
   });
 
