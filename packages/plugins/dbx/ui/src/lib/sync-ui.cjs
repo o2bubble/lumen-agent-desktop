@@ -45,9 +45,11 @@ function partitionSkipped(skipped) {
   const other = [];
   for (const item of Array.isArray(skipped) ? skipped : []) {
     if (!item) continue;
-    const reason = String(item.reason || "");
-    if (reason.includes("改类型")) typeChanges.push(item);
-    else if (reason.includes("不自动删除")) targetOnly.push(item);
+    // 按 `code` 分组，**不看 reason 文案** —— 文案是给人看的，随时可能改；
+    // 早先按 `includes("改类型")` 分支，文案一调整个分组就静默错位。
+    const code = typeof item.code === "string" ? item.code : "";
+    if (code === "typeChange") typeChanges.push(item);
+    else if (code === "targetOnly") targetOnly.push(item);
     else other.push(item);
   }
   return { typeChanges, targetOnly, other };

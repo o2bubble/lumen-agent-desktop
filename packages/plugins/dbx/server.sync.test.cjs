@@ -386,3 +386,55 @@ describe("进程内：execute 语义", () => {
     assert.equal(m.chanSeen.length, 0, "确认守卫应在碰引擎之前生效");
   });
 });
+
+// ── 引擎回执的翻译：两种「失败会被当成成功」的形状 ──
+//
+// 2026-11-30 review 抓到：`executeSchemaStatement` 只读 `structuredContent.result`
+// （单数）。引擎对多语句返回 `results`（复数）时 `result` 是 undefined →
+// 不抛错 → 失败被计成 ok，「遇错即停」就不是硬保证了。
+
+describe("interpretSchemaExecuteResult：回执形状", () => {
+  const { interpretSchemaExecuteResult } = srv;
+
+  test("单数 result：正常取出 affected/time", () => {
+    const r = interpretSchemaExecuteResult(
+      { structuredContent: { result: { affected_rows: 3, execution_time_ms: 7 } } },
+      0,
+    );
+    assert.equal(r.affected_rows, 3);
+    assert.equal(r.execution_time_ms, 7);
+  });
+
+  test("复数 results：取最后一条", () => {
+    const r = interpretSchemaExecuteResult(
+      { structuredContent: { results: [
+        { affected_rows: 1, execution_time_ms: 2 },
+        { affected_rows: 5, execution_time_ms: 9 },
+      ] } },
+      0,
+    );
+    assert.equal(r.affected_rows, 5);
+  });
+
+  test("复数 results 里有 execution_error → **必须抛**（否则失败被当成成功）", () => {
+    assert.throws(
+      () => interpretSchemaExecuteResult(
+        { structuredContent: { results: [
+          { affected_rows: 1, execution_time_ms: 2 },
+          { execution_error: true, error_message: "ERROR 1064: 语法错" },
+        ] } },
+        0,
+      ),
+      /ERROR 1064/,
+      "复数形态下的失败必须抛，不能因为读不到 result 就当成 ok",
+    );
+  });
+
+  test("空回执（既无 result 也无 results）→ 抛，不猜「应该成功了」", () => {
+    assert.throws(
+      () => interpretSchemaExecuteResult({ structuredContent: {} }, 0),
+      /没有返回执行回执/,
+    );
+    assert.throws(() => interpretSchemaExecuteResult(undefined, 0), /没有返回执行回执/);
+  });
+});

@@ -145,18 +145,23 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
   const tables = Array.isArray(diff && diff.tables) ? diff.tables : [];
 
   const alterOps = []; // 表侧语句：要排在所有 CREATE 之后
+  /** 有「给已有表加外键」时置真 —— 那些语句复制不了源库的 ON DELETE/UPDATE 动作 */
+  let fkActionLikelyLost = false;
   const skipped = [];
   const createNames = [];
   const sourceDdlForNew = new Map(); // 只用于拓扑提取引用
 
-  const skip = (table, kind, name, reason) => skipped.push({ table, kind, name, reason });
+  // `code` 是**结构化**的归类键：UI 按它分组，**不按 reason 文案做分支**。
+  // 文案是给人看的，随时可能改；拿它当判据会让分组静默错位（review 抓到的）。
+  const skip = (table, kind, name, reason, code) =>
+    skipped.push({ table, kind, name, reason, code });
 
   for (const t of tables) {
     // ── 表只在源侧有 → CREATE TABLE ─────────────────────────────
     if (t.status === src) {
       const ddlText = ddl.get(t.name);
       if (typeof ddlText !== "string" || ddlText.trim() === "") {
-        skip(t.name, "table", t.name, "未取得该表的建表 DDL（SHOW CREATE TABLE），无法生成 CREATE");
+        skip(t.name, "table", t.name, "未取得该表的建表 DDL（SHOW CREATE TABLE），无法生成 CREATE", "noDdl");
         continue;
       }
       createNames.push(t.name);
@@ -166,7 +171,7 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
 
     // ── 目标侧独有的表 → 不自动删 ───────────────────────────────
     if (t.status === other) {
-      skip(t.name, "table", t.name, "目标侧多出来的不自动删除");
+      skip(t.name, "table", t.name, "目标侧多出来的不自动删除", "targetOnly");
       continue;
     }
 
@@ -193,9 +198,9 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
           riskReason,
         });
       } else if (item.status === other) {
-        skip(t.name, "column", item.name, "目标侧多出来的不自动删除");
+        skip(t.name, "column", item.name, "目标侧多出来的不自动删除", "targetOnly");
       } else if (item.status === "changed") {
-        skip(t.name, "column", item.name, "改类型可能截断数据，请手工确认");
+        skip(t.name, "column", item.name, "改类型可能截断数据，请手工确认", "typeChange");
       }
     }
 
@@ -212,9 +217,9 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
         }
         alterOps.push({ sql, kind: "addIndex", table: t.name, risk: RISK.slow, riskReason: "大表可能锁表较久" });
       } else if (item.status === other) {
-        skip(t.name, "index", item.name, "目标侧多出来的不自动删除");
+        skip(t.name, "index", item.name, "目标侧多出来的不自动删除", "targetOnly");
       } else if (item.status === "changed") {
-        skip(t.name, "index", item.name, "索引定义不同，改索引可能影响性能，请手工确认");
+        skip(t.name, "index", item.name, "索引定义不同，改索引可能影响性能，请手工确认", "definitionChanged");
       }
     }
 
@@ -229,12 +234,19 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
           kind: "addForeignKey",
           table: t.name,
           risk: RISK.mayFail,
-          riskReason: "现有数据不满足外键约束会失败",
+          // 源库的 ON DELETE / ON UPDATE 动作**拿不到**：schema-diff 只提取
+          // 列、目标表、约束名，不提取动作。所以这条外键在目标库会是 MySQL 默认的
+          // RESTRICT —— 与源库不通（源库若是 CASCADE，删父行时行为**静默不同**）。
+          // 不假装照抄，把这句话给到用户。
+          riskReason:
+            "现有数据不满足外键约束会失败；且源库的 ON DELETE/ON UPDATE 动作不会被复制" +
+            "（目标库为 MySQL 默认的 RESTRICT），如源库是 CASCADE 请手工确认",
         });
+        fkActionLikelyLost = true;
       } else if (item.status === other) {
-        skip(t.name, "foreignKey", item.name, "目标侧多出来的不自动删除");
+        skip(t.name, "foreignKey", item.name, "目标侧多出来的不自动删除", "targetOnly");
       } else if (item.status === "changed") {
-        skip(t.name, "foreignKey", item.name, "外键定义不同，请手工确认");
+        skip(t.name, "foreignKey", item.name, "外键定义不同，请手工确认", "definitionChanged");
       }
     }
   }
@@ -263,6 +275,14 @@ function buildSyncPlan({ diff, direction, sourceDdl, tableEmptiness } = {}) {
     risk: RISK.safe,
     riskReason: undefined,
   }));
+
+  if (fkActionLikelyLost) {
+    notes.push(
+      "给已有表加的那几条外键**不会复制**源库的 ON DELETE / ON UPDATE 动作 —— " +
+        "差异层没提取它们，目标库会用 MySQL 默认的 RESTRICT。源库若是 CASCADE，" +
+        "删父行时的行为会不同，请执行后手工核对。",
+    );
+  }
 
   return { statements: [...creates, ...alterOps], skipped, notes };
 }

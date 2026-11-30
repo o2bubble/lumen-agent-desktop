@@ -25,12 +25,19 @@ export interface SyncStatement {
 
 export type SkipKind = "table" | "column" | "index" | "foreignKey";
 
+/**
+ * 不同步的原因码。**UI 按它分组，不按 `reason` 文案做分支** ——
+ * 文案是给人看的，随时可能改；拿它当判据会让分组静默错位。
+ */
+export type SkipCode = "targetOnly" | "typeChange" | "definitionChanged" | "noDdl";
+
 export interface SkippedItem {
   table: string;
   kind: SkipKind;
   /** 表/列/索引/外键名 */
   name: string;
   reason: string;
+  code: SkipCode;
 }
 
 export interface SyncPlan {

@@ -2043,6 +2043,33 @@ async function buildSchemaSyncPlan({ left, right, direction }, deps = resolveSyn
 }
 
 /**
+ * 把引擎的原始响应翻译成「成功 / 失败」。
+ *
+ * 单抽出来是为了能被测试直接喂各种形状 —— 尤其是 `results`（复数）与空回执，
+ * 那两种正是「失败被当成成功」的高危形状。
+ *
+ * 规则：
+ *   · `results`（复数）里任一条 `execution_error === true` → 抛
+ *   · 两种形状都没有 → 抛（拿不到回执不猜「应该成功了」）
+ *   · 否则取最后一条的 affected/time
+ */
+function interpretSchemaExecuteResult(raw, started) {
+  const sc = raw?.structuredContent;
+  const rows = Array.isArray(sc?.results) ? sc.results : sc?.result ? [sc.result] : [];
+  for (const r of rows) {
+    if (r && r.execution_error === true) throw new Error(String(r.error_message || "执行失败"));
+  }
+  if (rows.length === 0) {
+    throw new Error("数据库没有返回执行回执，无法确认这条语句是否生效");
+  }
+  const last = rows[rows.length - 1];
+  return {
+    affected_rows: last?.affected_rows ?? null,
+    execution_time_ms: last?.execution_time_ms ?? Date.now() - started,
+  };
+}
+
+/**
  * 执行一条 DDL。**不包事务**（DDL 隐式提交）、**不 continue_on_error**（遇错即停
  * 由调用方保证 —— 这里每条单独调用一次，失败会抛）。
  *
@@ -2056,12 +2083,9 @@ async function executeSchemaStatement(engine, sql) {
     sql,
     ...(engine.database ? { database: engine.database } : {}),
   });
-  const qr = raw?.structuredContent?.result;
-  return {
-    affected_rows: qr?.affected_rows ?? null,
-    execution_time_ms: qr?.execution_time_ms ?? Date.now() - started,
-  };
+  return interpretSchemaExecuteResult(raw, started);
 }
+
 
 /**
  * 执行同步（spec D5）。三条硬约束：
@@ -2720,6 +2744,8 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
     executeSchemaSync,
     runSchemaSyncTool,
     resolveSyncDeps,
+    // 引擎回执 → 成功/失败的翻译（`results` 复数与空回执两种高危形状）
+    interpretSchemaExecuteResult,
   };
 }
 

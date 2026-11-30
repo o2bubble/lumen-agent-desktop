@@ -76,21 +76,32 @@ test("只有危险项（无语句）→ hasExecutable=false（执行按钮要禁
   assert.equal(s.hasExecutable, false);
 });
 
-// ── D3：危险项只展示不执行 ─────────────────────────────────────────
 
-test("D3 危险项按性质分组：改类型的列单独挑得出来", () => {
+test('按 code 分组：文案变了也不影响分组（早先按 includes 会错）', () => {
   const skipped = [
-    { table: "t1", kind: "column", name: "col_a", reason: "改类型可能截断数据，请手工确认" },
-    { table: "t2", kind: "column", name: "col_b", reason: "目标侧多出来的不自动删除" },
-    { table: "t3", kind: "index", name: "ix", reason: "索引定义不同，改索引可能影响性能，请手工确认" },
-    { table: "t4", kind: "foreignKey", name: "fk", reason: "外键定义不同，请手工确认" },
-    { table: "t5", kind: "table", name: "t5", reason: "目标侧多出来的不自动删除" },
+    { table: 't1', kind: 'column', name: 'c1', reason: '随便什么新文案', code: 'typeChange' },
+    { table: 't2', kind: 'table', name: 't2', reason: '改类型（这句不该影响分组）', code: 'targetOnly' },
   ];
   const p = partitionSkipped(skipped);
-  // 「改类型」类：正文里点名「改类型」的那一条
+  assert.equal(p.typeChanges.length, 1, '靠 code 归到改类型');
+  assert.equal(p.typeChanges[0].name, 'c1');
+  assert.equal(p.targetOnly.length, 1, '文案里有改类型也不能把它拉到 typeChanges');
+  assert.equal(p.targetOnly[0].name, 't2');
+});
+
+// ── D3：危险项只展示不执行 ─────────────────────────────────────────
+
+test("D3 危险项按 code 分组 —— 不看 reason 文案", () => {
+  const skipped = [
+    { table: "t1", kind: "column", name: "col_a", reason: "改类型可能截断数据，请手工确认", code: "typeChange" },
+    { table: "t2", kind: "column", name: "col_b", reason: "目标侧多出来的不自动删除", code: "targetOnly" },
+    { table: "t3", kind: "index", name: "ix", reason: "索引定义不同，改索引可能影响性能，请手工确认", code: "definitionChanged" },
+    { table: "t4", kind: "foreignKey", name: "fk", reason: "外键定义不同，请手工确认", code: "definitionChanged" },
+    { table: "t5", kind: "table", name: "t5", reason: "目标侧多出来的不自动删除", code: "targetOnly" },
+  ];
+  const p = partitionSkipped(skipped);
   assert.equal(p.typeChanges.length, 1);
   assert.equal(p.typeChanges[0].name, "col_a");
-  // 「目标侧多出来的」（不删）与「其它需人工确认」分开
   assert.equal(p.targetOnly.length, 2);
   assert.equal(p.other.length, 2);
   // 三类加起来 = 全部，没有丢项

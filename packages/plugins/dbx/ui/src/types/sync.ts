@@ -44,6 +44,12 @@ export interface SyncStatement {
 
 export type SyncSkipKind = "table" | "column" | "index" | "foreignKey";
 
+/**
+ * 不同步的原因码。**UI 按它分组，不按 `reason` 文案做分支** ——
+ * 文案是给人看的，随时可能改；拿它当判据会让分组静默错位。
+ */
+export type SyncSkipCode = "targetOnly" | "typeChange" | "definitionChanged" | "noDdl";
+
 /** 被跳过的危险项（spec D3：只展示不执行）。 */
 export interface SyncSkipped {
   table: string;
@@ -51,6 +57,7 @@ export interface SyncSkipped {
   name: string;
   /** 为什么不同步（给用户看的一句话）。 */
   reason: string;
+  code: SyncSkipCode;
 }
 
 export interface SyncPlan {
