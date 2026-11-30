@@ -414,6 +414,59 @@ const AI_MAX_ROWS = 1000;
 /** 面板单次查询最多抓多少行（须 ≤ 引擎上限 9000）。 */
 const PANEL_MAX_ROWS = 9000;
 
+/**
+ * 脚本（多语句）里**每条查询**最多返回多少行。
+ *
+ * 这是引擎侧的硬约束：`dbx_execute_query` 的工具描述写明多语句路由到 batch executor
+ * 后「stay at 100 rows」，`max_rows` 对它们不生效。面板绕不过去，只能如实告诉用户，
+ * 否则用户会以为数据只有 100 行（「没数据被当成好消息」的典型形态）。
+ */
+const SCRIPT_ROW_CAP = 100;
+
+/**
+ * 引擎 `results[]` 的一条 → 面板的 StatementResult（纯映射，不做判断）。
+ *
+ * 三个实测坑（见 spec D1c）：
+ *   · 判失败**只能看 `execution_error === true`** —— 成功语句的 `error_message`
+ *     也有值（存的是语句原文片段 `"1"`、`"3"`），拿它判会把成功语句全标红
+ *   · `statement_index` 单条时可能为 null → 按 0
+ *   · 没有结果集（DDL / 写入）时 `columns` 为空数组 → kind 是 message，带影响行数
+ */
+function toStatementResult(r) {
+  const index = r?.statement_index ?? 0;
+  const elapsedMs = Number(r?.execution_time_ms) || 0;
+  if (r?.execution_error === true) {
+    return {
+      index,
+      kind: "error",
+      // 此处 error_message **就是**错误文本（与「成功语句里它存原文片段」是两种用法）
+      error: { message: String(r?.error_message ?? "") || "执行出错" },
+      elapsedMs,
+    };
+  }
+  const columns = (r?.columns || []).map((name, i) => ({
+    name,
+    type: r?.column_types?.[i] ?? null,
+  }));
+  if (columns.length === 0) {
+    // 无结果集：DDL / UPDATE / INSERT / DELETE。rows 为空、只有影响行数。
+    return {
+      index,
+      kind: "message",
+      affectedRows: r?.affected_rows ?? null,
+      elapsedMs,
+    };
+  }
+  return {
+    index,
+    kind: "table",
+    columns,
+    rows: Array.isArray(r?.rows) ? r.rows : [],
+    truncated: !!r?.truncated,
+    elapsedMs,
+  };
+}
+
 function clampAiRows(requested) {
   const n = Number(requested);
   if (!Number.isFinite(n) || n <= 0) return AI_MAX_ROWS;
@@ -607,12 +660,68 @@ const TOOLS = {
     const pageSize = clampPageSize(a?.pageSize);
     const started = Date.now();
 
-    const raw = await dbx.callToolRaw("dbx_execute_query", {
-      connection_id: id,
-      sql: a.sql,
-      ...(a?.database ? { database: a.database } : {}),
-      max_rows: PANEL_MAX_ROWS,
-    });
+    // 两个可选开关只 `execute_batch` 支持（`execute_query` 没有这两个参数）。
+    // **这是唯一的 API 选择依据**，不是「是不是多条」：单条也可能想包事务。
+    const wantBatch = !!(a?.continueOnError || a?.useTransaction);
+
+    let raw;
+    if (wantBatch) {
+      // `callToolRaw` 遇到 isError 会抛（丢掉 content 与错误码）。但 batch 的单条报错
+      // 是 isError:true 且**没有 structuredContent** —— 我们恰恰要把它归一成一条
+      // error 结果，所以直接走 _rpc 拿原始响应，不经过那层抛错。
+      raw = await dbx._rpc("tools/call", {
+        name: "dbx_execute_batch",
+        arguments: {
+          connection_id: id,
+          sql: a.sql,
+          ...(a?.database ? { database: a.database } : {}),
+          ...(a?.continueOnError ? { continue_on_error: true } : {}),
+          ...(a?.useTransaction ? { use_transaction: true } : {}),
+        },
+      });
+    } else {
+      // 默认走 execute_query：单条返回 `result`、多条由引擎自动路由 batch 返回 `results`。
+      raw = await dbx.callToolRaw("dbx_execute_query", {
+        connection_id: id,
+        sql: a.sql,
+        ...(a?.database ? { database: a.database } : {}),
+        max_rows: PANEL_MAX_ROWS,
+      });
+    }
+
+    // 多语句 → 引擎给的是 `results`（**复数**）数组，不是 `result`。
+    // 之前只读单数 → 多条时取到 undefined → 落进文本回退，用户看到一坨 markdown。
+    const results = raw?.structuredContent?.results;
+    if (Array.isArray(results)) {
+      const elapsed = results.reduce((sum, r) => sum + (Number(r?.execution_time_ms) || 0), 0);
+      // 「停在第几条」= 失败的那条是**最后**返回的一条（后面没再执行）。
+      // 勾了 continue_on_error 时失败条后面还有结果，说明没停 → 不设 stoppedAtIndex。
+      const lastIdx = results.length - 1;
+      const stopped = results[lastIdx]?.execution_error === true ? lastIdx : undefined;
+      return {
+        kind: "script",
+        statements: results.map(toStatementResult),
+        // 只报「停在第几条」，不编造「还有 N 条未执行」
+        // （引擎不给总数，自己切语句会与方言切分器不一致）。
+        ...(stopped !== undefined ? { stoppedAtIndex: stopped } : {}),
+        elapsedMs: elapsed || Date.now() - started,
+        rowCapPerStatement: SCRIPT_ROW_CAP,
+      };
+    }
+
+    // batch 的单条报错：isError:true 且没有 structuredContent → 归一成一条 error，
+    // 否则面板拿到空白。走 execute_query 时不会到这（它会抛出，调用方按失败处理）。
+    if (raw?.isError) {
+      const text = (raw?.content || [])
+        .map((c) => (c.type === "text" ? c.text : ""))
+        .join("\n");
+      return {
+        kind: "script",
+        statements: [{ index: 0, kind: "error", error: { message: text || "执行出错" } }],
+        elapsedMs: Date.now() - started,
+        rowCapPerStatement: SCRIPT_ROW_CAP,
+      };
+    }
 
     const qr = raw?.structuredContent?.result;
     if (!qr || !Array.isArray(qr.rows)) {
@@ -625,6 +734,21 @@ const TOOLS = {
         text,
         affectedRows: qr?.affected_rows ?? null,
         elapsedMs: Date.now() - started,
+      };
+    }
+
+    // 单条语句里**没有结果集**的写法（DDL / UPDATE / INSERT / DELETE）：引擎给的是
+    // `result`，但 rows 为空、columns 为空。按表格返回会让结果区变成一张空表，
+    // 用户看不到「影响了几行」。这类语句按 message 返回，把影响行数带上。
+    if (qr.rows.length === 0 && !(qr.columns || []).length) {
+      const text = (raw?.content || [])
+        .map((c) => (c.type === "text" ? c.text : ""))
+        .join("\n");
+      return {
+        kind: "message",
+        text,
+        affectedRows: qr.affected_rows ?? null,
+        elapsedMs: qr.execution_time_ms ?? Date.now() - started,
       };
     }
 
