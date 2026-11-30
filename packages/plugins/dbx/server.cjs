@@ -27,6 +27,7 @@ const schemaDiff = require("./lib/schema-diff.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
+const { buildPageSql, buildCountSql } = require("./lib/page-sql.cjs");
 const {
   dialectOf,
   quoteIdent,
@@ -504,6 +505,16 @@ function clampPageSize(n) {
 }
 
 /**
+ * 数据库分页的页码（0 起）。与 pageView 的页码不同：那里因本地缓存知道总页数，
+ * 会夹到最后一页；这里总数未知，**不夹** —— 超出范围就让库返回空集（OFFSET 翻到底），
+ * 夹到最后页反而会把「第 99999 页」显示成最后一页那样有数据。
+ */
+function toPageIndex(n) {
+  const v = Math.floor(Number(n));
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+/**
  * 从缓存里切一页出来。**纯函数式读取**，不改缓存。
  *
  * 返回的形状就是面板表格要的：列定义 + 这一段行 + 总数/页码信息。
@@ -772,6 +783,100 @@ const TOOLS = {
       // 写语句（UPDATE/INSERT/DELETE）没有结果集，引擎只给影响行数
       affectedRows: qr.affected_rows ?? null,
     };
+  },
+
+  /**
+   * **数据库分页**入口（spec P0）：把「排序 / 过滤 / 分页」一起下推到库。
+   *
+   * 与 `dbx_query_panel` 的区别是数据来源：那个取回前 9000 行在**本地**切片，
+   * 排序过滤只作用于这 9000 行；这个让库自己算 OFFSET，作用于**全表**。
+   *
+   * 硬约束（D0）：
+   *   · 排序 / 过滤 / 分页由 lib/page-sql.cjs 一起拼进子查询包装，缺一不可；
+   *   · **不写结果缓存** —— 每页都是一次新查询，翻页本来就要重查；
+   *   · **不记查询历史** —— 否则翻 50 页刷 50 条；
+   *   · `totalRows: null` —— 总数走 /api/count 惰性算，不挂在每次翻页上。
+   *
+   * 不拒绝非 SELECT：包装后交给数据库判，失败把原始错误＋「不能分页」提示返回。
+   * 真去解析 SQL 判「能不能子查询」一定会漏（D0）。
+   */
+  async dbx_page(a) {
+    const userSql = typeof a?.sql === "string" ? a.sql : "";
+    if (!userSql.trim()) throw new Error("SQL 语句不能为空");
+    const { id, dialect } = await connectionDialect(a?.connectionId);
+    const pageNo = toPageIndex(a?.page);
+    const pageSize = clampPageSize(a?.pageSize);
+    const started = Date.now();
+
+    const sql = buildPageSql({ userSql, sort: a?.sort, filters: a?.filters, page: pageNo, pageSize, dialect });
+    let raw;
+    try {
+      raw = await dbx.callToolRaw("dbx_execute_query", {
+        connection_id: id,
+        sql,
+        ...(a?.database ? { database: a.database } : {}),
+        // 单页最多 pageSize（≤2000）行；给足预算，避免被引擎默认上限截断
+        max_rows: PANEL_MAX_ROWS,
+      });
+    } catch (e) {
+      // 包装失败（UPDATE / DDL / FOR UPDATE / INTO OUTFILE …）：原样返回库的错误，
+      // 再说清「这条语句不能分页」和出路（自己写 LIMIT）。
+      throw new Error(
+        `这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库返回：${String(e?.message || e)}`,
+      );
+    }
+
+    const qr = raw?.structuredContent?.result;
+    if (!qr || !Array.isArray(qr.rows)) {
+      throw new Error("这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库没有返回结果集。");
+    }
+    const columns = (qr.columns || []).map((name, i) => ({ name, type: qr.column_types?.[i] ?? null }));
+    return {
+      // 形状可直接当 TableResult 用（与 /api/query 同一个概念，消费方一视同仁）
+      kind: "table",
+      mode: "paged",
+      columns,
+      rows: qr.rows,
+      page: pageNo,
+      pageSize,
+      // 惰性：分页模式默认不算总数（百万行 COUNT(*) 可能几秒）
+      totalRows: null,
+      // 本页已全量返回（LIMIT pageSize），够不够由 page.length 判断
+      truncated: !!qr.truncated,
+      elapsedMs: qr.execution_time_ms ?? Date.now() - started,
+    };
+  },
+
+  /**
+   * 「算总数」（spec P0）：用户点了才算。**过滤必须一起带**，否则「分页有过滤、
+   * 总数没过滤」两个数字对不上。排序与总数无关，buildCountSql 不用它。
+   */
+  async dbx_count(a) {
+    const userSql = typeof a?.sql === "string" ? a.sql : "";
+    if (!userSql.trim()) throw new Error("SQL 语句不能为空");
+    const { id, dialect } = await connectionDialect(a?.connectionId);
+
+    const sql = buildCountSql({ userSql, filters: a?.filters, dialect });
+    let raw;
+    try {
+      raw = await dbx.callToolRaw("dbx_execute_query", {
+        connection_id: id,
+        sql,
+        ...(a?.database ? { database: a.database } : {}),
+        max_rows: 1,
+      });
+    } catch (e) {
+      throw new Error(
+        `这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库返回：${String(e?.message || e)}`,
+      );
+    }
+    const qr = raw?.structuredContent?.result;
+    const first = qr?.rows?.[0];
+    const total = Array.isArray(first) ? Number(first[0]) : Number.NaN;
+    if (!Number.isFinite(total)) {
+      throw new Error("这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库没有返回可用的计数。");
+    }
+    return { total };
   },
 
   async dbx_query_batch(a) {
@@ -1634,6 +1739,41 @@ async function handle(req, res) {
         filters: url.searchParams.get("filters"),
       };
       return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200, view) });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // 数据库分页（spec P0）：每页是一次新查询、下推到库，**不写缓存、不记历史**。
+  if (url.pathname === "/api/page" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const result = await TOOLS.dbx_page({
+        connectionId: a?.connectionId,
+        database: a?.database,
+        sql: a?.userSql,
+        page: a?.page,
+        pageSize: a?.pageSize,
+        sort: a?.sort,
+        filters: a?.filters,
+      });
+      return json(res, 200, { ok: true, result });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // 总数（惰性）：用户点了才跑。**过滤必须一起带**（见 TOOLS.dbx_count）。
+  if (url.pathname === "/api/count" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const result = await TOOLS.dbx_count({
+        connectionId: a?.connectionId,
+        database: a?.database,
+        sql: a?.userSql,
+        filters: a?.filters,
+      });
+      return json(res, 200, { ok: true, result });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
