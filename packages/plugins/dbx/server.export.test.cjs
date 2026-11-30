@@ -112,6 +112,51 @@ describe("server.cjs 导出契约（ticket 06）", () => {
       `应为 SQLite 引用的 INSERT：${r.body.slice(0, 200)}`);
   });
 
+  // ── csv-excel（ticket 04）：内容与 csv 一致，文件头加 UTF-8 BOM ──
+  // BOM 是**传输层**的事：加的应该是 server.cjs 的 /api/export，不是 export-serialize。
+  // 三条断言各管一件事：有 BOM / 没有 BOM / 除 BOM 外逐字节相同 —— 少一条都可能
+  // 让「顺手给两边都加」或「内容被改坏」蒙混过关。
+
+  test("csv-excel：响应前三个字节是 UTF-8 BOM（EF BB BF）", async () => {
+    const q = await query("SELECT * FROM t");
+    const r = await request(server.port, "GET", exportUrl(q.cacheId, "csv-excel"), undefined, { raw: true });
+    assert.equal(r.status, 200, r.body.slice(0, 200));
+    const first3 = r.buffer.subarray(0, 3);
+    assert.deepEqual([...first3], [0xef, 0xbb, 0xbf], `应为 EF BB BF，实得 ${[...first3].map((b) => b.toString(16)).join(" ")}`);
+  });
+
+  test("csv：响应前三个字节不是 BOM（防止顺手给 csv 也加）", async () => {
+    const q = await query("SELECT * FROM t");
+    const r = await request(server.port, "GET", exportUrl(q.cacheId, "csv"), undefined, { raw: true });
+    assert.equal(r.status, 200);
+    const first3 = [...r.buffer.subarray(0, 3)];
+    assert.notDeepEqual(first3, [0xef, 0xbb, 0xbf], `csv 不应有 BOM，实得 ${first3.map((b) => b.toString(16)).join(" ")}`);
+    // 且首字节直接是列名「id」的 i（0x69）—— 内容不变
+    assert.equal(first3[0], 0x69, `csv 应直接以列名开头，实得 ${r.buffer.subarray(0, 8).toString("utf8")}`);
+  });
+
+  test("csv 与 csv-excel：去掉 BOM 后逐字节相同", async () => {
+    const q = await query("SELECT * FROM t");
+    const plain = await request(server.port, "GET", exportUrl(q.cacheId, "csv"), undefined, { raw: true });
+    const excel = await request(server.port, "GET", exportUrl(q.cacheId, "csv-excel"), undefined, { raw: true });
+    assert.equal(plain.status, 200);
+    assert.equal(excel.status, 200);
+    assert.deepEqual(excel.buffer.subarray(3), plain.buffer, "csv-excel 去掉前 3 字节 BOM 后应与 csv 完全一致");
+  });
+
+  test("csv-excel：中文导出后 BOM 不混进第一个单元格数据", async () => {
+    // 用中文列名 + 中文值，按 utf8 读回来第一个字符不能是 \ufeff 跟着内容
+    const q = await query("SELECT '中文·测试' AS 名称, 1 AS k");
+    const r = await request(server.port, "GET", exportUrl(q.cacheId, "csv-excel"), undefined, { raw: true });
+    assert.equal(r.status, 200);
+    const text = r.buffer.toString("utf8");
+    // BOM 在最前，紧跟的是列名「名称」的「名」；BOM 只在文件头出现一次
+    assert.equal(text.charCodeAt(0), 0xfeff, "第一个字符应是 BOM");
+    assert.equal(text[1], "名", `BOM 之后应直接是列名首字：${JSON.stringify(text.slice(0, 8))}`);
+    assert.ok(!text.slice(1).includes("\ufeff"), "BOM 不应出现在文件头之外");
+    assert.ok(text.includes("中文·测试"), "中文内容应完整");
+  });
+
   test("非法 format → 400", async () => {
     const q = await query("SELECT * FROM t");
     const r = await request(server.port, "GET", exportUrl(q.cacheId, "xlsx"), undefined, { raw: true });

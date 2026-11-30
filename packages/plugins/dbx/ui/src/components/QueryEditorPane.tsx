@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { useEditorStore, type Dialect } from "../state/editorStore";
+import { useResultStore, type RunOptions } from "../state/resultStore";
 import { useHostTheme } from "../theme";
 
 /**
@@ -23,7 +24,7 @@ export function QueryEditorPane({
   dialect: Dialect;
   tables: string[];
   columns: string[];
-  onRun: (tabId: string, sql: string, selected: string) => void;
+  onRun: (tabId: string, sql: string, selected: string, opts?: RunOptions) => void;
   /** 只取执行计划，**不执行**（上层负责带连接/库语境）。 */
   onExplain: (tabId: string, sql: string, selected: string) => void;
   running: boolean;
@@ -42,6 +43,11 @@ export function QueryEditorPane({
 
   // 执行时的"选中内容"：空表示跑整段。编辑器把它写在这里，按钮读取。
   const [selection, setSelection] = useState("");
+  // 脚本执行开关：默认都关（= 现行为）。任一打开时服务端改走 execute_batch（spec D1b）。
+  const continueOnError = useResultStore((s) => s.continueOnError);
+  const useTransaction = useResultStore((s) => s.useTransaction);
+  const setContinueOnError = useResultStore((s) => s.setContinueOnError);
+  const setUseTransaction = useResultStore((s) => s.setUseTransaction);
   // 标签切换时清掉残留选区（否则按按钮会跑上一个标签的选中内容）
   useEffect(() => {
     setSelection("");
@@ -67,7 +73,12 @@ export function QueryEditorPane({
         <button
           className="primary"
           disabled={running}
-          onClick={() => onRun(active.id, active.sql, selection)}
+          onClick={() =>
+            onRun(active.id, active.sql, selection, {
+              continueOnError,
+              useTransaction,
+            })
+          }
         >
           {running ? "执行中…" : "执行 ⌘/Ctrl+Enter"}
         </button>
@@ -85,6 +96,29 @@ export function QueryEditorPane({
         >
           执行计划
         </button>
+        <label
+          style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
+          title="脚本里某条出错后继续执行后面的语句（引擎 continue_on_error）。默认遇错即停。"
+        >
+          <input
+            type="checkbox"
+            checked={continueOnError}
+            onChange={(e) => setContinueOnError(e.target.checked)}
+          />
+          出错后继续
+        </label>
+        <label
+          style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
+          title="把整个脚本包在一个事务里（引擎 use_transaction），失败整体回滚。仅 MySQL 保证生效；含 DDL 时 DDL 会隐式提交、对它们无效。"
+        >
+          <input
+            type="checkbox"
+            checked={useTransaction}
+            onChange={(e) => setUseTransaction(e.target.checked)}
+          />
+          包在事务里
+          <span style={{ color: "var(--fg-muted)" }}>（仅 MySQL；DDL 无效）</span>
+        </label>
         <span style={{ fontSize: 11, color: "var(--fg-muted)" }}>
           {selection ? "将执行选中部分" : hint ?? ""}
         </span>
@@ -99,7 +133,7 @@ export function QueryEditorPane({
           onChange={(text) => setSql(active.id, text)}
           onRun={(sel) => {
             setSelection(sel);
-            onRun(active.id, active.sql, sel);
+            onRun(active.id, active.sql, sel, { continueOnError, useTransaction });
           }}
         />
       </div>

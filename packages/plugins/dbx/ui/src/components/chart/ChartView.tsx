@@ -3,6 +3,7 @@ import { useResultStore } from "../../state/resultStore";
 import { useChartStore } from "../../state/chartStore";
 import { buildChartData, MAX_SERIES, numericColumns, type ChartType } from "../../lib/chart-data.cjs";
 import type { ChartData } from "../../types/chart";
+import { chartBlockedReason } from "../../lib/page-mode.cjs";
 import { ChartSvg } from "./ChartSvg";
 
 const TYPES: { type: ChartType; label: string }[] = [
@@ -60,6 +61,7 @@ export function ChartView() {
   const config = useChartStore((s) => s.config);
   const load = useChartStore((s) => s.load);
   const setConfig = useChartStore((s) => s.setConfig);
+  const exitPagedMode = useResultStore((s) => s.exitPagedMode);
 
   const cacheId = result && result.kind === "table" ? result.cacheId : null;
 
@@ -81,7 +83,26 @@ export function ChartView() {
     }
   }, [data, config]);
 
+  if (result?.kind === "table" && result.mode === "paged") {
+    // D7：分页模式没有「完整结果集」，画图只能画当前页 —— 那会把一页当成全量
+    return (
+      <div className="pane-placeholder chart-blocked" title={chartBlockedReason("paged") ?? undefined}>
+        {chartBlockedReason("paged")}
+        <button className="primary" onClick={() => void exitPagedMode()}>
+          切回本地模式
+        </button>
+      </div>
+    );
+  }
   if (!result || result.kind !== "table") {
+    // D7：脚本结果不是一张表，出图无意义 —— 说清原因，别让人以为是没数据
+    if (result?.kind === "script") {
+      return (
+        <div className="pane-placeholder">
+          脚本结果是多条语句的集合，没有一张可画的表；请单独执行需要出图的那条语句
+        </div>
+      );
+    }
     return <div className="pane-placeholder">执行一条有结果集的查询后，这里可以画图</div>;
   }
   if (status === "error") {

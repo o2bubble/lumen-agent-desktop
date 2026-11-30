@@ -130,6 +130,71 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   white-space: pre-wrap;
 }
 
+/* 截断横幅（spec P0）：警告色，用户一看到结果就该看到它 */
+.app-banner.warn {
+  color: var(--semantic-warning);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--semantic-warning) 14%, transparent);
+  border-bottom: 1px solid var(--border-light);
+}
+.trunc-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.trunc-banner-text.muted {
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+/* 模式标识常驻工具栏：本地（前 9000 行）/ 全表分页 */
+.result-toolbar .mode-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-medium);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.result-toolbar .mode-badge.paged {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.mode-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mode-notice .chip-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.semantic-diff summary {
+  cursor: pointer;
+}
+.semantic-diff ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.menu-blocked-hint {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.chart-blocked {
+  gap: 8px;
+  text-align: left;
+}
+
 .app-body {
   flex: 1;
   display: flex;
@@ -389,6 +454,32 @@ button.danger:hover:not(:disabled) {
   white-space: pre-wrap;
 }
 
+/* ── 导入对话框 ── */
+.import-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  margin: 12px 0 6px;
+}
+/* 失败列表：可能上百条，必须能滚动（不能把对话框撑到点不到按钮）；
+   行号用等宽字体，扫起来快 */
+.import-failures {
+  max-height: 160px;
+  overflow-y: auto;
+  background: var(--bg-root);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.import-failure-line {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--semantic-error);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 /* 窄窗口：左栏收窄，中/右可滚动（面板常被塞进侧边栏） */
 @media (max-width: 900px) {
   .sidebar { width: 200px; }
@@ -405,6 +496,15 @@ button.danger:hover:not(:disabled) {
   padding: 6px 8px;
   border-bottom: 1px solid var(--border-light);
   flex-shrink: 0;
+  /* 窄侧栏（浮窗可拖到很窄）时按钮会被挤成「一个字一行」的竖条 ——
+     实测 473px 宽下「切回本地模式」变成 50×58 的方块。允许换行，禁止按钮内折行。 */
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.result-toolbar > button,
+.result-toolbar > .mode-badge {
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .filter-bar {
@@ -901,4 +1001,21 @@ table.result-grid {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* 导入前预览将要执行的 INSERT（规格 P3 第 3 步）。
+   只给前几条，但每条可能很长 —— 横向不换行，竖向限高。 */
+.import-sql-preview {
+  margin: 6px 0 0;
+  max-height: 140px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre;
+  background: var(--bg-root);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--fg-secondary);
 }
