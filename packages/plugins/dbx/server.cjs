@@ -379,6 +379,19 @@ function parseConnectionTable(md) {
   return out;
 }
 
+/**
+ * 删除一个连接（面板用，/api/connections/remove）。
+ *
+ * spec P2 把 `dbx_remove_source` 从 AI 工具里移除了（不可逆：连加密保存的密码一起删，
+ * AI 没有合理场景），但**面板的删除按钮仍需要它** —— 所以逻辑落在这里，不经 TOOLS。
+ */
+async function removeConnection(connectionId) {
+  const id = await resolveId(connectionId);
+  const text = await dbx.callTool("dbx_remove_connection", { connection_id: id });
+  connCache.at = 0;
+  return text;
+}
+
 /** 名字或 id 都能接受；找不到就报一个"你有哪些可选"的错。 */
 async function resolveId(connectionId) {
   if (!connectionId) {
@@ -611,13 +624,6 @@ const TOOLS = {
       database: String(a.database ?? ""),
     });
     connCache.at = 0;   // 让下一次 listConnections 重新拉
-    return text;
-  },
-
-  async dbx_remove_source(a) {
-    const id = await resolveId(a?.connectionId);
-    const text = await dbx.callTool("dbx_remove_connection", { connection_id: id });
-    connCache.at = 0;
     return text;
   },
 
@@ -906,17 +912,87 @@ const TOOLS = {
       sql: script,
       ...(a?.database ? { database: a.database } : {}),
       ...(a?.continueOnError ? { continue_on_error: true } : {}),
+      // 事务（spec P1）：默认关 —— 有些脚本本来就期望部分成功，改默认是破坏性变更。
+      // 引擎负责 BEGIN/COMMIT/ROLLBACK：非 DDL 写入失败会整体回滚；
+      // ⚠️ DDL 在 MySQL 里隐式提交，事务对 DDL 无效（工具描述里也写明了）。
+      ...(a?.useTransaction ? { use_transaction: true } : {}),
     });
   },
 
-  async dbx_get_schema_context(a) {
-    const id = await resolveId(a?.connectionId);
-    return dbx.callTool("dbx_get_schema_context", {
-      connection_id: id,
-      ...(a?.database ? { database: a.database } : {}),
-    });
+  /**
+   * 结构对比（spec D7）：复用面板的 buildSchemaDiff，而不是让 AI 自己查
+   * information_schema 再 diff。**理由**：AI 一定会踩 refSchema 那个坑 ——
+   * 同一份 DDL 灌进两个库时，外键的 refSchema 是各自的库名，不归一会报
+   * 一整屏假差异。buildSchemaDiff → buildSide 已经做了「本库引用归一」。
+   */
+  async dbx_schema_diff(a) {
+    const left = await resolveDiffSide(a?.left, "左");
+    const right = await resolveDiffSide(a?.right, "右");
+    const pair = schemaDiff.checkPair(left, right);
+    if (!pair.ok) throw new Error(pair.error);
+    const diff = await buildSchemaDiff({ left, right, channelOf: erQueryChannel });
+    // 首行是人读的小结，其后是每一项注意，**最后一行是单行 JSON** —— AI 两种都能用，
+    // 程序也能按行首 `{` 稳定取到 JSON。
+    const s = diff.summary;
+    return [
+      `结构对比：仅左 ${s.tables.onlyLeft} / 仅右 ${s.tables.onlyRight} / 有差异 ${s.tables.changed} / 相同 ${s.tables.same} 张表`,
+      ...diff.notes.map((n) => `注意：${n}`),
+      JSON.stringify(diff),
+    ].join("\n");
+  },
+
+  /**
+   * 结构同步（spec D7）：复用 `lib/schema-sync.cjs` 生成器，与面板端点是**同一段
+   * 纯逻辑**（D7：两份实现必然漂移）。
+   *
+   * 默认 `dryRun: true` —— 只生成不执行；要执行必须显式 `dryRun: false`。
+   * 只做加法（不 DROP / 不 MODIFY），危险项在 `skipped` 里。
+   */
+  async dbx_schema_sync(a) {
+    const out = await runSchemaSyncTool(
+      {
+        left: a?.left,
+        right: a?.right,
+        direction: a?.direction,
+        dryRun: a?.dryRun,
+      },
+      resolveSyncDeps(),
+    );
+    if (out.executed === undefined) {
+      const p = out.plan;
+      return (
+        `${out.note}\n\n` +
+        `DDL 不可回滚（MySQL 隐式提交）。确认无误后在调用时传 dryRun: false 才会真正执行。\n\n` +
+        `${JSON.stringify({ statements: p.statements, skipped: p.skipped, notes: p.notes, sourceTables: p.sourceTables })}`
+      );
+    }
+    const r = out.result;
+    return (
+      `已执行 ${r.executed.length} / ${r.total} 条${r.allOk ? "（全部成功）" : `（在第 ${r.stoppedAt + 1} 条停下）`}。` +
+      `\n\n${JSON.stringify(r)}`
+    );
   },
 };
+
+/**
+ * **暴露给宿主的 AI 工具有哪些**（= plugin.json 的 contributes.mcpTools 的真相源）。
+ *
+ * `TOOLS` 里还挂着 `dbx_query_panel` / `dbx_page` / `dbx_count` 三个 —— 它们只被
+ * 面板的 HTTP 端点（/api/query、/api/page、/api/count）经 `TOOLS.xxx()` 调用，
+ * **不声明给宿主**。所以「plugin.json 与 server.cjs 一致」比的是这一份，
+ * 而不是 TOOLS 的全部键。
+ */
+const AI_TOOLS = [
+  "dbx_list_sources",
+  "dbx_add_source",
+  "dbx_list_databases",
+  "dbx_list_tables",
+  "dbx_describe_table",
+  "dbx_query",
+  "dbx_query_batch",
+  "dbx_schema_diff",
+  "dbx_schema_sync",
+];
 
 // ── 表结构与数据变更 ──────────────────────────────────────────────
 //
@@ -2053,6 +2129,32 @@ async function executeSchemaSync({ left, right, direction, confirmed }, deps = r
   };
 }
 
+/**
+ * AI 工具 `dbx_schema_sync` 的编排（spec D7：「默认只生成不执行」）。
+ *
+ * **严格 `dryRun === false` 才执行**：漏传 / 传 `true` / 传字符串 `"false"` 一律当
+ * 「只预览」—— DDL 不可回滚，宁可让 AI 多显式确认一次，也不能因为一个宽松判断
+ * 就替用户动了库。预览与执行共用 `buildSchemaSyncPlan`（面板端点同一套）。
+ */
+async function runSchemaSyncTool({ left, right, direction, dryRun }, deps = resolveSyncDeps()) {
+  if (dryRun === false) {
+    // executeSchemaSync 内部会重新生成一遍 plan（不信任传入的 SQL），并逐条遇错即停
+    const { result } = await executeSchemaSync(
+      { left, right, direction, confirmed: true },
+      deps,
+    );
+    return { executed: true, result };
+  }
+  const { plan } = await buildSchemaSyncPlan({ left, right, direction }, deps);
+  return {
+    plan,
+    note:
+      "dryRun：以下为将要执行的语句，**尚未执行**。DDL 不可回滚（MySQL 隐式提交），" +
+      "执行前请先看 statements / skipped / notes；确认后传 dryRun: false 才会执行。" +
+      "本工具只做加法（不 DROP / 不 MODIFY），危险项在 skipped 里。",
+  };
+}
+
 // ── HTTP ──────────────────────────────────────────────────────────
 
 function json(res, code, obj) {
@@ -2190,7 +2292,8 @@ async function handle(req, res) {
   if (url.pathname === "/api/connections/remove" && req.method === "POST") {
     try {
       const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_remove_source(a);
+      // 面板删除按钮 —— AI 工具 dbx_remove_source 已移除（spec P2），这里直接走 removeConnection
+      const text = await removeConnection(a?.connectionId);
       return json(res, 200, { ok: true, text });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
@@ -2608,12 +2711,14 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
     handle,
     dbx,
     TOOLS,
+    AI_TOOLS,
     fetchAllRows,
     buildErGraph,
     buildSchemaDiff,
     // 结构同步（02）：测试经 deps 注入假引擎/假查询通道来覆盖编排语义
     buildSchemaSyncPlan,
     executeSchemaSync,
+    runSchemaSyncTool,
     resolveSyncDeps,
   };
 }
