@@ -371,6 +371,16 @@ function allPlans() {
   const emptiness = [new Map(), new Map([["a", true]]), new Map([["a", false]])];
   const sides = {
     empty: {},
+    // ⚠️ 必须有「同一个表、但少几列/少索引/少外键」的**子集**夹具。
+    // 2026-11-30 实测：只有 empty / cols / onlyTables 时，两两配对全是
+    // 「表只在一侧」→ 只产出 createTable，`addColumn` / `addIndex` /
+    // `addForeignKey` 三条分支**一次都没走到**，而穷举断言照样全绿。
+    // 那次「把 ADD COLUMN 改成 MODIFY」的变异验证也测不出来 —— 就是缺这个。
+    colsSubset: {
+      columns: [col("a", "x")],
+      indexes: idx("a", "k_x", ["x"]),
+      fks: fk("a", "fk_x", ["x"], "b", ["id"]),
+    },
     cols: {
       columns: [
         col("a", "x"),
