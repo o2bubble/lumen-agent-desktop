@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
+import { DangerSqlConfirm } from "./DangerSqlConfirm";
+import { findDangerousStatements, type DangerousStatement } from "../lib/danger-sql.cjs";
 import { useEditorStore, type Dialect } from "../state/editorStore";
 import { useResultStore, type RunOptions } from "../state/resultStore";
 import { useHostTheme } from "../theme";
@@ -53,6 +55,38 @@ export function QueryEditorPane({
     setSelection("");
   }, [activeId]);
 
+  // 危险 SQL 的待确认执行。按钮与 Ctrl/Cmd+Enter（都汇到这个 onRun）共用一条路：
+  // 命中 → 弹窗 → 用户点「执行」才真正调上层 onRun；取消则丢弃，不留「执行中」态。
+  const [pendingRun, setPendingRun] = useState<{
+    sql: string;
+    selected: string;
+    dangerous: DangerousStatement[];
+  } | null>(null);
+  const doRun = (tabId: string, sql: string, selected: string) => {
+    onRun(tabId, sql, selected, { continueOnError, useTransaction });
+  };
+  const guardedRun = (tabId: string, sql: string, selected: string) => {
+    // 判「将执行的那段」：选中执行只看选中部分，整段执行看全文
+    const target = selected && selected.trim() ? selected : sql;
+    const dangerous = findDangerousStatements(target);
+    if (dangerous.length > 0) {
+      setPendingRun({ sql: target, selected, dangerous });
+      return;
+    }
+    doRun(tabId, sql, selected);
+  };
+  // 弹窗里的确认用的是「按下的那一刻」的上下文；用 ref 存最新 active.id 防止标签已切走
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const confirmPending = () => {
+    const p = pendingRun;
+    setPendingRun(null);
+    if (!p) return;
+    const tabId = activeIdRef.current;
+    if (!tabId) return;
+    doRun(tabId, p.sql, p.selected);
+  };
+
   if (!active) return null;
 
   return (
@@ -73,12 +107,7 @@ export function QueryEditorPane({
         <button
           className="primary"
           disabled={running}
-          onClick={() =>
-            onRun(active.id, active.sql, selection, {
-              continueOnError,
-              useTransaction,
-            })
-          }
+          onClick={() => guardedRun(active.id, active.sql, selection)}
         >
           {running ? "执行中…" : "执行 ⌘/Ctrl+Enter"}
         </button>
@@ -133,10 +162,18 @@ export function QueryEditorPane({
           onChange={(text) => setSql(active.id, text)}
           onRun={(sel) => {
             setSelection(sel);
-            onRun(active.id, active.sql, sel, { continueOnError, useTransaction });
+            guardedRun(active.id, active.sql, sel);
           }}
         />
       </div>
+      {pendingRun ? (
+        <DangerSqlConfirm
+          statements={pendingRun.dangerous}
+          sql={pendingRun.sql}
+          onConfirm={confirmPending}
+          onCancel={() => setPendingRun(null)}
+        />
+      ) : null}
     </div>
   );
 }
