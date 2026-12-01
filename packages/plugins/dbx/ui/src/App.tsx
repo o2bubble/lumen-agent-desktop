@@ -14,6 +14,8 @@ import { DiffPane } from "./components/DiffPane";
 import { TabBar } from "./components/TabBar";
 import { ResultPane } from "./components/ResultPane";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { AiApprovalDialog } from "./components/AiApprovalDialog";
+import { startApprovalPolling, useAiSafetyStore } from "./state/aiSafetyStore";
 import { dialectOf } from "./lib/dialect";
 
 /**
@@ -26,6 +28,8 @@ import { dialectOf } from "./lib/dialect";
 export function App() {
   useHostTheme();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [approvalOpen, setApprovalOpen] = useState(false);
+  const pendingApprovals = useAiSafetyStore((s) => s.pending);
   const status = useConnectionStore((s) => s.status);
   const statusError = useConnectionStore((s) => s.statusError);
   const currentId = useConnectionStore((s) => s.currentId);
@@ -71,6 +75,9 @@ export function App() {
     // 两件事互相独立，不该一条失败就挡住另一条。
     void loadStatus().then(() => loadConnections());
   }, [loadStatus, loadConnections]);
+
+  // AI 待批轮询：挂载启动、卸载停止（面板被宿主重载时不残留定时器）
+  useEffect(() => startApprovalPolling(), []);
 
   // 点表名 → 把生成的 SQL 填进当前标签，并绑定到当前连接/库。
   // **不自动执行**：自动跑会让人来不及看清将要执行什么。
@@ -193,6 +200,38 @@ export function App() {
           title={!currentId ? "先选一个连接" : "对比两个库的表结构"}
         >
           结构对比
+        </button>
+        <button
+          onClick={() => setApprovalOpen(true)}
+          title={
+            pendingApprovals.length > 0
+              ? `${pendingApprovals.length} 条 AI 操作等待审批`
+              : "AI 审批与安全策略"
+          }
+          style={{ position: "relative" }}
+        >
+          AI 审批
+          {pendingApprovals.length > 0 && (
+            <span
+              style={{
+                position: "absolute",
+                top: -6,
+                right: -6,
+                minWidth: 16,
+                height: 16,
+                padding: "0 4px",
+                borderRadius: 8,
+                background: "var(--semantic-error)",
+                color: "#fff",
+                fontSize: 10,
+                lineHeight: "16px",
+                fontWeight: 700,
+                boxSizing: "border-box",
+              }}
+            >
+              {pendingApprovals.length > 99 ? "99+" : pendingApprovals.length}
+            </span>
+          )}
         </button>
         <span style={{ flex: 1 }} />
         <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
@@ -348,6 +387,7 @@ export function App() {
       </div>
 
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <AiApprovalDialog open={approvalOpen} onClose={() => setApprovalOpen(false)} />
     </div>
   );
 }
