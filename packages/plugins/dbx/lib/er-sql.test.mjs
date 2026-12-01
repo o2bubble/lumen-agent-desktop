@@ -18,7 +18,7 @@ import assert from "node:assert";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { columnsSql, fksSql, indexesSql } = require("./er-sql.cjs");
+const { columnsSql, fksSql, indexesSql, columnsSqlForTable, fksSqlForTable, indexesSqlForTable } = require("./er-sql.cjs");
 
 // 断言「空白差异」不影响：SQL 写成多行还是单行都算同一句。
 const flat = (s) => s.replace(/\s+/g, " ").trim();
@@ -272,4 +272,117 @@ test("缺库名时走一个明确无害的默认（不抛错）+ 返回仍是字
     const sql = columnsSql(d, {});
     assert.ok(typeof sql === "string" && sql.length > 0, `${d} 缺库名应仍有 SQL`);
   }
+});
+
+// ── 单表过滤变体（ticket 02：/api/table-detail）─────────────────────
+//
+// 三条批量 SQL 加一个「限定单表」的版本。两种实现都可以，但**行为约束**是：
+//   1. 列序与批量版逐列相同（buildTableDetail 按同一套下标读）
+//   2. 过滤值按方言转义（引擎不支持参数化 —— 表名带单引号时不能截断）
+//   3. 只认真正的**表**；视图不该出现在结构展开里
+// 这里断言的是可观察结果：拿真实 SQLite 跑，看它返回哪张表的行。
+
+// 去掉 SQL 里的字符串字面量再找标识符：断言「表名没有裸拼成标识符」用。
+// 单引号内是**值**（允许出现表名），引号外出现才算拼接。
+const outsideLiterals = (s) => s.replace(/'(?:[^']|'')*'/g, "''");
+
+test("不认识的方言：三个单表变体都返回 null", () => {
+  for (const d of ["oracle", "", null, 42]) {
+    assert.strictEqual(columnsSqlForTable(d, { database: "x" }, "t"), null, String(d));
+    assert.strictEqual(fksSqlForTable(d, { database: "x" }, "t"), null, String(d));
+    assert.strictEqual(indexesSqlForTable(d, { database: "x" }, "t"), null, String(d));
+  }
+});
+
+test("表名是**值**：MySQL / PG 中按单引号翻倍内联，不套标识符引号", () => {
+  // 表名 O'Reilly → 'O''Reilly'；反引号不该出现在过滤条件里
+  const c = columnsSqlForTable("mysql", { database: "shop" }, "O'Reilly");
+  assert.ok(c.includes("TABLE_NAME = 'O''Reilly'"), c);
+  const p = columnsSqlForTable("pg", { database: "shop" }, "O'Reilly");
+  assert.ok(p.includes("table_name = 'O''Reilly'"), p);
+  // 中文表名原样保留
+  assert.ok(fksSqlForTable("mysql", { database: "shop" }, "订单明细").includes("'订单明细'"));
+});
+
+test("单表变体的列序契约与批量版**完全一致**（只多了表名过滤）", () => {
+  const db = { database: "web_support" };
+  const strip = (sql) => {
+    // 去掉每条 SQL 末尾的 ORDER BY 之后比对 SELECT 列表 —— 列序契约在这一段
+    const s = flat(sql);
+    return s.slice(0, s.indexOf(" FROM "));
+  };
+  for (const d of ["mysql", "pg"]) {
+    assert.equal(strip(columnsSqlForTable(d, db, "users")), strip(columnsSql(d, db)), `${d} columns 列序`);
+    assert.equal(strip(fksSqlForTable(d, db, "users")), strip(fksSql(d, db)), `${d} fks 列序`);
+    assert.equal(strip(indexesSqlForTable(d, db, "users")), strip(indexesSql(d, db)), `${d} indexes 列序`);
+  }
+});
+
+test("单表变体真跑（SQLite）：只返回目标表的列/索引/外键，列序与批量版一致", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE a (id INTEGER PRIMARY KEY, n TEXT NOT NULL);
+      CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id));
+      CREATE TABLE c (k TEXT, v TEXT);
+      CREATE INDEX idx_c_v ON c(v);
+    `);
+    // 表名已由构造器内联成字面量，这里**不绑参数**（绑了会报 unknown parameter）
+    const run = (sql) => {
+      const st = db.prepare(sql);
+      st.setReturnArrays(true);
+      return st.all();
+    };
+    // 批量版的整套行（对照：过滤=按 table_name 挑行）
+    const all = (sql) => {
+      const st = db.prepare(sql);
+      st.setReturnArrays(true);
+      return st.all();
+    };
+    for (const [batch, single] of [
+      [columnsSql, columnsSqlForTable],
+      [fksSql, fksSqlForTable],
+      [indexesSql, indexesSqlForTable],
+    ]) {
+      for (const t of ["a", "b", "c"]) {
+        const got = run(single("sqlite", { database: "main" }, t));
+        const want = all(batch("sqlite", { database: "main" })).filter((r) => r[0] === t);
+        assert.deepEqual(got, want, `${single.name}(${t}) 应与批量版过滤结果逐行相同`);
+        assert.equal(got.length, want.length);
+      }
+    }
+    // 具体值：c 的索引还在、b 的外键指向 a
+    assert.ok(run(indexesSqlForTable("sqlite", {}, "c")).some((r) => r[1] === "idx_c_v"));
+    assert.ok(run(fksSqlForTable("sqlite", {}, "b")).some((r) => r[3] === "a"));
+    assert.equal(run(fksSqlForTable("sqlite", {}, "a")).length, 0, "a 没有外键");
+  } finally {
+    db.close();
+  }
+});
+
+test("单表变体只认表：视图不出现在结构展开里（SQLite 真跑）", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE t (id INTEGER); CREATE VIEW v AS SELECT id FROM t");
+    const st = db.prepare(columnsSqlForTable("sqlite", {}, "v"));
+    st.setReturnArrays(true);
+    assert.equal(st.all().length, 0, "视图不该有列结构（那是对象源码的事）");
+  } finally {
+    db.close();
+  }
+});
+
+test("方言感知转义：MySQL 表名里的反斜杠按 MySQL 规则转义，SQLite/PG 不转", () => {
+  // sql-escape 的 sqlLiteral：MySQL 额外把一个反斜杠变成两个（其默认把反斜杠当转义符）。
+  // BS 用 String.fromCharCode 造，避免本文件里出现「反斜杠 + 美元花括号」组合。
+  const BS = String.fromCharCode(92);
+  const name = "tab" + BS + "x";
+  const my = columnsSqlForTable("mysql", { database: "x" }, name);
+  assert.ok(my.includes("tab" + BS + BS + "x"), my);
+  const sq = columnsSqlForTable("sqlite", {}, name);
+  assert.ok(sq.includes("tab" + BS + "x"), sq);
+  // 引号外（即真标识符位置）不应出现表名 —— 证明它是值不是标识符
+  assert.ok(!outsideLiterals(my).includes(name));
 });

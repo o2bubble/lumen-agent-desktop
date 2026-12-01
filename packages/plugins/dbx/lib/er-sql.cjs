@@ -25,6 +25,8 @@
 
 "use strict";
 
+const { sqlLiteral } = require("./sql-escape.cjs");
+
 const DIALECTS = {
   mysql: "mysql",
   mariadb: "mysql",
@@ -207,6 +209,170 @@ function pgIndexes(db) {
   );
 }
 
+// ── 单表过滤变体（ticket 02：/api/table-detail）────────────────────
+//
+// 同一个列序契约，只是在批量 SQL 的 WHERE 后追加一个「表名 = ?」条件。
+// 不复用批量 SQL 做字符串替换：替换会依赖批量的 ORDER BY/结尾形状，
+// 批量那边一改就静默失效。这里**照着同一份 SELECT 列表**写一遍，代价是
+// 三处重复 —— 由 er-sql.test.mjs 的「列序与批量版完全一致」钉住。
+//
+// ⚠️ 表名是**值**：按方言用 sqlLiteral 内联（引擎不支持参数化）。
+// lib/sql-escape.cjs 是零依赖叶子模块；er-sql 反向依赖它只会让本文件
+// 从零依赖变成「依赖一个同样零依赖的叶子」，不形成环。
+//
+// 视图不该出现在结构展开里（它的「结构」是对象源码那件事），所以各变体都
+// 保留 `m.type = 'table'` / information_schema 的表限定。
+
+/** 表名 → 转义后的 SQL 字面量；方言不认识时调用方已经返回 null，这里不会走到。 */
+function tableLit(dialect, table) {
+  return sqlLiteral(table == null ? "" : String(table), dialectOf(dialect));
+}
+
+function mysqlColumnsForTable(db, table) {
+  return (
+    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, " +
+    "NULL AS pk, TABLE_SCHEMA AS table_schema, COLUMN_DEFAULT AS column_default " +
+    "FROM information_schema.COLUMNS " +
+    `WHERE TABLE_SCHEMA = ${lit(db)} AND TABLE_NAME = ${tableLit("mysql", table)} ` +
+    "ORDER BY TABLE_NAME, ORDINAL_POSITION"
+  );
+}
+
+function mysqlFksForTable(db, table) {
+  return (
+    "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, " +
+    "REFERENCED_COLUMN_NAME, CONSTRAINT_NAME, ORDINAL_POSITION " +
+    "FROM information_schema.KEY_COLUMN_USAGE " +
+    `WHERE TABLE_SCHEMA = ${lit(db)} AND REFERENCED_TABLE_NAME IS NOT NULL ` +
+    `AND TABLE_NAME = ${tableLit("mysql", table)} ` +
+    "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION"
+  );
+}
+
+function mysqlIndexesForTable(db, table) {
+  return (
+    "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SEQ_IN_INDEX " +
+    "FROM information_schema.STATISTICS " +
+    `WHERE TABLE_SCHEMA = ${lit(db)} AND TABLE_NAME = ${tableLit("mysql", table)} ` +
+    "ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+  );
+}
+
+// SQLite：表值函数是**绑定参数**，引擎不支持参数化 → 内联一个字面量。
+// `pragma_table_info('users')` 与 `pragma_table_info(?)` 等价（真跑验证过）。
+// 外键函数 pragma_foreign_key_list 里没有 name 列可 JOIN，所以直接用它本身；
+// 第 1 列 table_name 照旧输出目标表名，保证列序与批量版一致。
+function sqliteColumnsForTable(db, table) {
+  const t = tableLit("sqlite", table);
+  return (
+    'SELECT m.name AS table_name, p.name AS column_name, p.type AS column_type, ' +
+    'CASE WHEN p."notnull" = 1 THEN \'NO\' ' +
+    'WHEN p.pk = 1 AND upper(trim(p.type)) = \'INTEGER\' ' +
+    `AND (SELECT COUNT(*) FROM pragma_table_info(${t}) WHERE pk > 0) = 1 THEN 'NO' ` +
+    'ELSE \'YES\' END AS is_nullable, ' +
+    '\'\' AS column_key, p.pk AS pk, \'\' AS table_schema, ' +
+    'p.dflt_value AS column_default ' +
+    "FROM sqlite_master m JOIN pragma_table_info(m.name) p " +
+    `WHERE m.type = 'table' AND m.name = ${t} ` +
+    "ORDER BY m.name, p.cid"
+  );
+}
+
+function sqliteFksForTable(db, table) {
+  const t = tableLit("sqlite", table);
+  return (
+    `SELECT ${t} AS table_name, fk."from" AS column_name, \'\' AS ref_schema, ` +
+    'fk."table" AS ref_table, fk."to" AS ref_column, ' +
+    "'fk_' || fk.id AS constraint_name, fk.id AS ordinal " +
+    `FROM pragma_foreign_key_list(${t}) fk ` +
+    "ORDER BY fk.id, fk.seq"
+  );
+}
+
+function sqliteIndexesForTable(db, table) {
+  const t = tableLit("sqlite", table);
+  return (
+    `SELECT ${t} AS table_name, i.name AS index_name, ` +
+    '1 - i."unique" AS non_unique, ii.name AS column_name, ii.seqno AS seq ' +
+    `FROM pragma_index_list(${t}) i ` +
+    "JOIN pragma_index_info(i.name) ii " +
+    "ORDER BY i.name, ii.seqno"
+  );
+}
+
+function pgColumnsForTable(db, table) {
+  return (
+    "SELECT table_name AS table_name, column_name AS column_name, " +
+    "data_type AS column_type, is_nullable AS is_nullable, '' AS column_key, " +
+    "NULL AS pk, table_schema, column_default AS column_default " +
+    "FROM information_schema.columns " +
+    `WHERE table_schema = ${lit(db)} AND table_name = ${tableLit("pg", table)} ` +
+    "ORDER BY table_name, ordinal_position"
+  );
+}
+
+function pgFksForTable(db, table) {
+  return (
+    "SELECT k.table_name AS table_name, k.column_name AS column_name, " +
+    "ku2.table_schema AS ref_schema, c.table_name AS ref_table, " +
+    "c.column_name AS ref_column, k.constraint_name AS constraint_name, " +
+    "k.ordinal_position AS ordinal " +
+    "FROM information_schema.table_constraints t " +
+    "JOIN information_schema.key_column_usage k " +
+    "  ON k.constraint_schema = t.constraint_schema " +
+    " AND k.constraint_name = t.constraint_name " +
+    "JOIN information_schema.constraint_column_usage c " +
+    "  ON c.constraint_schema = t.constraint_schema " +
+    " AND c.constraint_name = t.constraint_name " +
+    "JOIN information_schema.key_column_usage ku2 " +
+    "  ON ku2.constraint_schema = c.constraint_schema " +
+    " AND ku2.constraint_name = c.constraint_name " +
+    " AND ku2.column_name = c.column_name " +
+    "WHERE t.constraint_type = 'FOREIGN KEY' " +
+    `AND t.table_schema = ${lit(db)} AND t.table_name = ${tableLit("pg", table)} ` +
+    "ORDER BY k.table_name, k.constraint_name, k.ordinal_position"
+  );
+}
+
+function pgIndexesForTable(db, table) {
+  return (
+    "SELECT t.relname AS table_name, ix.relname AS index_name, " +
+    "CASE WHEN i.indisunique THEN 0 ELSE 1 END AS non_unique, " +
+    "a.attname AS column_name, k.ord AS seq " +
+    "FROM pg_catalog.pg_index i " +
+    "JOIN pg_catalog.pg_class t ON t.oid = i.indrelid " +
+    "JOIN pg_catalog.pg_class ix ON ix.oid = i.indexrelid " +
+    "JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace " +
+    "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true " +
+    "JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum " +
+    `WHERE n.nspname = ${lit(db)} AND t.relname = ${tableLit("pg", table)} ` +
+    "ORDER BY t.relname, ix.relname, k.ord"
+  );
+}
+
+const TABLES = {
+  mysql: { columns: mysqlColumnsForTable, fks: mysqlFksForTable, indexes: mysqlIndexesForTable },
+  pg: { columns: pgColumnsForTable, fks: pgFksForTable, indexes: pgIndexesForTable },
+  sqlite: { columns: sqliteColumnsForTable, fks: sqliteFksForTable, indexes: sqliteIndexesForTable },
+};
+
+function buildForTable(kind, dialect, db, table) {
+  const d = dialectOf(dialect);
+  if (!d) return null;
+  return TABLES[d][kind](dbName(db), table);
+}
+
+/** 单表版：`table` 是**值**（方言转义后内联），不是标识符。 */
+function columnsSqlForTable(dialect, db, table) {
+  return buildForTable("columns", dialect, db, table);
+}
+function fksSqlForTable(dialect, db, table) {
+  return buildForTable("fks", dialect, db, table);
+}
+function indexesSqlForTable(dialect, db, table) {
+  return buildForTable("indexes", dialect, db, table);
+}
+
 // ── 对外：方言 → 模板表 ────────────────────────────────────────
 const TEMPLATES = {
   mysql: { columns: mysqlColumns, fks: mysqlFks, indexes: mysqlIndexes },
@@ -230,4 +396,12 @@ function indexesSql(dialect, db) {
   return build("indexes", dialect, db);
 }
 
-module.exports = { columnsSql, fksSql, indexesSql };
+module.exports = {
+  columnsSql,
+  fksSql,
+  indexesSql,
+  // 单表过滤变体（ticket 02）：同一列序契约，表名按方言转义成字面量内联
+  columnsSqlForTable,
+  fksSqlForTable,
+  indexesSqlForTable,
+};
