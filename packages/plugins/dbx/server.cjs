@@ -36,6 +36,7 @@ const {
   sqlLiteral,
   MAX_CHANGES,
 } = require("./lib/sql-escape.cjs");
+const aiSafety = require("./lib/ai-safety.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
@@ -50,6 +51,63 @@ const DATA_DIR = process.env.DBX_DATA_DIR?.trim()
   : path.join(PLUGIN_ROOT, ".data");
 const DBX_EXE = path.join(PLUGIN_ROOT, "vendor", "win32-x64", "dbx-mcp.exe");
 const KEY_FILE = path.join(DATA_DIR, "secret.key");
+
+// ── AI 安全闸门：策略文件 / 审批队列 ───────────────────────────────
+//
+// 这部分是插件自己的**最后一道**人工闸门（Claude 权限层在 bypass 之后就不问了，
+// 引擎又是 defaultAccess:"full"）。纯逻辑在 lib/ai-safety.cjs，这里只做文件读写、
+// 连接解析与 HTTP 接线。
+//
+// 三个易错点的取舍：
+//   · 策略文件写用「临时文件 + rename」原子替换 —— 写一半崩溃时旧文件必须完好，
+//     否则 parsePolicy 回落默认会把用户设的 danger=deny 静默清掉。
+//   · 审批等待自带硬超时 —— 队列的惰性过期只在下次 listPending/request 时触发，
+//     若面板不轮询、用户也不点，promise 会一直挂着直到宿主 `_rpc` 60s 超时，
+//     错误信息就变成「调用超时」而不是「没人审批」。Promise.race 兜住这一点。
+//   · 「面板在线」= 最近 10s 内有人轮询 /api/ai-approvals —— 否则直接判无人审批，
+//     不让 AI 干等 45 秒。
+
+const AI_POLICY_FILE = path.join(DATA_DIR, "ai-safety.json");
+const AI_APPROVAL_TIMEOUT_MS = 45000;
+const AI_PANEL_POLL_WINDOW_MS = 10000;
+
+/** 解析策略文件；缺失/损坏都走 parsePolicy 的 fail-closed 回落。 */
+function readAiPolicy() {
+  let raw = "";
+  try { raw = fs.readFileSync(AI_POLICY_FILE, "utf8"); } catch { /* 缺文件 → 默认 */ }
+  return aiSafety.parsePolicy(raw);
+}
+
+/**
+ * 原子写：先写同目录临时文件，再 rename 覆盖。失败时旧文件保持原样，
+ * 临时文件尽力删除（不让 `.tmp.<pid>.<rand>` 越积越多）。
+ */
+function writeAiPolicy(policy) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = `${AI_POLICY_FILE}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(policy, null, 2), "utf8");
+    fs.renameSync(tmp, AI_POLICY_FILE);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 已经没了 */ }
+    throw e;
+  }
+  return policy;
+}
+
+/** 首次启动创建默认策略文件。失败只记日志 —— 读路径仍会回落默认值。 */
+function ensureAiPolicyFile() {
+  try {
+    if (fs.existsSync(AI_POLICY_FILE)) return;
+    writeAiPolicy(aiSafety.defaultPolicy());
+  } catch (e) {
+    log("创建 AI 策略文件失败:", e?.message);
+  }
+}
+
+const approvalQueue = aiSafety.createApprovalQueue({ timeoutMs: AI_APPROVAL_TIMEOUT_MS });
+/** 最近一次 /api/ai-approvals 轮询时间；0 = 从未轮询。 */
+let lastApprovalPollAt = 0;
 
 // ── 日志 ──────────────────────────────────────────────────────────
 // 宿主读 stdout 的第一行拿端口，其余行会被当成日志。**端口必须只打印一次**。
@@ -411,6 +469,144 @@ async function resolveId(connectionId) {
     `找不到连接「${connectionId}」。可用连接：\n` +
     (list.length ? list.map((c) => `  · ${c.id}  ${c.name} (${c.type})`).join("\n") : "  （没有）"),
   );
+}
+
+// ── AI 安全闸门（/__mcp 的唯一接缝）──────────────────────────────
+//
+// 所有 AI 工具调用都经过 handle() 的 /__mcp 分支，闸门就挂在那里、在调用
+// `TOOLS[name]` **之前**。不要在每个工具内部各加一份：新加工具时漏接闸门
+// 是必然发生的，而漏掉的可能性恰恰在「有人忘了复制那段代码」时最高。
+
+/** 走闸门的工具 → 提取要判定的语句（read 类由判定器放行，这里不另列）。 */
+function aiCallStatements(toolName, args) {
+  if (toolName === "dbx_query") return args?.sql == null ? [] : [String(args.sql)];
+  if (toolName === "dbx_query_batch") {
+    return Array.isArray(args?.statements) ? args.statements.map((s) => String(s)) : [];
+  }
+  return null;   // null = 本工具不接闸门
+}
+
+/** 取连接名/类型；解析失败返回 null（由调用方按「跳过」处理）。 */
+async function aiConnectionInfo(connectionId) {
+  try {
+    const id = await resolveId(connectionId);
+    const hit = (await listConnections()).find((c) => c.id === id);
+    return { id, name: hit?.name ?? id, type: hit?.type ?? null };
+  } catch {
+    return null;
+  }
+}
+
+const POLICY_TIERS = ["read", "write", "danger"];
+const POLICY_ACTIONS = ["allow", "ask", "deny"];
+
+/** PUT /api/ai-safety 的形状校验；返回错误字符串或 null。缺省字段合法，多余/非法字段拒绝。 */
+function validatePolicyShape(body) {
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const tierMapOk = (m) => isObj(m) && Object.entries(m).every(
+    ([k, v]) => POLICY_TIERS.includes(k) && POLICY_ACTIONS.includes(v),
+  );
+  if (!isObj(body)) return "策略必须是对象";
+  if (body.version !== 1) return "version 必须为 1";
+  if (body.default !== undefined && !tierMapOk(body.default)) {
+    return "default 只接受 read / write / danger 三个字段，值只能是 allow / ask / deny";
+  }
+  if (body.connections !== undefined) {
+    if (!isObj(body.connections)) return "connections 必须是对象";
+    for (const [id, m] of Object.entries(body.connections)) {
+      if (!tierMapOk(m)) return `连接 ${id} 的策略不合法（只接受 allow / ask / deny）`;
+    }
+  }
+  return null;
+}
+
+/** 拒绝结果的统一形状：错误码 + 人话原因 + 下一步。 */
+function aiReject(code, reason, next) {
+  return { ok: false, code, error: `${code}: ${reason}${next ? ` ${next}` : ""}` };
+}
+
+/**
+ * 审批结果 → 闸门结果。`tier` 用于「总是允许」写策略文件。
+ * 超时/拒绝之外的任何异常都按「拒绝」（fail closed）。
+ */
+async function awaitAiApproval(res, ctx) {
+  if (res.ok) return { ok: true };
+  if (res.code === "AI_APPROVAL_TIMEOUT") {
+    return aiReject(
+      "AI_APPROVAL_TIMEOUT",
+      `危险操作等待人工审批超过 ${AI_APPROVAL_TIMEOUT_MS / 1000} 秒，已按拒绝处理。`,
+      "请告诉用户这次操作没有执行；如需继续，请让用户在 DBX 面板里再发起一次。",
+    );
+  }
+  return aiReject(
+    "AI_APPROVAL_DENIED",
+    `用户在 DBX 面板里拒绝了这次操作（${ctx.label}）。`,
+    "不要重试；把用户的决定转告给用户，等用户明确要求后再执行。",
+  );
+}
+
+/**
+ * 闸门：放行返回 `{ ok: true }`；拦截返回 `{ ok:false, code, error }`（带人话）。
+ *
+ * 只处理写与危险两档：read 类直接放行（本闸门不关心常规查询）。
+ * 策略为 allow 的档位也直接放行。
+ */
+async function guardAiToolCall(toolName, args) {
+  const statements = aiCallStatements(toolName, args);
+  if (statements === null) return { ok: true };
+  if (statements.length === 0) return { ok: true };   // 缺参数：让工具自己报「sql 必填」
+
+  const info = await aiConnectionInfo(args?.connectionId);
+  if (!info) return { ok: true };   // 解析不到连接：留给工具给出它自己更具体的错
+
+  const tier = toolName === "dbx_query_batch"
+    ? aiSafety.classifyBatch(statements)
+    : aiSafety.classifySql(statements[0]);
+  if (tier === "read") return { ok: true };
+
+  const action = aiSafety.effectivePolicy(readAiPolicy(), info.id)[tier];
+  if (action === "allow") return { ok: true };
+  if (action === "deny") {
+    return aiReject(
+      "AI_APPROVAL_DENIED",
+      `连接「${info.name}」的 ${tier} 档策略是「拒绝」，这次操作没有执行。`,
+      "这是用户在设置里固定的策略；请转告用户，不要在未获指示时改用其它连接重试。",
+    );
+  }
+
+  // action === "ask"：面板不在线就别排队 —— AI 会挂 45 秒才失败，既慢又难解释。
+  if (Date.now() - lastApprovalPollAt > AI_PANEL_POLL_WINDOW_MS) {
+    return aiReject(
+      "AI_APPROVAL_UNAVAILABLE",
+      "这次操作需要用户在 DBX 面板里审批，但面板当前没有在轮询审批列表（可能没打开）。",
+      "请让用户打开 DBX 面板的「AI 审批」后重试；在此之前操作没有执行。",
+    );
+  }
+
+  const detail = statements.join(";\n");
+  const label = `${info.name} · ${detail.slice(0, 80)}${detail.length > 80 ? "…" : ""}`;
+  const pending = approvalQueue.request({
+    tool: toolName,
+    connectionId: info.id,
+    connectionName: info.name,
+    database: args?.database,
+    tier,
+    detail,
+  });
+  // 硬超时：队列的惰性过期只在下次操作时触发；面板不轮询、用户不点就永远挂着。
+  // 超时后把对应 pending 项也收掉（resolve 未知 id 返回 null，安全）。
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, code: "AI_APPROVAL_TIMEOUT" }), AI_APPROVAL_TIMEOUT_MS);
+    if (timer.unref) timer.unref();
+  });
+  const res = await Promise.race([pending, timeout]);
+  clearTimeout(timer);
+
+  // 注意：「总是允许」的落盘**不在这里做** —— 它在 POST /api/ai-approvals 里做。
+  // 若两处都写，就会出现「用户点了总是允许，但策略最终还是 ask」的竞态：
+  // 端点先写 allow，闸门随后用自己手里的旧 readAiPolicy() 写回 ask。
+  return awaitAiApproval(res, { label });
 }
 
 // ── 行数预算 ──────────────────────────────────────────────────────
@@ -2277,6 +2473,9 @@ async function handle(req, res) {
     const fn = TOOLS[payload?.tool];
     if (!fn) return json(res, 404, { ok: false, error: `unknown tool: ${payload?.tool}` });
     try {
+      // 唯一接缝：闸门在调用 TOOLS 之前（见 guardAiToolCall 注释）
+      const guard = await guardAiToolCall(payload.tool, payload.args || {});
+      if (!guard.ok) return json(res, 200, { ok: false, error: guard.error });
       const text = await fn(payload.args || {});
       // 宿主把整个对象 JSON.stringify 后给 AI。字段放在**顶层**（`{ok, text}`）
       // 而不是再包一层 `data` —— 与其它插件（如 config-export 的 `{ok, path, size…}`）
@@ -2301,6 +2500,67 @@ async function handle(req, res) {
   if (url.pathname === "/api/connections") {
     try { return json(res, 200, { ok: true, connections: await listConnections(true) }); }
     catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  // ── AI 安全策略 / 审批（面板用，ticket 02）──
+  if (url.pathname === "/api/ai-safety" && req.method === "GET") {
+    try {
+      const policy = readAiPolicy();
+      const list = await listConnections(true);
+      return json(res, 200, {
+        ok: true,
+        default: { ...policy.default },
+        connections: list.map((c) => ({
+          id: c.id,
+          name: c.name,
+          type: c.type,
+          policy: aiSafety.effectivePolicy(policy, c.id),
+        })),
+      });
+    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  if (url.pathname === "/api/ai-safety" && req.method === "PUT") {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const err = validatePolicyShape(body);
+    if (err) return json(res, 400, { ok: false, error: err });
+    // 用 parsePolicy 归一（补全缺省字段），落盘的就是规范形状
+    const policy = aiSafety.parsePolicy(JSON.stringify(body));
+    try {
+      writeAiPolicy(policy);
+      return json(res, 200, { ok: true, default: policy.default, connections: policy.connections });
+    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  // 面板轮询：顺带记录「有人在看」，闸门据此判断面板是否在线
+  if (url.pathname === "/api/ai-approvals" && req.method === "GET") {
+    lastApprovalPollAt = Date.now();
+    const now = Date.now();
+    const items = approvalQueue.listPending().map((it) => ({ ...it, remainingMs: Math.max(0, it.expiresAt - now) }));
+    return json(res, 200, { ok: true, items });
+  }
+
+  const approvalMatch = /^\/api\/ai-approvals\/([^/]+)$/.exec(url.pathname);
+  if (approvalMatch && req.method === "POST") {
+    let a;
+    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const action = a?.action;
+    if (!["allow_once", "allow_always", "deny"].includes(action)) {
+      return json(res, 400, { ok: false, error: `未知 action：${action}（只接受 allow_once / allow_always / deny）` });
+    }
+    const id = decodeURIComponent(approvalMatch[1]);
+    // 档位以该项入队时算出的为准（闸门在 request 时带上 `tier`），不在这里重判
+    const tier = (approvalQueue.listPending().find((it) => it.id === id)?.tier) ?? "danger";
+    const result = approvalQueue.resolve(id, action, tier);
+    if (!result) return json(res, 404, { ok: false, error: `没有待审批项 ${id}（可能已超时或被处理）` });
+    // 「总是允许」只在这里写一次（闸门那一侧不写，见 guardAiToolCall 注释）
+    if (result.applyAllow?.connectionId) {
+      try {
+        writeAiPolicy(aiSafety.setConnectionAction(readAiPolicy(), result.applyAllow.connectionId, result.applyAllow.tier, "allow"));
+      } catch (e) { return json(res, 200, { ok: false, error: `写入策略失败：${String(e?.message || e)}` }); }
+    }
+    return json(res, 200, { ok: true });
   }
 
   if (url.pathname === "/api/connections/add" && req.method === "POST") {
@@ -2673,6 +2933,9 @@ async function handle(req, res) {
 
   return json(res, 404, { ok: false, error: "not found" });
 }
+
+// 首次启动创建默认策略文件（<DATA_DIR>/ai-safety.json）
+ensureAiPolicyFile();
 
 const server = http.createServer((req, res) => {
   handle(req, res).catch((e) => {
