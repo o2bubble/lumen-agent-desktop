@@ -24,7 +24,11 @@ const {
 // ── 策略解析 ──────────────────────────────────────────────────────
 
 test("默认策略：读/写放行，危险要问", () => {
-  assert.deepEqual(defaultPolicy(), { read: "allow", write: "allow", danger: "ask" });
+  assert.deepEqual(effectivePolicy(defaultPolicy(), "any"), {
+    read: "allow",
+    write: "allow",
+    danger: "ask",
+  });
 });
 
 test("parsePolicy：合法文件原样采用（未覆盖的连接取默认）", () => {
@@ -72,7 +76,11 @@ test("parsePolicy：任一字段非法 → 整体回落默认（fail closed）",
 test("setConnectionAction：返回新对象，不改原对象", () => {
   const before = parsePolicy(JSON.stringify({ version: 1 }));
   const after = setConnectionAction(before, "c1", "danger", "deny");
-  assert.deepEqual(effectivePolicy(before, "c1"), defaultPolicy());
+  assert.deepEqual(effectivePolicy(before, "c1"), {
+    read: "allow",
+    write: "allow",
+    danger: "ask",
+  });
   assert.equal(effectivePolicy(after, "c1").danger, "deny");
   assert.notEqual(before, after);
 });
@@ -83,6 +91,16 @@ test("setConnectionAction：非法 action 抛错", () => {
 
 test("setConnectionAction：未知 tier 抛错", () => {
   assert.throws(() => setConnectionAction(defaultPolicy(), "c1", "writes", "allow"), /tier/);
+});
+
+// 「总是允许」的落盘路径就是这一条：从默认策略出发设置 → 序列化 → 再解析。
+// 两个形状不一致时覆盖会静默丢失（曾经真的如此），所以必须端到端走一遍。
+test("往返：从 defaultPolicy 设置的连接覆盖，落盘再解析后仍然生效", () => {
+  const saved = setConnectionAction(defaultPolicy(), "c1", "danger", "allow");
+  const reloaded = parsePolicy(JSON.stringify(saved));
+  assert.equal(effectivePolicy(reloaded, "c1").danger, "allow");
+  // 未覆盖的连接不受影响
+  assert.equal(effectivePolicy(reloaded, "c2").danger, "ask");
 });
 
 // ── Redis 危险判定 ────────────────────────────────────────────────

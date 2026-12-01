@@ -6,7 +6,7 @@
 export type Tier = "read" | "write" | "danger";
 export type Action = "allow" | "ask" | "deny";
 
-/** 三档策略。defaultPolicy() 返回的就是这个形状。 */
+/** 三档策略。effectivePolicy() 返回的就是这个形状。 */
 export type TierPolicy = Record<Tier, Action>;
 
 export interface StoredPolicy {
@@ -17,11 +17,10 @@ export interface StoredPolicy {
 }
 
 /**
- * parsePolicy 的返回值是**并集**：合法时是完整存储形状，损坏/未知版本/非法字段时
- * 直接返回默认三档（ticket 契约：整体回落默认）。用它的地方要么走 effectivePolicy
- * （两种情况都能处理），要么先把默认三档包成存储形状。
+ * 策略对象的规范形状（与落盘文件、parsePolicy 的返回值一致）。
+ * 解析失败时 parsePolicy 也返回这个形状的默认值（fail closed）。
  */
-export function defaultPolicy(): TierPolicy;
+export function defaultPolicy(): StoredPolicy;
 export function parsePolicy(rawText: string | null | undefined): StoredPolicy;
 export function effectivePolicy(policy: StoredPolicy, connectionId: string): TierPolicy;
 export function setConnectionAction(

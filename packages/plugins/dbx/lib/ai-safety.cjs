@@ -35,11 +35,18 @@ const SEVERITY = { read: 0, write: 1, danger: 2 };
 
 // ── 策略 ──────────────────────────────────────────────────────────
 
-// 对外形状就是三档本身（票面契约）；version / connections 由 parsePolicy 补齐。
 const DEFAULT_ACTIONS = { read: "allow", write: "allow", danger: "ask" };
 
+/**
+ * 策略对象的**规范形状**，与 parsePolicy 的返回值、落盘文件同形。
+ *
+ * 早先 defaultPolicy 只返回三个档位，而 parsePolicy 要 {version, default, …} ——
+ * 两者形状不同，`setConnectionAction(defaultPolicy())` 得到的是一个既没有
+ * version 也没有 default 的混血对象，落盘后 parsePolicy 判「未知版本」整体回落，
+ * **连接级覆盖静默丢失**（「总是允许」形同虚设）。默认值必须与规范形状一致。
+ */
 function defaultPolicy() {
-  return { ...DEFAULT_ACTIONS };
+  return { version: POLICY_VERSION, default: { ...DEFAULT_ACTIONS }, connections: {} };
 }
 
 function isPlainObject(v) {
@@ -90,7 +97,7 @@ function effectivePolicy(policy, connectionId) {
 function setConnectionAction(policy, connectionId, tier, action) {
   if (!TIERS.includes(tier)) throw new Error(`未知 tier：${tier}`);
   if (!ACTIONS.includes(action)) throw new Error(`未知 action：${action}`);
-  const src = isPlainObject(policy) ? policy : { default: DEFAULT_ACTIONS, connections: {} };
+  const src = isPlainObject(policy) && policy.default ? policy : defaultPolicy();
   const cur = (src.connections && src.connections[connectionId]) || {};
   return {
     ...src,
