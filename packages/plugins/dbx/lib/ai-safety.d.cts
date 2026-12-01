@@ -32,6 +32,13 @@ export function setConnectionAction(
 
 export type RiskTier = Tier;
 
+/** 危险 SQL 首词名单：DANGER_SQL ∪ DANGER_SQL_EXTRA。sql-danger 与 classifySql 共用。 */
+export const DANGER_SQL: ReadonlySet<string>;
+export const DANGER_SQL_EXTRA: ReadonlySet<string>;
+
+/** 去前导注释与空白（`--` / `/* *\/`），判定器复用。 */
+export function stripLeadingComments(sql: string): string;
+
 export function classifyRedisCommand(command: string): RiskTier;
 export function classifySql(sql: string): RiskTier;
 export function classifyBatch(statements: string[]): RiskTier;
