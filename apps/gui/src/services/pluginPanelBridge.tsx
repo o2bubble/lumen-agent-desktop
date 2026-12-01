@@ -594,6 +594,14 @@ export async function dispatchPluginUplink(
 ): Promise<boolean> {
   if (typeof kind !== "string") return false;
   switch (kind) {
+    // 打开本插件自己的某个面板（面板没开也能用 —— 走进程响应里的 host 动作）。
+    // AI 触发的审批靠这条把审批面板"主动弹出来"，不要求用户先找到入口。
+    case "open-panel": {
+      const req = sanitizeOpenPanelRequest(payload);
+      if (!req) return true; // 非法请求：当作已处理，别落进兜底
+      await openPluginPanel(pluginName, req);
+      return true;
+    }
     case "open-overlay":
       await openPluginOverlay(pluginName, payload);
       return true;
@@ -767,6 +775,35 @@ export function sanitizeChrome(raw: unknown): FloatingChrome | undefined {
     }
   }
   return any ? out : undefined;
+}
+
+/**
+ * 插件进程请求宿主打开**自己的**面板（`open-panel` 主机动作）。
+ *
+ * 与 iframe 上行的同名 kind 区别：那条要求面板 already open（iframe 才发得出），
+ * 这条走 `/__mcp` 或 `/__command` 的响应，**面板没开也能用** —— AI 触发审批这类
+ * 「用户不在那个面板里」的场景只能靠它。
+ *
+ * 安全边界：fullId 由宿主用调用方的 pluginName 拼出（见 openPluginPanel），
+ * 插件**结构上无法**开别的插件的面板；panelId 再限字符集，防止拼出意外 id。
+ * 尺寸复用指示窗那套合理范围。
+ */
+export function sanitizeOpenPanelRequest(
+  raw: unknown,
+): { panelId: string; params?: Record<string, unknown>; width?: number; height?: number } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const panelId = typeof r.panelId === "string" ? r.panelId.trim() : "";
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(panelId)) return null;
+  const out: { panelId: string; params?: Record<string, unknown>; width?: number; height?: number } = { panelId };
+  if (r.params && typeof r.params === "object" && !Array.isArray(r.params)) {
+    out.params = r.params as Record<string, unknown>;
+  }
+  const num = (v: unknown, lo: number, hi: number) =>
+    typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : undefined;
+  out.width = num(r.width, 240, 1600);
+  out.height = num(r.height, 200, 1400);
+  return out;
 }
 
 /** 浮窗单例引用: 面板 id → 浮窗 id（同一插件面板复用同一浮窗, 连续点列表项不抖动） */
@@ -958,8 +995,10 @@ async function startPluginFloatDrag(
  *
  *  当前：
  *   · `export-save` —— 宿主支持弹系统保存对话框（`kind:"export-save"` 上行）
+ *   · `open-panel` —— 宿主支持「进程响应里的 host 动作开面板」（旧版没有；
+ *     插件据此决定要不要提示用户"请手动打开"）
  */
-export const PANEL_CAPS = ["export-save"] as const;
+export const PANEL_CAPS = ["export-save", "open-panel"] as const;
 
 /** 向"已挂载的该插件面板 iframe"推送参数（跨源 postMessage, 目标 = plugins:// iframe）。
  *  用 window 上存储的 iframe 引用（PluginIframePanel 注册）——避免全局 query 扫描。 */

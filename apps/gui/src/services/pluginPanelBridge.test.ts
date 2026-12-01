@@ -4,7 +4,7 @@
 // 只测纯字段。
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { registerPluginPanels, pluginIframeBase, isPluginFrameOrigin, pluginThemeValue, encodePanelParams, decodePanelParams, sanitizeChrome } from "./pluginPanelBridge";
+import { registerPluginPanels, pluginIframeBase, isPluginFrameOrigin, pluginThemeValue, encodePanelParams, decodePanelParams, sanitizeChrome, sanitizeOpenPanelRequest } from "./pluginPanelBridge";
 import { pluginPanelId, type PluginManifest } from "./pluginRegistry";
 import { getPanel, getAllPanels } from "../stores/panelRegistry";
 
@@ -295,5 +295,39 @@ describe("PANEL_CAPS — 能力声明", () => {
   it("包含 export-save（面板据此决定是否弹框）", async () => {
     const { PANEL_CAPS } = await import("./pluginPanelBridge");
     expect(PANEL_CAPS).toContain("export-save");
+  });
+
+  it("包含 open-panel（插件据此判断能否让宿主自动弹面板）", async () => {
+    const { PANEL_CAPS } = await import("./pluginPanelBridge");
+    expect(PANEL_CAPS).toContain("open-panel");
+  });
+});
+
+// ── sanitizeOpenPanelRequest — 进程请求宿主开面板的跨信任边界 ──
+// 这条通道让"面板没开也能被拉起来"（AI 触发审批靠它）。panelId 只能开本插件
+// 自己的面板（fullId 由宿主拼），但字符集仍要限死：防它拼出意外 id。
+
+describe("sanitizeOpenPanelRequest — 只接受安全 panelId", () => {
+  it("合法 id 原样通过，参数与尺寸一并保留", () => {
+    expect(
+      sanitizeOpenPanelRequest({ panelId: "ai-approvals", params: { view: "approvals" }, width: 520, height: 600 }),
+    ).toEqual({ panelId: "ai-approvals", params: { view: "approvals" }, width: 520, height: 600 });
+  });
+
+  it("空 / 超长 / 含路径分隔符的 id 一律拒绝", () => {
+    for (const panelId of ["", "   ", "a".repeat(65), "../x", "a/b", "a\\b", "a:b", "a b"]) {
+      expect(sanitizeOpenPanelRequest({ panelId })).toBeNull();
+    }
+  });
+
+  it("非对象 / 缺 panelId 拒绝", () => {
+    expect(sanitizeOpenPanelRequest(null)).toBeNull();
+    expect(sanitizeOpenPanelRequest("ai-approvals")).toBeNull();
+    expect(sanitizeOpenPanelRequest({})).toBeNull();
+  });
+
+  it("params 必须是普通对象（数组/字符串丢弃），尺寸越界丢弃", () => {
+    const out = sanitizeOpenPanelRequest({ panelId: "p", params: ["x"], width: 10, height: 99999 });
+    expect(out).toEqual({ panelId: "p", width: undefined, height: undefined });
   });
 });

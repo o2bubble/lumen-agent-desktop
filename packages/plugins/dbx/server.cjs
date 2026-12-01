@@ -61,15 +61,21 @@ const KEY_FILE = path.join(DATA_DIR, "secret.key");
 // 三个易错点的取舍：
 //   · 策略文件写用「临时文件 + rename」原子替换 —— 写一半崩溃时旧文件必须完好，
 //     否则 parsePolicy 回落默认会把用户设的 danger=deny 静默清掉。
-//   · 审批等待自带硬超时 —— 队列的惰性过期只在下次 listPending/request 时触发，
-//     若面板不轮询、用户也不点，promise 会一直挂着直到宿主 `_rpc` 60s 超时，
-//     错误信息就变成「调用超时」而不是「没人审批」。Promise.race 兜住这一点。
-//   · 「面板在线」= 最近 10s 内有人轮询 /api/ai-approvals —— 否则直接判无人审批，
-//     不让 AI 干等 45 秒。
+//   · 审批**不阻塞** —— 早期版本让调用挂起等用户点，但宿主 MCP 桥只等 10s
+//     （apps/gui/src-tauri/src/mcp.rs 的 recv_timeout）。用户超过 10s 才点，就会
+//     「AI 收到超时、命令却执行了」。现在一律立即返回 PENDING + host 动作把审批
+//     面板弹出来；用户点允许后铸一枚一次性许可，AI 重试同一条命令即可执行。
+//   · 拒绝留 60s 标记：用户刚拒完，AI 立即重试不该又弹一次面板。
 
 const AI_POLICY_FILE = path.join(DATA_DIR, "ai-safety.json");
+/** 待批项在面板里保留多久（过期即从列表消失，AI 重试会重新排队）。 */
 const AI_APPROVAL_TIMEOUT_MS = 45000;
-const AI_PANEL_POLL_WINDOW_MS = 10000;
+/** 「允许一次」铸的许可有效期 —— AI 可能过一会儿才重试。 */
+const AI_PERMIT_TTL_MS = 5 * 60 * 1000;
+/** 拒绝标记：这段时间内同一条命令直接返回拒绝，不重复入队/弹窗。 */
+const AI_DENIAL_TTL_MS = 60 * 1000;
+/** 审批面板（插件自己声明的浮窗面板）。host 动作把它弹出来。 */
+const AI_APPROVAL_PANEL_ID = "ai-approvals";
 
 /** 解析策略文件；缺失/损坏都走 parsePolicy 的 fail-closed 回落。 */
 function readAiPolicy() {
@@ -106,8 +112,37 @@ function ensureAiPolicyFile() {
 }
 
 const approvalQueue = aiSafety.createApprovalQueue({ timeoutMs: AI_APPROVAL_TIMEOUT_MS });
-/** 最近一次 /api/ai-approvals 轮询时间；0 = 从未轮询。 */
-let lastApprovalPollAt = 0;
+
+/**
+ * 一次性许可 / 拒绝标记 —— 都按「连接 + 工具 + 规范化命令」作键。
+ *
+ * 为什么许可必须由**人**铸：这条链路不经过 Claude 权限层（bypass 下它不弹），
+ * 所以插件的许可就是唯一凭证。插件只在 POST /api/ai-approvals 被面板调用时铸它，
+ * AI 无从自行铸造（两步令牌那种「模型自己走完第二步」不算真授权）。
+ */
+const aiPermits = new Map();   // key → 到期时间戳
+const aiDenials = new Map();   // key → 到期时间戳
+
+/** 判等用的规范化：去首尾空白 + 压缩内部空白（与审批队列去重键同一套）。 */
+function aiApprovalKey(connectionId, toolName, detail) {
+  return `${connectionId}\u0000${toolName}\u0000${String(detail ?? "").trim().replace(/\s+/g, " ")}`;
+}
+
+/** 读一次许可；命中即消费（一次性）。 */
+function consumeAiPermit(key) {
+  const until = aiPermits.get(key);
+  if (!until) return false;
+  aiPermits.delete(key);
+  return until > Date.now();
+}
+
+/** 是否处在拒绝冷却期。 */
+function inAiDenialCooldown(key) {
+  const until = aiDenials.get(key);
+  if (!until) return false;
+  if (until <= Date.now()) { aiDenials.delete(key); return false; }
+  return true;
+}
 
 // ── 日志 ──────────────────────────────────────────────────────────
 // 宿主读 stdout 的第一行拿端口，其余行会被当成日志。**端口必须只打印一次**。
@@ -543,23 +578,21 @@ function aiReject(code, reason, next) {
 }
 
 /**
- * 审批结果 → 闸门结果。`tier` 用于「总是允许」写策略文件。
- * 超时/拒绝之外的任何异常都按「拒绝」（fail closed）。
+ * 让宿主把审批面板弹出来（面板没开也能用 —— 走响应里的 host 动作）。
+ *
+ * 旧版 GUI 不认这个动作（`dispatchPluginUplink` 返回 false，只记一条警告），
+ * 那时用户仍可从 DBX 主面板的「AI 审批」入口进去。
  */
-async function awaitAiApproval(res, ctx) {
-  if (res.ok) return { ok: true };
-  if (res.code === "AI_APPROVAL_TIMEOUT") {
-    return aiReject(
-      "AI_APPROVAL_TIMEOUT",
-      `危险操作等待人工审批超过 ${AI_APPROVAL_TIMEOUT_MS / 1000} 秒，已按拒绝处理。`,
-      "请告诉用户这次操作没有执行；如需继续，请让用户在 DBX 面板里再发起一次。",
-    );
-  }
-  return aiReject(
-    "AI_APPROVAL_DENIED",
-    `用户在 DBX 面板里拒绝了这次操作（${ctx.label}）。`,
-    "不要重试；把用户的决定转告给用户，等用户明确要求后再执行。",
-  );
+function openApprovalPanelAction() {
+  return {
+    kind: "open-panel",
+    payload: {
+      panelId: AI_APPROVAL_PANEL_ID,
+      params: { view: "approvals" },
+      width: 560,
+      height: 620,
+    },
+  };
 }
 
 /**
@@ -589,18 +622,24 @@ async function guardAiToolCall(toolName, args) {
     );
   }
 
-  // action === "ask"：面板不在线就别排队 —— AI 会挂 45 秒才失败，既慢又难解释。
-  if (Date.now() - lastApprovalPollAt > AI_PANEL_POLL_WINDOW_MS) {
+  // action === "ask"：不阻塞（理由见文件头）。三种状态依次判：
+  //   ① 用户已在面板里批准过同一条 → 消费许可，放行
+  //   ② 用户刚拒绝过同一条（60s 内）→ 直接拒绝，别再弹面板
+  //   ③ 否则入队（同参数去重）+ 让宿主把审批面板弹出来，立即返回 PENDING
+  const detail = statements.join(";\n");
+  const key = aiApprovalKey(info.id, toolName, detail);
+
+  if (consumeAiPermit(key)) return { ok: true };
+
+  if (inAiDenialCooldown(key)) {
     return aiReject(
-      "AI_APPROVAL_UNAVAILABLE",
-      "这次操作需要用户在 DBX 面板里审批，但面板当前没有在轮询审批列表（可能没打开）。",
-      "请让用户打开 DBX 面板的「AI 审批」后重试；在此之前操作没有执行。",
+      "AI_APPROVAL_DENIED",
+      `用户在 DBX 审批面板里拒绝了这次操作（连接「${info.name}」）。`,
+      "不要重试；把用户的决定转告给用户，等用户明确要求后再执行。",
     );
   }
 
-  const detail = statements.join(";\n");
-  const label = `${info.name} · ${detail.slice(0, 80)}${detail.length > 80 ? "…" : ""}`;
-  const pending = approvalQueue.request({
+  approvalQueue.request({
     tool: toolName,
     connectionId: info.id,
     connectionName: info.name,
@@ -608,20 +647,16 @@ async function guardAiToolCall(toolName, args) {
     tier,
     detail,
   });
-  // 硬超时：队列的惰性过期只在下次操作时触发；面板不轮询、用户不点就永远挂着。
-  // 超时后把对应 pending 项也收掉（resolve 未知 id 返回 null，安全）。
-  let timer;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ ok: false, code: "AI_APPROVAL_TIMEOUT" }), AI_APPROVAL_TIMEOUT_MS);
-    if (timer.unref) timer.unref();
-  });
-  const res = await Promise.race([pending, timeout]);
-  clearTimeout(timer);
 
-  // 注意：「总是允许」的落盘**不在这里做** —— 它在 POST /api/ai-approvals 里做。
-  // 若两处都写，就会出现「用户点了总是允许，但策略最终还是 ask」的竞态：
-  // 端点先写 allow，闸门随后用自己手里的旧 readAiPolicy() 写回 ask。
-  return awaitAiApproval(res, { label });
+  return {
+    ok: false,
+    code: "AI_APPROVAL_PENDING",
+    error:
+      "AI_APPROVAL_PENDING: 这次操作需要用户在审批面板里确认，已经排队（面板已为你弹出）。" +
+      "操作**尚未执行**。用户点「允许一次」之后，重新调用完全相同的工具参数即可执行；" +
+      "不要连续重试，先告诉用户去面板里处理。",
+    host: [openApprovalPanelAction()],
+  };
 }
 
 // ── 行数预算 ──────────────────────────────────────────────────────
@@ -2538,9 +2573,17 @@ async function handle(req, res) {
     const fn = TOOLS[payload?.tool];
     if (!fn) return json(res, 404, { ok: false, error: `unknown tool: ${payload?.tool}` });
     try {
-      // 唯一接缝：闸门在调用 TOOLS 之前（见 guardAiToolCall 注释）
+      // 唯一接缝：闸门在调用 TOOLS 之前（见 guardAiToolCall 注释）。
+      // `host` 是给宿主的动作（例如"把审批面板弹出来"）—— 无论 ok 与否都要带出去：
+      // 待审批（ok:false）恰恰是最需要弹面板的时候。
       const guard = await guardAiToolCall(payload.tool, payload.args || {});
-      if (!guard.ok) return json(res, 200, { ok: false, error: guard.error });
+      if (!guard.ok) {
+        return json(res, 200, {
+          ok: false,
+          error: guard.error,
+          ...(guard.host ? { host: guard.host } : {}),
+        });
+      }
       const text = await fn(payload.args || {});
       // 宿主把整个对象 JSON.stringify 后给 AI。字段放在**顶层**（`{ok, text}`）
       // 而不是再包一层 `data` —— 与其它插件（如 config-export 的 `{ok, path, size…}`）
@@ -2598,9 +2641,8 @@ async function handle(req, res) {
     } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
   }
 
-  // 面板轮询：顺带记录「有人在看」，闸门据此判断面板是否在线
+  // 面板轮询待批列表（审批面板浮动在主窗口上，每 2s 一次）
   if (url.pathname === "/api/ai-approvals" && req.method === "GET") {
-    lastApprovalPollAt = Date.now();
     const now = Date.now();
     const items = approvalQueue.listPending().map((it) => ({ ...it, remainingMs: Math.max(0, it.expiresAt - now) }));
     return json(res, 200, { ok: true, items });
@@ -2615,10 +2657,21 @@ async function handle(req, res) {
       return json(res, 400, { ok: false, error: `未知 action：${action}（只接受 allow_once / allow_always / deny）` });
     }
     const id = decodeURIComponent(approvalMatch[1]);
+    const entry = approvalQueue.listPending().find((it) => it.id === id);
     // 档位以该项入队时算出的为准（闸门在 request 时带上 `tier`），不在这里重判
-    const tier = (approvalQueue.listPending().find((it) => it.id === id)?.tier) ?? "danger";
+    const tier = entry?.tier ?? "danger";
     const result = approvalQueue.resolve(id, action, tier);
     if (!result) return json(res, 404, { ok: false, error: `没有待审批项 ${id}（可能已超时或被处理）` });
+
+    // 决定要落到「AI 重试那条命令」头上：闸门按 (连接, 工具, 规范化命令) 查表。
+    //   allow_once  → 铸一次性许可（5 分钟），AI 重试同一条命令直接执行
+    //   deny        → 留 60s 冷却标记，AI 立刻重试也不会再弹一次面板
+    //   allow_always→ 写策略（下一行），重试时策略已是 allow
+    const key = entry ? aiApprovalKey(entry.connectionId, entry.tool, entry.detail) : null;
+    if (key) {
+      if (action === "allow_once") aiPermits.set(key, Date.now() + AI_PERMIT_TTL_MS);
+      else if (action === "deny") aiDenials.set(key, Date.now() + AI_DENIAL_TTL_MS);
+    }
     // 「总是允许」只在这里写一次（闸门那一侧不写，见 guardAiToolCall 注释）
     if (result.applyAllow?.connectionId) {
       try {

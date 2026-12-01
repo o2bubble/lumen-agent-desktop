@@ -28,6 +28,32 @@ export type { PendingItem, ResolveAction };
 /** 轮询间隔（票据 04：每 2s 拉一次待批列表）。 */
 export const POLL_INTERVAL_MS = 2000;
 
+/** 一次会话只提示一次 —— 连续批完多条时不该往输入框里塞好几句话。 */
+let nudged = false;
+
+/**
+ * 把结论预填进聊天输入框（宿主 `chat-prompt` 上行，**不自动发送**）。
+ *
+ * 为什么需要：审批改成不阻塞后，AI 收到 PENDING 就停了；用户点完批准，
+ * 得有人告诉 AI「可以重试了」。让用户自己再打一遍字是最差的体验。
+ */
+function nudgeRetryOnce(action: ResolveAction): void {
+  if (nudged) return;
+  nudged = true;
+  const text =
+    action === "deny"
+      ? "我拒绝了刚才那个操作，不要重试。"
+      : "我已经在 DBX 审批面板里批准了刚才的操作，请重试同一条命令。";
+  try {
+    window.parent.postMessage(
+      { source: "plugin:viewer:dbx", kind: "chat-prompt", payload: { text } },
+      "*",
+    );
+  } catch {
+    // 父窗口不在（单元测试 / 独立打开）→ 静默：审批结果已在面板上显示
+  }
+}
+
 /**
  * PUT 的形状（规格：`{ version:1, default, connections:{ <id>: 覆盖字段 } }`）。
  *
@@ -111,6 +137,9 @@ export const useAiSafetyStore = create<AiSafetyState>((set, getState) => {
       set({ pending: getState().pending.filter((p) => p.id !== id) });
       // allow_always 会顺带改策略 → 设置页若已加载，过期了就得重拉
       if (action === "allow_always" && getState().settings) void getState().loadSettings();
+      // 审批不阻塞（AI 早已收到 PENDING 并停下），所以要让 AI 知道"可以去重试了"。
+      // 只预填输入框、由用户按发送 —— 与宿主 chat-prompt 同一哲学。
+      nudgeRetryOnce(action);
     },
 
     async savePolicy(connectionId, tier, action) {

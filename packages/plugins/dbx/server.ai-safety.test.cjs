@@ -41,14 +41,20 @@ function tableExists(dbPath, name) {
   }
 }
 
-/** 轮询审批列表，直到出现一条 pending（或超时抛错）。 */
-async function waitPending(port, ms = 5000) {
+/**
+ * 轮询审批列表，直到出现**匹配指定内容**的待批项（或超时抛错）。
+ *
+ * 必须按内容筛选：PENDING 不再阻塞，前一个用例留下的待批项会一直躺在列表里
+ * （45s 才过期），按「列表非空」取第一条会解析到别人的项。
+ */
+async function waitPending(port, needle, ms = 5000) {
   const deadline = Date.now() + ms;
   for (;;) {
     const r = await request(port, "GET", "/api/ai-approvals");
     assert.equal(r.ok, true, r.error);
-    if (Array.isArray(r.items) && r.items.length > 0) return r.items[0];
-    if (Date.now() > deadline) throw new Error("等待审批项超时");
+    const hit = (Array.isArray(r.items) ? r.items : []).find((it) => String(it.detail).includes(needle));
+    if (hit) return hit;
+    if (Date.now() > deadline) throw new Error(`等待审批项超时（期望包含 ${needle}）`);
     await new Promise((r2) => setTimeout(r2, 50));
   }
 }
@@ -108,44 +114,60 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     }
   });
 
-  test("危险语句默认 ask → 挂起；允许一次后执行，表被删", async () => {
+  // 审批**不阻塞**：第一次调用立即返回 PENDING + host 动作（宿主据此弹审批面板），
+  // 用户批准后铸一次性许可，AI 重试同一条命令才真正执行。
+  // 早先是「挂起等用户点」—— 宿主 MCP 桥只等 10s，用户慢一点就出现
+  // 「AI 收到超时、命令却执行了」。
+  test("危险语句默认 ask → 立即 PENDING + 要求弹出审批面板；允许一次后重试执行", async () => {
     await setTiers(server.port, connectionId, { danger: "ask" });
-    // 先轮询一次，满足「面板在线」
-    await request(server.port, "GET", "/api/ai-approvals");
 
-    const pendingCall = mcp(server.port, "dbx_query", {
-      connectionId,
-      sql: "DROP TABLE t",
-    });
-    const item = await waitPending(server.port);
+    const started = Date.now();
+    const first = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
+    assert.ok(Date.now() - started < 5000, "PENDING 必须立即返回，不能挂起等审批");
+    assert.equal(first.ok, false);
+    assert.match(first.error, /AI_APPROVAL_PENDING/);
+    assert.equal(first.host?.[0]?.kind, "open-panel", "应要求宿主打开审批面板");
+    assert.equal(first.host?.[0]?.payload?.panelId, "ai-approvals");
+    assert.equal(tableExists(fixture.dbPath, "t"), true, "排队时应尚未执行");
+
+    const item = await waitPending(server.port, "DROP TABLE t");
     assert.match(item.detail, /DROP TABLE t/);
-
-    // 请求应当还在挂起：表依然存在
-    assert.equal(tableExists(fixture.dbPath, "t"), true, "审批前表不应被删");
-
     const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, {
       action: "allow_once",
     });
     assert.equal(resolved.ok, true, resolved.error);
 
-    const r = await pendingCall;
-    assert.equal(r.ok, true, r.error);
-    assert.equal(tableExists(fixture.dbPath, "t"), false, "允许后表应被删");
+    const retry = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
+    assert.equal(retry.ok, true, retry.error);
+    assert.equal(tableExists(fixture.dbPath, "t"), false, "许可应允许这一次执行");
+
+    // 许可是一次性的：同一条命令再执行一次又会进入待批
+    const third = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
+    assert.equal(third.ok, false);
+    assert.match(third.error, /AI_APPROVAL_PENDING/, "一次性许可消费后应重新排队");
   });
 
-  test("拒绝 → 工具返回 AI_APPROVAL_DENIED，表仍在", async () => {
+  test("拒绝 → 冷却期内重试直接 AI_APPROVAL_DENIED，不再弹面板，表仍在", async () => {
     await setTiers(server.port, connectionId, { danger: "ask" });
-    await request(server.port, "GET", "/api/ai-approvals");
+    const sql = "DROP TABLE t_denied";
 
-    const pendingCall = mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
-    const item = await waitPending(server.port);
+    const first = await mcp(server.port, "dbx_query", { connectionId, sql });
+    assert.equal(first.ok, false);
+    assert.match(first.error, /AI_APPROVAL_PENDING/);
+    const item = await waitPending(server.port, "t_denied");
     const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
     assert.equal(resolved.ok, true, resolved.error);
 
-    const r = await pendingCall;
-    assert.equal(r.ok, false, "拒绝后不应执行");
-    assert.match(r.error, /AI_APPROVAL_DENIED/);
-    assert.match(r.error, /拒绝/);
+    const retry = await mcp(server.port, "dbx_query", { connectionId, sql });
+    assert.equal(retry.ok, false, "拒绝后不应执行");
+    assert.match(retry.error, /AI_APPROVAL_DENIED/);
+    const list = await request(server.port, "GET", "/api/ai-approvals");
+    // 只看**这条命令**：别的用例留下的待批项可能还在列表里（45s 才过期）
+    assert.equal(
+      (list.items ?? []).filter((it) => String(it.detail).includes("t_denied")).length,
+      0,
+      "拒绝冷却期内不应再次入队",
+    );
     assert.equal(tableExists(fixture.dbPath, "t"), true, "拒绝后表必须仍在");
   });
 
@@ -159,36 +181,33 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
 
   test("策略 deny → 立即 AI_APPROVAL_DENIED，不入队", async () => {
     await setTiers(server.port, connectionId, { danger: "deny" });
-    await request(server.port, "GET", "/api/ai-approvals");
 
-    const r = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
+    const r = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t_deny" });
     assert.equal(r.ok, false);
     assert.match(r.error, /AI_APPROVAL_DENIED/);
     assert.match(r.error, /拒绝/);
     const list = await request(server.port, "GET", "/api/ai-approvals");
-    assert.equal(list.items.length, 0, "deny 策略不应入队");
+    assert.equal(
+      (list.items ?? []).filter((it) => String(it.detail).includes("t_deny")).length,
+      0,
+      "deny 策略不应入队",
+    );
     assert.equal(tableExists(fixture.dbPath, "t"), true, "表必须仍在");
   });
 
-  test("无审批者（从未轮询）→ 立即 AI_APPROVAL_UNAVAILABLE，表仍在", async () => {
+  test("面板没开也照样排队（PENDING + host 动作），不再直接判失败", async () => {
     await setTiers(server.port, connectionId, { danger: "ask" });
-    // 不轮询 /api/ai-approvals：面板等价于没打开。用全新的 server 保证「从未轮询过」，
-    // 因为「最近 10s」窗口靠进程内时间戳，前面的用例轮询过就无法回到未轮询状态。
-    const freshData = fs.mkdtempSync(path.join(os.tmpdir(), "dbx-aisafety-nopoll-"));
-    const fresh = await startServer(freshData);
-    try {
-      const connId = await addSqliteSource(fresh.port, "fresh", fixture.dbPath);
-      await setTiers(fresh.port, connId, { danger: "ask" });
-      const started = Date.now();
-      const r = await mcp(fresh.port, "dbx_query", { connectionId: connId, sql: "DROP TABLE t" });
-      assert.equal(r.ok, false);
-      assert.match(r.error, /AI_APPROVAL_UNAVAILABLE/);
-      assert.ok(Date.now() - started < 5000, "无审批者时应立即失败，不挂 45 秒");
-      assert.equal(tableExists(fixture.dbPath, "t"), true, "表必须仍在");
-    } finally {
-      fresh.child.kill();
-      try { fs.rmSync(freshData, { recursive: true, force: true }); } catch {}
-    }
+    // 不依赖「是否有人轮询」：宿主会按 host 动作把审批面板**弹出来**，
+    // 所以这一步不该因为面板没开而失败（旧版是 AI_APPROVAL_UNAVAILABLE）。
+    const started = Date.now();
+    const r = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t_panel" });
+    assert.ok(Date.now() - started < 5000, "应立即返回，不挂起");
+    assert.equal(r.ok, false);
+    assert.match(r.error, /AI_APPROVAL_PENDING/);
+    assert.equal(r.host?.[0]?.kind, "open-panel");
+    const item = await waitPending(server.port, "t_panel");
+    assert.match(item.detail, /t_panel/);
+    assert.equal(tableExists(fixture.dbPath, "t"), true);
   });
 
   test("PUT 非法 action → 400，文件内容不变；合法写入后 GET 读回", async () => {
@@ -226,15 +245,17 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     await setTiers(server.port, connectionId, { write: "ask", danger: "ask" });
     await request(server.port, "GET", "/api/ai-approvals");
 
-    const pendingCall = mcp(server.port, "dbx_query", {
+    const first = await mcp(server.port, "dbx_query", {
       connectionId,
       sql: "UPDATE t SET name='x' WHERE id=1",
     });
-    const item = await waitPending(server.port);
+    assert.match(first.error, /AI_APPROVAL_PENDING/);
+    const item = await waitPending(server.port, "UPDATE t SET");
     assert.equal(item.tier, "write", "审批项应记录 write 档");
     const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
     assert.equal(resolved.ok, true, resolved.error);
-    const r = await pendingCall;
+    // 策略已改成 allow → 重试直接执行（不需要许可）
+    const r = await mcp(server.port, "dbx_query", { connectionId, sql: "UPDATE t SET name='x' WHERE id=1" });
     assert.equal(r.ok, true, r.error);
 
     const policy = JSON.parse(fs.readFileSync(path.join(dataDir, "ai-safety.json"), "utf8"));
@@ -244,26 +265,25 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
 
   // 批量的审批项必须让人看到**整段**要执行的东西，而不是只有危险那条：
   // 用户批准的是「整段脚本」，只显示 DROP 那一条会让人以为其余几条不会跑。
-  test("批量整段审批：dbx_query_batch 含 DROP → 挂起，detail 含整段两条；拒绝后表仍在", async () => {
+  test("批量整段审批：dbx_query_batch 含 DROP → PENDING，detail 含整段两条；拒绝后表仍在", async () => {
     await setTiers(server.port, connectionId, { danger: "ask" });
-    await request(server.port, "GET", "/api/ai-approvals");
 
-    const pendingCall = mcp(server.port, "dbx_query_batch", {
-      connectionId,
-      statements: ["SELECT 1", "DROP TABLE t"],
-    });
-    const item = await waitPending(server.port);
+    const statements = ["SELECT 1", "DROP TABLE t_batch"];
+    const first = await mcp(server.port, "dbx_query_batch", { connectionId, statements });
+    assert.equal(first.ok, false);
+    assert.match(first.error, /AI_APPROVAL_PENDING/);
+    const item = await waitPending(server.port, "t_batch");
     assert.equal(item.tier, "danger");
     assert.match(item.detail, /SELECT 1/, "detail 应包含整段的第一条（非危险）语句");
-    assert.match(item.detail, /DROP TABLE t/, "detail 应包含危险语句");
+    assert.match(item.detail, /DROP TABLE t_batch/, "detail 应包含危险语句");
 
-    assert.equal(tableExists(fixture.dbPath, "t"), true, "审批前表不应被删");
+    assert.equal(tableExists(fixture.dbPath, "t"), true, "排队时表不应被删");
     const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
     assert.equal(resolved.ok, true, resolved.error);
 
-    const r = await pendingCall;
-    assert.equal(r.ok, false, "拒绝后不应执行");
-    assert.match(r.error, /AI_APPROVAL_DENIED/);
+    const retry = await mcp(server.port, "dbx_query_batch", { connectionId, statements });
+    assert.equal(retry.ok, false, "拒绝后不应执行");
+    assert.match(retry.error, /AI_APPROVAL_DENIED/);
     assert.equal(tableExists(fixture.dbPath, "t"), true, "拒绝后表必须仍在");
   });
 
@@ -289,22 +309,25 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.match(r.error, /dbx_execute_redis_command/, "错误里应告诉 AI 改用 Redis 工具");
   });
 
-  test("总是允许（allow_always）→ 落盘该连接 danger=allow，下一次直接执行", async () => {
+  test("总是允许（allow_always）→ 落盘该连接 danger=allow，重试直接执行", async () => {
     await setTiers(server.port, connectionId, { danger: "ask" });
-    await request(server.port, "GET", "/api/ai-approvals");
 
-    const pendingCall = mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
-    const item = await waitPending(server.port);
+    // 用真实存在的表：这条要真的执行
+    const sql = "DROP TABLE t";
+    const first = await mcp(server.port, "dbx_query", { connectionId, sql });
+    assert.match(first.error, /AI_APPROVAL_PENDING/);
+    const item = await waitPending(server.port, "DROP TABLE t");
     const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
     assert.equal(resolved.ok, true, resolved.error);
-    const r = await pendingCall;
-    assert.equal(r.ok, true, r.error);
-    assert.equal(tableExists(fixture.dbPath, "t"), false, "总是允许后应执行");
 
     const policy = JSON.parse(fs.readFileSync(path.join(dataDir, "ai-safety.json"), "utf8"));
     assert.equal(policy.connections[connectionId]?.danger, "allow", "总是允许应按连接写 danger=allow");
 
-    // 第二次危险操作不再需要审批
+    // 重试时策略已是 allow → 不需要许可，直接执行
+    const retry = await mcp(server.port, "dbx_query", { connectionId, sql });
+    assert.equal(retry.ok, true, retry.error);
+
+    // 之后其它危险操作也不再需要审批
     const second = await mcp(server.port, "dbx_query", { connectionId, sql: "CREATE TABLE t2(id INTEGER)" });
     assert.equal(second.ok, true, second.error);
   });
