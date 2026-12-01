@@ -1,7 +1,7 @@
 {
   "pluginName": "dbx",
   "displayName": "数据库工作台",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "apiVersion": "1.0",
   "description": "内置 100+ 数据库的 SQL 工作台（基于开源的 DBX 引擎，Apache-2.0）：连接管理、SQL 编辑与执行、表结构浏览、大表分页（超 9000 行时把排序/过滤/翻页下推到数据库，可看全表）、结果出图（柱状/折线/饼图）、多语句脚本（逐条结果与错误定位）、数据导入（CSV/JSON）、ER 图（表关系可视化，可拖拽缩放）、执行计划（索引/扫描/排序一目了然）、结构对比（两个库的表/列/索引/外键差异，发版前核对 test 库最常用）。完全自包含 —— 不需要用户另行安装 DBX，数据与凭据存在插件自己的目录里。",
   "icon": "grid3x3",
@@ -317,6 +317,33 @@
             "dryRun": {
               "type": "boolean",
               "description": "Default true (generate only, do not execute). Pass false to actually run the DDL — irreversible."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dbx_redis_command",
+        "process": "dbx-server",
+        "description": "Run one Redis command on a Redis connection. Redis-only: the SQL tools (dbx_query etc.) reject a Redis connection and tell you to use this tool instead, and this tool rejects non-Redis connections. Pass the logical database index in `db` instead of sending SELECT — the engine selects the DB for you. To iterate keys use SCAN (cursor-based), never KEYS, so you do not block the server.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "connectionId",
+            "command"
+          ],
+          "properties": {
+            "connectionId": {
+              "type": "string",
+              "description": "Id (or exact name) of a saved Redis connection, as returned by dbx_list_sources."
+            },
+            "command": {
+              "type": "string",
+              "description": "The full Redis command, e.g. `GET user:1` or `SCAN 0 MATCH user:* COUNT 100`."
+            },
+            "db": {
+              "type": "integer",
+              "description": "Logical database index (0..15 by default). Selects the DB instead of sending SELECT."
             }
           },
           "additionalProperties": false

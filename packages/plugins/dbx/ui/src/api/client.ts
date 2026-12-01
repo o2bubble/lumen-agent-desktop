@@ -67,3 +67,12 @@ export function post<T>(path: string, payload: unknown): Promise<T> {
 export function del<T>(path: string): Promise<T> {
   return request<T>(path, { method: "DELETE" });
 }
+
+/** 全量替换类端点（如 `PUT /api/ai-safety`）。 */
+export function put<T>(path: string, payload: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload ?? {}),
+  });
+}

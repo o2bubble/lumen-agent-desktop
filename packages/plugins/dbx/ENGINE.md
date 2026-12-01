@@ -127,9 +127,13 @@ cp target/release/dbx-mcp.exe \
 
 ```bash
 cd packages/plugins/dbx
-DBX_DATA_DIR=$(mktemp -d) node --test *.test.cjs *.test.mjs lib/*.test.cjs lib/*.test.mjs
+DBX_DATA_DIR=$(mktemp -d) node --test --test-concurrency=1 *.test.cjs *.test.mjs lib/*.test.cjs lib/*.test.mjs
 cd ui && node --test src/lib/*.test.mjs            # UI 侧纯逻辑
 ```
+
+⚠️ **必须带 `--test-concurrency=1`**：多个契约测试文件（`server.*.test.cjs`）
+共用同一个 `DBX_DATA_DIR`，并发跑会互相污染、出现假红
+（实测 `server.history.test.cjs` 假红）。
 
 ⚠️ **glob 必须同时覆盖 `.test.cjs` 与 `.test.mjs`**。纯逻辑测试是 `.mjs`（ESM），
 老的命令只写了 `lib/*.test.cjs server*.test.cjs` —— 照着它跑会**一条 .mjs 都不执行**，

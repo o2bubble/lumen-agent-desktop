@@ -299,13 +299,20 @@ describe("工具清单一致性（本票重点）", () => {
     }
   });
 
-  test("最终工具数为 9，新工具都在、批量写带了 useTransaction", () => {
+  test("最终工具数为 10，新工具都在、批量写带了 useTransaction", () => {
     const declared = declaredInPluginJson();
-    assert.equal(declared.length, 9, `工具数应为 9，实得 ${declared.length}: ${declared.join(",")}`);
-    assert.equal(srv.AI_TOOLS.length, 9, `server.cjs AI_TOOLS 也应为 9，实得 ${srv.AI_TOOLS.length}`);
-    for (const want of ["dbx_schema_diff", "dbx_schema_sync"]) {
+    assert.equal(declared.length, 10, `工具数应为 10，实得 ${declared.length}: ${declared.join(",")}`);
+    assert.equal(srv.AI_TOOLS.length, 10, `server.cjs AI_TOOLS 也应为 10，实得 ${srv.AI_TOOLS.length}`);
+    for (const want of ["dbx_schema_diff", "dbx_schema_sync", "dbx_redis_command"]) {
       assert.ok(declared.includes(want), `plugin.json 缺少 ${want}`);
     }
+    // redis 工具的描述必须写清「db 选逻辑库 / 不发 SELECT / 遍历用 SCAN」这三件
+    const pjRedis = JSON.parse(fs.readFileSync(path.join(__dirname, "plugin.json"), "utf8"));
+    const redis = pjRedis.contributes.mcpTools.find((t) => t.name === "dbx_redis_command");
+    assert.ok(redis?.inputSchema?.properties?.db, "dbx_redis_command 的 schema 应声明 db");
+    assert.deepEqual([...redis.inputSchema.required].sort(), ["command", "connectionId"].sort());
+    assert.match(redis.description, /SELECT/, "描述要提示不要发 SELECT");
+    assert.match(redis.description, /SCAN/, "描述要提示遍历用 SCAN");
     const pj = JSON.parse(fs.readFileSync(path.join(__dirname, "plugin.json"), "utf8"));
     const batch = pj.contributes.mcpTools.find((t) => t.name === "dbx_query_batch");
     assert.ok(batch?.inputSchema?.properties?.useTransaction, "dbx_query_batch 的 schema 应声明 useTransaction");
