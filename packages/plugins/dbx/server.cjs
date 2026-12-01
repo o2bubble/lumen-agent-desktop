@@ -483,7 +483,25 @@ function aiCallStatements(toolName, args) {
   if (toolName === "dbx_query_batch") {
     return Array.isArray(args?.statements) ? args.statements.map((s) => String(s)) : [];
   }
+  // Redis 的「语句」就是整条命令：单元素列表，判定器在 guardAiToolCall 里按工具分流。
+  if (toolName === "dbx_redis_command") return args?.command == null ? [] : [String(args.command)];
   return null;   // null = 本工具不接闸门
+}
+
+/**
+ * 闸门里「工具 + 语句 → 档位」的唯一分流点。
+ *
+ * **必须按工具选判定器**：`FLUSHALL` 用 classifySql 判只是 write（首词不在 SQL
+ * 危险名单），用 classifyRedisCommand 才是 danger。选错了危险命令就直接放行。
+ * 抽成函数是为了让测试能对这条分流做变异验证。
+ */
+function guardTierOf(toolName, statements, conn) {
+  if (toolName === "dbx_redis_command") return aiSafety.classifyRedisCommand(statements[0]);
+  if (toolName === "dbx_query_batch") return aiSafety.classifyBatch(statements);
+  // 判定结果与连接类型无关（classifySql 只看语句）；`_conn` 留着是为了签名对齐、
+  // 将来若出现「同语句按方言不同危险度」时有地方改，而不是散在调用点。
+  void conn;
+  return aiSafety.classifySql(statements[0]);
 }
 
 /** 取连接名/类型；解析失败返回 null（由调用方按「跳过」处理）。 */
@@ -559,9 +577,7 @@ async function guardAiToolCall(toolName, args) {
   const info = await aiConnectionInfo(args?.connectionId);
   if (!info) return { ok: true };   // 解析不到连接：留给工具给出它自己更具体的错
 
-  const tier = toolName === "dbx_query_batch"
-    ? aiSafety.classifyBatch(statements)
-    : aiSafety.classifySql(statements[0]);
+  const tier = guardTierOf(toolName, statements, info);
   if (tier === "read") return { ok: true };
 
   const action = aiSafety.effectivePolicy(readAiPolicy(), info.id)[tier];
@@ -797,6 +813,40 @@ function parseView(view) {
 }
 
 // ── 工具实现 ──────────────────────────────────────────────────────
+
+/** Redis 连接的引擎 db_type。比较时统一小写。 */
+const REDIS_DB_TYPE = "redis";
+
+/**
+ * `dbx_redis_command` 的参数编排（纯函数，不碰引擎）。
+ *
+ * 与 `resolveSyncDeps` 同一种注入风格：连接解析（`resolveId` + `listConnections`）
+ * 由 TOOLS 里做完再把 `conn` 传进来，这里只做「校验 → 类型守卫 → 拼转发参数」。
+ * 好处是这些语义能在没有真 Redis、没有引擎进程的情况下单测。
+ *
+ * `conn` 是 `{ id, name, type }`；`null` = 连接没解析出来（调用方已拿到具体错误）。
+ */
+function buildRedisToolCall(args, conn) {
+  const command = args?.command == null ? "" : String(args.command);
+  if (command.trim() === "") throw new Error("command 必填");
+  if (!conn) throw new Error("找不到连接：connectionId 没有解析出任何已保存的连接。");
+  const type = String(conn.type ?? "");
+  if (type.toLowerCase() !== REDIS_DB_TYPE) {
+    throw new Error(
+      `连接「${conn.name ?? conn.id}」的类型是 ${type || "未知"}，不是 redis；` +
+      `dbx_redis_command 只能用于 Redis 连接，SQL 连接请用 dbx_query。`,
+    );
+  }
+  return {
+    name: "dbx_execute_redis_command",
+    args: {
+      connection_id: conn.id,
+      command,
+      // db 是逻辑库编号（0..15 等）；不传就不带键，别把 undefined 塞给引擎
+      ...(args?.db != null ? { db: args.db } : {}),
+    },
+  };
+}
 
 const TOOLS = {
   async dbx_list_sources() {
@@ -1168,6 +1218,20 @@ const TOOLS = {
       `\n\n${JSON.stringify(r)}`
     );
   },
+
+  /**
+   * Redis 专用：转发引擎的 `dbx_execute_redis_command`。
+   *
+   * 为什么不让 AI 直接用 `dbx_query`：引擎对 Redis 连接的 SQL 工具会报错，
+   * 而 Redis 命令不是 SQL；类型守卫在这里给出更直接的话（「请用本工具」）。
+   * 闸门在 `/__mcp` 那一侧统一处理，这里只管转发。
+   */
+  async dbx_redis_command(a) {
+    const id = await resolveId(a?.connectionId);
+    const hit = (await listConnections()).find((c) => c.id === id);
+    const call = buildRedisToolCall(a, hit ? { ...hit, id } : null);
+    return dbx.callTool(call.name, call.args);
+  },
 };
 
 /**
@@ -1188,6 +1252,7 @@ const AI_TOOLS = [
   "dbx_query_batch",
   "dbx_schema_diff",
   "dbx_schema_sync",
+  "dbx_redis_command",
 ];
 
 // ── 表结构与数据变更 ──────────────────────────────────────────────
@@ -3009,6 +3074,9 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
     resolveSyncDeps,
     // 引擎回执 → 成功/失败的翻译（`results` 复数与空回执两种高危形状）
     interpretSchemaExecuteResult,
+    // Redis 工具（03）：参数编排是纯函数；闸门分流抽出来便于变异验证
+    buildRedisToolCall,
+    guardTierOf,
   };
 }
 

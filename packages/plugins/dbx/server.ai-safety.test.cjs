@@ -11,7 +11,13 @@
 // ⚠️ `DBX_DATA_DIR` 指到临时目录（用 mktemp -d 或本文件自建），
 // 否则会写进仓库里的 `.data/`，把开发者的真实连接配置搅进测试。
 
+// 本文件的纯函数用例在**进程内** require server.cjs；必须在此之前设 DBX_NO_LISTEN，
+// 否则 server.cjs 会自己监听端口、不导出测试入口（见 server.cjs 末尾）。
+// HTTP 用例走 startServer() 子进程，显式清掉了这个变量，不受影响。
+process.env.DBX_NO_LISTEN = "1";
+
 const { test, describe, before, after, beforeEach } = require("node:test");
+const srv = require("./server.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -254,5 +260,68 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     // 第二次危险操作不再需要审批
     const second = await mcp(server.port, "dbx_query", { connectionId, sql: "CREATE TABLE t2(id INTEGER)" });
     assert.equal(second.ok, true, second.error);
+  });
+});
+
+// ── dbx_redis_command 的参数编排（ticket 03）──
+//
+// 本票不要求真 Redis：把「连接解析」和「转发」都做成可注入的纯函数，
+// 与 resolveSyncDeps 同一种风格。这里直接对着纯函数断言，不需要引擎、不需要网络。
+// 闸门侧另有一条用例证明它走的是 classifyRedisCommand（见文件末尾）。
+describe("buildRedisToolCall（票 03）", { concurrency: 1 }, () => {
+  const redisConn = { id: "r1", name: "cache", type: "redis" };
+  const pgConn = { id: "p1", name: "prod", type: "postgres" };
+
+  test("命令必填：缺失 / 空串都报错", () => {
+    for (const args of [{}, { command: "" }, { command: "   " }, null]) {
+      assert.throws(
+        () => srv.buildRedisToolCall(args, redisConn),
+        /command/,
+        `args=${JSON.stringify(args)} 应因 command 缺失报错`,
+      );
+    }
+  });
+
+  test("非 redis 连接：报错并带出实际类型", () => {
+    assert.throws(
+      () => srv.buildRedisToolCall({ command: "PING" }, pgConn),
+      /postgres/,
+      "错误里应说明该连接实际是 postgres",
+    );
+  });
+
+  test("redis 连接：转发 dbx_execute_redis_command，connection_id 用解析后的 id", () => {
+    const call = srv.buildRedisToolCall({ command: "GET k" }, redisConn);
+    assert.equal(call.name, "dbx_execute_redis_command");
+    assert.deepEqual(call.args, { connection_id: "r1", command: "GET k" });
+  });
+
+  test("db 透传；不传 db 时 args 里**没有** db 键（不塞 undefined）", () => {
+    const withDb = srv.buildRedisToolCall({ command: "SCAN 0", db: 2 }, redisConn);
+    assert.equal(withDb.args.db, 2);
+    const noDb = srv.buildRedisToolCall({ command: "PING" }, redisConn);
+    assert.equal("db" in noDb.args, false);
+  });
+
+  test("connectionId 未解析出来（conn 为 null）→ 报找不到连接，不转发", () => {
+    assert.throws(() => srv.buildRedisToolCall({ command: "PING" }, null), /找不到连接|连接/);
+  });
+});
+
+// ── 闸门分流：redis 用 classifyRedisCommand，不要落回 classifySql ──
+//
+// 关键点：`FLUSHALL` 用 classifySql 判是 write（首词不在 SQL 危险名单），
+// 用 classifyRedisCommand 判才是 danger。默认策略 danger=ask、write=allow，
+// 所以「危险命令必须先挂起」这条只有在分对判定器时才成立。
+describe("dbx_redis_command 的闸门判定（票 03）", { concurrency: 1 }, () => {
+  const redisConn = { id: "r1", name: "c", type: "redis" };
+
+  test("FLUSHALL 判 danger；GET 判 write", () => {
+    const danger = srv.guardTierOf("dbx_redis_command", ["FLUSHALL"], redisConn);
+    assert.equal(danger, "danger");
+    const write = srv.guardTierOf("dbx_redis_command", ["GET k"], redisConn);
+    assert.equal(write, "write");
+    // 对照：同一串 SQL 判定器判出来是 write —— 证明分流真的换了判定器
+    assert.equal(srv.guardTierOf("dbx_query", ["FLUSHALL"], redisConn), "write");
   });
 });

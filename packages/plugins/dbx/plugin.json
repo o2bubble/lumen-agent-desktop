@@ -321,6 +321,33 @@
           },
           "additionalProperties": false
         }
+      },
+      {
+        "name": "dbx_redis_command",
+        "process": "dbx-server",
+        "description": "Run one Redis command on a Redis connection. Redis-only: the SQL tools (dbx_query etc.) reject a Redis connection and tell you to use this tool instead, and this tool rejects non-Redis connections. Pass the logical database index in `db` instead of sending SELECT — the engine selects the DB for you. To iterate keys use SCAN (cursor-based), never KEYS, so you do not block the server.",
+        "inputSchema": {
+          "type": "object",
+          "required": [
+            "connectionId",
+            "command"
+          ],
+          "properties": {
+            "connectionId": {
+              "type": "string",
+              "description": "Id (or exact name) of a saved Redis connection, as returned by dbx_list_sources."
+            },
+            "command": {
+              "type": "string",
+              "description": "The full Redis command, e.g. `GET user:1` or `SCAN 0 MATCH user:* COUNT 100`."
+            },
+            "db": {
+              "type": "integer",
+              "description": "Logical database index (0..15 by default). Selects the DB instead of sending SELECT."
+            }
+          },
+          "additionalProperties": false
+        }
       }
     ]
   },
