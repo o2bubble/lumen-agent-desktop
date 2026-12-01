@@ -261,6 +261,19 @@ test("审批：allow_always → {ok:true, applyAllow:{connectionId,tier}}", asyn
   assert.equal(q.listPending().length, 0);
 });
 
+// 审批端点靠 listPending() 里的 tier 决定「总是允许」写哪一档。
+// 曾经 request() 把 tier 丢掉了，端点只能按 danger 兜底 —— 用户批准的是
+// write 档的 UPDATE，却把 danger 档放开（等于顺带放行 DROP/FLUSHALL）。
+test("审批：tier 随项保存并出现在 listPending（缺省 danger）", async () => {
+  const clock = fakeClock();
+  const q = makeQueue(clock);
+  q.request({ ...req, tier: "write" });
+  q.request({ ...req, detail: "DROP TABLE orders" });
+  const items = q.listPending();
+  assert.equal(items[0].tier, "write");
+  assert.equal(items[1].tier, "danger");
+});
+
 test("审批：deny → {ok:false, code:AI_APPROVAL_DENIED}", async () => {
   const clock = fakeClock();
   const q = makeQueue(clock);

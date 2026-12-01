@@ -46,6 +46,8 @@ export interface ApprovalRequest {
   connectionName?: string;
   database?: string;
   detail: string;
+  /** 这次操作命中的档位；「总是允许」据此写策略。缺省 danger。 */
+  tier?: Tier;
 }
 
 export interface PendingApproval {
@@ -55,6 +57,7 @@ export interface PendingApproval {
   connectionName?: string;
   database?: string;
   detail: string;
+  tier: Tier;
   createdAt: number;
   expiresAt: number;
 }

@@ -203,7 +203,7 @@ function createApprovalQueue({ now = Date.now, timeoutMs = 45000, dedupeWindowMs
     }
   }
 
-  function request({ tool, connectionId, connectionName, database, detail } = {}) {
+  function request({ tool, connectionId, connectionName, database, detail, tier = "danger" } = {}) {
     expireAll();
     const key = `${connectionId}\u0000${tool}\u0000${normalizeDetail(detail)}`;
     const t = now();
@@ -214,6 +214,9 @@ function createApprovalQueue({ now = Date.now, timeoutMs = 45000, dedupeWindowMs
     }
 
     const id = genId();
+    // tier 必须随项保存：审批端点要据此决定「总是允许」写哪一档。
+    // 不存的话端点只能按 danger 兜底 —— 用户批准的是 UPDATE(WHERE)（write 档），
+    // 却会把 danger 档放开，等于越权放行了 DROP/FLUSHALL。
     const entry = {
       id,
       tool,
@@ -221,6 +224,7 @@ function createApprovalQueue({ now = Date.now, timeoutMs = 45000, dedupeWindowMs
       connectionName,
       database,
       detail,
+      tier,
       createdAt: t,
       expiresAt: t + timeoutMs,
     };

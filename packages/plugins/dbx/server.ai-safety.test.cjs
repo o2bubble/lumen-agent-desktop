@@ -207,6 +207,35 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.equal(r.ok, true, r.error);
   });
 
+  // write 档的「总是允许」只能写 write —— 曾经端点按 danger 兜底，
+  // 用户批准了一条 UPDATE(WHERE)，却把 DROP/FLUSHALL 所在的那档也放开了。
+  test("write 档的总是允许 → 只写 write=allow，danger 保持 ask", async () => {
+    // 两档要一起写：setTier 会整体替换该连接的覆盖表，分两次调用后一次会冲掉前一次
+    const cur = await request(server.port, "GET", "/api/ai-safety");
+    const put = await request(server.port, "PUT", "/api/ai-safety", {
+      version: 1,
+      default: { ...cur.default },
+      connections: { [connectionId]: { write: "ask", danger: "ask" } },
+    });
+    assert.equal(put.ok, true, put.error);
+    await request(server.port, "GET", "/api/ai-approvals");
+
+    const pendingCall = mcp(server.port, "dbx_query", {
+      connectionId,
+      sql: "UPDATE t SET name='x' WHERE id=1",
+    });
+    const item = await waitPending(server.port);
+    assert.equal(item.tier, "write", "审批项应记录 write 档");
+    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
+    assert.equal(resolved.ok, true, resolved.error);
+    const r = await pendingCall;
+    assert.equal(r.ok, true, r.error);
+
+    const policy = JSON.parse(fs.readFileSync(path.join(dataDir, "ai-safety.json"), "utf8"));
+    assert.equal(policy.connections[connectionId]?.write, "allow", "总是允许应写 write=allow");
+    assert.equal(policy.connections[connectionId]?.danger, "ask", "不相关的 danger 档不能被顺带放开");
+  });
+
   test("总是允许（allow_always）→ 落盘该连接 danger=allow，下一次直接执行", async () => {
     await setTier(server.port, connectionId, "danger", "ask");
     await request(server.port, "GET", "/api/ai-approvals");
