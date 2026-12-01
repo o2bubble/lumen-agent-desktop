@@ -6,7 +6,7 @@
 //   · 策略文件：PUT 校验、非法值 400 不落盘、GET 回读
 //   · 只读语句不受闸门干预
 //
-// 运行: cd packages/plugins/dbx && node --test server.ai-safety.test.cjs
+// 运行: cd packages/plugins/dbx && node --test --test-concurrency=1 server.ai-safety.test.cjs
 //
 // ⚠️ `DBX_DATA_DIR` 指到临时目录（用 mktemp -d 或本文件自建），
 // 否则会写进仓库里的 `.data/`，把开发者的真实连接配置搅进测试。
@@ -53,13 +53,19 @@ async function waitPending(port, ms = 5000) {
   }
 }
 
-/** 把某连接某档位设成 action（走 PUT /api/ai-safety）。 */
-async function setTier(port, connectionId, tier, action) {
+/**
+ * 把某连接的若干档位设成指定 action（一次写多档，走 PUT /api/ai-safety）。
+ *
+ * **保留该连接已有的其它覆盖**：GET 回来的 `policy` 是合并后的有效值，
+ * 旧版 setTier 每次只把单个档位写进去，连调两次后一次会冲掉前一次 ——
+ * 测试夹具自己的缺陷，会让「两档一起设」的用例悄悄测错前提。
+ */
+async function setTiers(port, connectionId, patch) {
   const cur = await request(port, "GET", "/api/ai-safety");
   assert.equal(cur.ok, true, cur.error);
   const policy = { version: 1, default: { ...cur.default }, connections: {} };
   for (const c of cur.connections) {
-    if (c.id === connectionId) policy.connections[c.id] = { [tier]: action };
+    if (c.id === connectionId) policy.connections[c.id] = { ...c.policy, ...patch };
   }
   const put = await request(port, "PUT", "/api/ai-safety", policy);
   assert.equal(put.ok, true, put.error);
@@ -103,7 +109,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("危险语句默认 ask → 挂起；允许一次后执行，表被删", async () => {
-    await setTier(server.port, connectionId, "danger", "ask");
+    await setTiers(server.port, connectionId, { danger: "ask" });
     // 先轮询一次，满足「面板在线」
     await request(server.port, "GET", "/api/ai-approvals");
 
@@ -128,7 +134,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("拒绝 → 工具返回 AI_APPROVAL_DENIED，表仍在", async () => {
-    await setTier(server.port, connectionId, "danger", "ask");
+    await setTiers(server.port, connectionId, { danger: "ask" });
     await request(server.port, "GET", "/api/ai-approvals");
 
     const pendingCall = mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
@@ -144,7 +150,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("策略 allow → 不挂起，直接执行", async () => {
-    await setTier(server.port, connectionId, "danger", "allow");
+    await setTiers(server.port, connectionId, { danger: "allow" });
     // 故意不轮询：allow 不该依赖面板是否在线
     const r = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
     assert.equal(r.ok, true, r.error);
@@ -152,7 +158,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("策略 deny → 立即 AI_APPROVAL_DENIED，不入队", async () => {
-    await setTier(server.port, connectionId, "danger", "deny");
+    await setTiers(server.port, connectionId, { danger: "deny" });
     await request(server.port, "GET", "/api/ai-approvals");
 
     const r = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
@@ -165,14 +171,14 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("无审批者（从未轮询）→ 立即 AI_APPROVAL_UNAVAILABLE，表仍在", async () => {
-    await setTier(server.port, connectionId, "danger", "ask");
+    await setTiers(server.port, connectionId, { danger: "ask" });
     // 不轮询 /api/ai-approvals：面板等价于没打开。用全新的 server 保证「从未轮询过」，
     // 因为「最近 10s」窗口靠进程内时间戳，前面的用例轮询过就无法回到未轮询状态。
     const freshData = fs.mkdtempSync(path.join(os.tmpdir(), "dbx-aisafety-nopoll-"));
     const fresh = await startServer(freshData);
     try {
       const connId = await addSqliteSource(fresh.port, "fresh", fixture.dbPath);
-      await setTier(fresh.port, connId, "danger", "ask");
+      await setTiers(fresh.port, connId, { danger: "ask" });
       const started = Date.now();
       const r = await mcp(fresh.port, "dbx_query", { connectionId: connId, sql: "DROP TABLE t" });
       assert.equal(r.ok, false);
@@ -208,7 +214,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   });
 
   test("只读 SELECT 不受闸门干预（danger=deny 也照常返回）", async () => {
-    await setTier(server.port, connectionId, "danger", "deny");
+    await setTiers(server.port, connectionId, { danger: "deny" });
     const r = await mcp(server.port, "dbx_query", { connectionId, sql: "SELECT 1 AS one" });
     assert.equal(r.ok, true, r.error);
   });
@@ -216,14 +222,8 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
   // write 档的「总是允许」只能写 write —— 曾经端点按 danger 兜底，
   // 用户批准了一条 UPDATE(WHERE)，却把 DROP/FLUSHALL 所在的那档也放开了。
   test("write 档的总是允许 → 只写 write=allow，danger 保持 ask", async () => {
-    // 两档要一起写：setTier 会整体替换该连接的覆盖表，分两次调用后一次会冲掉前一次
-    const cur = await request(server.port, "GET", "/api/ai-safety");
-    const put = await request(server.port, "PUT", "/api/ai-safety", {
-      version: 1,
-      default: { ...cur.default },
-      connections: { [connectionId]: { write: "ask", danger: "ask" } },
-    });
-    assert.equal(put.ok, true, put.error);
+    // 两档要一起写：一次调用设两档，且保留该连接已有的其它覆盖
+    await setTiers(server.port, connectionId, { write: "ask", danger: "ask" });
     await request(server.port, "GET", "/api/ai-approvals");
 
     const pendingCall = mcp(server.port, "dbx_query", {
@@ -242,8 +242,55 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.equal(policy.connections[connectionId]?.danger, "ask", "不相关的 danger 档不能被顺带放开");
   });
 
+  // 批量的审批项必须让人看到**整段**要执行的东西，而不是只有危险那条：
+  // 用户批准的是「整段脚本」，只显示 DROP 那一条会让人以为其余几条不会跑。
+  test("批量整段审批：dbx_query_batch 含 DROP → 挂起，detail 含整段两条；拒绝后表仍在", async () => {
+    await setTiers(server.port, connectionId, { danger: "ask" });
+    await request(server.port, "GET", "/api/ai-approvals");
+
+    const pendingCall = mcp(server.port, "dbx_query_batch", {
+      connectionId,
+      statements: ["SELECT 1", "DROP TABLE t"],
+    });
+    const item = await waitPending(server.port);
+    assert.equal(item.tier, "danger");
+    assert.match(item.detail, /SELECT 1/, "detail 应包含整段的第一条（非危险）语句");
+    assert.match(item.detail, /DROP TABLE t/, "detail 应包含危险语句");
+
+    assert.equal(tableExists(fixture.dbPath, "t"), true, "审批前表不应被删");
+    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
+    assert.equal(resolved.ok, true, resolved.error);
+
+    const r = await pendingCall;
+    assert.equal(r.ok, false, "拒绝后不应执行");
+    assert.match(r.error, /AI_APPROVAL_DENIED/);
+    assert.equal(tableExists(fixture.dbPath, "t"), true, "拒绝后表必须仍在");
+  });
+
+  // spec US20：AI 对 Redis 连接用 dbx_query 时，错误里必须告诉它改用
+  // dbx_execute_redis_command。这里用真实引擎 + 指向本机空端口的假 redis 连接
+  // （不连得上也无所谓）：闸门判定发生在引擎之前，报「打不了」的是引擎。
+  test("SQL 打在 Redis 连接上 → 错误提示改用 dbx_execute_redis_command", async () => {
+    const add = await mcp(server.port, "dbx_add_source", {
+      name: "fake-redis",
+      dbType: "redis",
+      // 留空格保证「一定连不上」—— 若测试机恰好有 redis 监听 16379 也不会真执行命令
+      host: "127.0.0.1 ",
+      port: 16379,
+    });
+    assert.equal(add.ok, true, add.error);
+    const m = /id:\s*([0-9a-f-]{36})/.exec(add.text || "");
+    assert.ok(m, `连接回执里没有 id：${add.text}`);
+    const redisId = m[1];
+
+    const r = await mcp(server.port, "dbx_query", { connectionId: redisId, sql: "GET k" });
+    assert.equal(r.ok, false, "SQL 打 Redis 连接应当报错");
+    // 如实断言：错误来自引擎，且包含「改用 dbx_execute_redis_command」的提示
+    assert.match(r.error, /dbx_execute_redis_command/, "错误里应告诉 AI 改用 Redis 工具");
+  });
+
   test("总是允许（allow_always）→ 落盘该连接 danger=allow，下一次直接执行", async () => {
-    await setTier(server.port, connectionId, "danger", "ask");
+    await setTiers(server.port, connectionId, { danger: "ask" });
     await request(server.port, "GET", "/api/ai-approvals");
 
     const pendingCall = mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
@@ -317,11 +364,9 @@ describe("dbx_redis_command 的闸门判定（票 03）", { concurrency: 1 }, ()
   const redisConn = { id: "r1", name: "c", type: "redis" };
 
   test("FLUSHALL 判 danger；GET 判 write", () => {
-    const danger = srv.guardTierOf("dbx_redis_command", ["FLUSHALL"], redisConn);
-    assert.equal(danger, "danger");
-    const write = srv.guardTierOf("dbx_redis_command", ["GET k"], redisConn);
-    assert.equal(write, "write");
+    assert.equal(srv.guardTierOf("dbx_redis_command", ["FLUSHALL"]), "danger");
+    assert.equal(srv.guardTierOf("dbx_redis_command", ["GET k"]), "write");
     // 对照：同一串 SQL 判定器判出来是 write —— 证明分流真的换了判定器
-    assert.equal(srv.guardTierOf("dbx_query", ["FLUSHALL"], redisConn), "write");
+    assert.equal(srv.guardTierOf("dbx_query", ["FLUSHALL"]), "write");
   });
 });

@@ -1,6 +1,6 @@
 // ── AI 安全闸门的纯逻辑 ─────────────────────────────────────────────
 //
-// 运行: cd packages/plugins/dbx && node --test lib/ai-safety.test.mjs
+// 运行: cd packages/plugins/dbx && node --test --test-concurrency=1 lib/ai-safety.test.mjs
 //
 // 只测公开接缝：策略解析 / 危险判定 / 审批状态机。不碰文件系统、不碰网络 ——
 // 读写 ai-safety.json 由调用方（server.cjs）做，这里只收字符串。
@@ -180,12 +180,57 @@ test("SQL：大小写混合的 update 无 WHERE → danger", () => {
   assert.equal(classifySql("UpDaTe users Set a=1"), "danger");
 });
 
-test("SQL：其余（INSERT）→ write", () => {
+test("SQL：普通写（INSERT / 带 WHERE 的 UPDATE）→ write，不被新增名单吓成 danger", () => {
   assert.equal(classifySql("INSERT INTO t VALUES (1)"), "write");
+  assert.equal(classifySql("UPDATE t SET n = 2 WHERE id = 1"), "write");
+  assert.equal(classifySql("MERGE INTO t USING s ON t.id=s.id WHEN MATCHED THEN UPDATE SET n=1"), "write");
 });
 
-test("SQL：空串 → write（无首关键字，不判 danger）", () => {
-  assert.equal(classifySql(""), "write");
+// ── 提权 / 服务控制语句：此前兜底 write，AI 能无审批执行（0.9.0 code review）──
+test("SQL：提权与服务控制语句 → danger（GRANT / CREATE USER / SET GLOBAL / LOAD DATA / KILL）", () => {
+  for (const sql of [
+    "GRANT ALL PRIVILEGES ON *.* TO 'u'@'%'",
+    "GRANT SELECT ON db.* TO u",
+    "REVOKE ALL ON *.* FROM u",
+    "CREATE USER 'evil'@'%' IDENTIFIED BY 'x'",
+    "SET GLOBAL max_connections = 100000",
+    "SET @x = 1",
+    "LOAD DATA INFILE '/etc/passwd' INTO TABLE t",
+    "KILL 123",
+    "RENAME TABLE a TO b",
+    "PURGE BINARY LOGS BEFORE NOW()",
+    "INSTALL PLUGIN x SONAME 'x.so'",
+    "SHUTDOWN",
+    "FLUSH PRIVILEGES",
+    "LOCK TABLES t WRITE",
+    "HANDLER t OPEN",
+    "CALL proc()",
+    "EXECUTE stmt",
+    "PREPARE stmt FROM 'DROP TABLE t'",
+    "DEALLOCATE PREPARE stmt",
+    "ANALYZE TABLE t",
+    "OPTIMIZE TABLE t",
+    "REPAIR TABLE t",
+    "CHECK TABLE t",
+    "CHECKSUM TABLE t",
+    "RESET MASTER",
+    "UNINSTALL PLUGIN x",
+    "UNLOCK TABLES",
+  ]) {
+    assert.equal(classifySql(sql), "danger", sql);
+  }
+  // 大小写 / 前导注释不绕过
+  assert.equal(classifySql("  grant all on *.* to u"), "danger");
+  assert.equal(classifySql("-- promote\nGRANT ALL ON *.* TO u"), "danger");
+});
+
+test("SQL：空串 / 纯注释 → danger（解析拿不准按 danger，fail closed）", () => {
+  assert.equal(classifySql(""), "danger");
+  assert.equal(classifySql("   \n\t "), "danger");
+  assert.equal(classifySql(null), "danger");
+  assert.equal(classifySql("-- only a comment"), "danger");
+  assert.equal(classifySql("/* nothing */"), "danger");
+  assert.equal(classifySql("-- a\n/* b */\n"), "danger");
 });
 
 // ── 批量取最严重 ──────────────────────────────────────────────────

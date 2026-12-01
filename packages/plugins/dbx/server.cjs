@@ -495,12 +495,11 @@ function aiCallStatements(toolName, args) {
  * 危险名单），用 classifyRedisCommand 才是 danger。选错了危险命令就直接放行。
  * 抽成函数是为了让测试能对这条分流做变异验证。
  */
-function guardTierOf(toolName, statements, conn) {
+function guardTierOf(toolName, statements) {
   if (toolName === "dbx_redis_command") return aiSafety.classifyRedisCommand(statements[0]);
   if (toolName === "dbx_query_batch") return aiSafety.classifyBatch(statements);
-  // 判定结果与连接类型无关（classifySql 只看语句）；`_conn` 留着是为了签名对齐、
-  // 将来若出现「同语句按方言不同危险度」时有地方改，而不是散在调用点。
-  void conn;
+  // 判定结果只由语句决定。若将来出现「同语句按连接/方言不同危险度」，
+  // 就在这里显式加参数，而不是先挂一个没人用的空位。
   return aiSafety.classifySql(statements[0]);
 }
 
@@ -577,7 +576,7 @@ async function guardAiToolCall(toolName, args) {
   const info = await aiConnectionInfo(args?.connectionId);
   if (!info) return { ok: true };   // 解析不到连接：留给工具给出它自己更具体的错
 
-  const tier = guardTierOf(toolName, statements, info);
+  const tier = guardTierOf(toolName, statements);
   if (tier === "read") return { ok: true };
 
   const action = aiSafety.effectivePolicy(readAiPolicy(), info.id)[tier];
@@ -1227,9 +1226,10 @@ const TOOLS = {
    * 闸门在 `/__mcp` 那一侧统一处理，这里只管转发。
    */
   async dbx_redis_command(a) {
-    const id = await resolveId(a?.connectionId);
-    const hit = (await listConnections()).find((c) => c.id === id);
-    const call = buildRedisToolCall(a, hit ? { ...hit, id } : null);
+    // 连接信息复用闸门那一侧的同一个查询（resolveId + listConnections），
+    // 不再手写一遍。两种失败要分开报：连接不存在 vs 类型不对（见 buildRedisToolCall）。
+    const info = await aiConnectionInfo(a?.connectionId);
+    const call = buildRedisToolCall(a, info);
     return dbx.callTool(call.name, call.args);
   },
 };

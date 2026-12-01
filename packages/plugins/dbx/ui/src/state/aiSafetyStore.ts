@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { get, post, put } from "../api/client";
 import type { PendingItem, ResolveAction } from "../lib/approval-view.cjs";
+import { createPendingFetcher } from "../lib/ai-safety-view.cjs";
 
 /**
  * spec `.scratch/dbx-ai-safety/spec.md`「HTTP 契约（面板侧）」。
@@ -66,7 +67,11 @@ interface AiSafetyState {
 }
 
 let noticeSeq = 0;
-let inFlight = 0;
+/**
+ * 待批列表拉取器：防乱序逻辑在 lib/ai-safety-view.cjs（可单测）。
+ * 只认最后一次发出的请求，旧响应一律丢弃。
+ */
+const pendingFetcher = createPendingFetcher();
 
 export const useAiSafetyStore = create<AiSafetyState>((set, getState) => {
   const setNotice = (text: string) => set({ notice: { text, seq: ++noticeSeq } });
@@ -80,16 +85,8 @@ export const useAiSafetyStore = create<AiSafetyState>((set, getState) => {
     notice: null,
 
     async loadPending() {
-      // 启动/切换时的竞态：只认最后一次发出的请求。
-      const seq = ++inFlight;
-      try {
-        const res = await get<{ ok: boolean; items?: PendingItem[] }>("/api/ai-approvals");
-        if (seq !== inFlight) return;
-        set({ pending: Array.isArray(res?.items) ? res.items : [] });
-      } catch {
-        // 轮询失败**静默**重试（票据 04）：后台抖动不该在面板上刷错误。
-        // 保留上一次的列表，不让红点数闪烁归零。
-      }
+      // HTTP 层的 get 是泛型函数；拉取器按 {ok, items} 形状收窄返回值
+      await pendingFetcher.fetchPending((partial) => set(partial), get);
     },
 
     async loadSettings() {

@@ -28,7 +28,26 @@ const DANGER_REDIS = new Set([
 ]);
 
 const READ_SQL = new Set(["SELECT", "SHOW", "EXPLAIN", "DESC", "DESCRIBE", "WITH"]);
+
+// 第一组：破坏数据/结构的常规危险词。
 const DANGER_SQL = new Set(["DROP", "TRUNCATE", "ALTER"]);
+
+// 第二组：提权与服务控制（0.9.0 code review 补）。此前 classifySql 对未列出的
+// 首关键字一律兜底 write，`GRANT ALL PRIVILEGES`、`CREATE USER`、`SET GLOBAL`、
+// `LOAD DATA INFILE`、`KILL` 这些能被 AI 无审批执行。与上面 DANGER_SQL 合并使用。
+//
+// ⚠️ **这是明知代价的取舍**：名单按首词匹配、不做子句解析，所以 AI 的
+//   `CREATE TABLE ...`、`SET @var = 1` 也会被问一次（面板上多点一下「允许」）。
+// 用户已明确接受「宁可多问一句」—— 提权语句漏问一次是不可逆的；
+// 别看到 CREATE/SET 在这里就以为漏改，也别为了少问去猜子命令（DROP INDEX 与
+// DROP TABLE 同险，SET @x 与 SET GLOBAL 不同险，但按首词分不开）。
+// 普通写（INSERT / 带 WHERE 的 UPDATE / MERGE / COPY）不受影响，仍是 write。
+const DANGER_SQL_EXTRA = new Set([
+  "GRANT", "REVOKE", "CREATE", "RENAME", "SET", "LOAD", "KILL", "PURGE",
+  "INSTALL", "UNINSTALL", "RESET", "SHUTDOWN", "FLUSH", "LOCK", "UNLOCK",
+  "HANDLER", "CALL", "EXECUTE", "PREPARE", "DEALLOCATE", "ANALYZE", "OPTIMIZE",
+  "REPAIR", "CHECK", "CHECKSUM",
+]);
 
 // 严重度排序：批量取最大值
 const SEVERITY = { read: 0, write: 1, danger: 2 };
@@ -144,7 +163,11 @@ function stripLeadingComments(sql) {
 function classifySql(sql) {
   const body = stripLeadingComments(String(sql == null ? "" : sql));
   const kw = firstWord(body);
-  if (DANGER_SQL.has(kw)) return "danger";
+  // 没有首关键字（空串 / 纯注释）= 解析拿不准。spec：拿不准按 danger（fail closed）。
+  // 缺参数的情形在闸门一侧已由 `statements.length === 0` 提前放行，这里只兜住
+  // 「参数给了但内容是空/注释」。
+  if (kw === "") return "danger";
+  if (DANGER_SQL.has(kw) || DANGER_SQL_EXTRA.has(kw)) return "danger";
   if (kw === "DELETE" || kw === "UPDATE") {
     // 只看全文有没有独立的 WHERE 词。字面量里的 'where' 也算「有」：
     // 误判成 danger 只是多问一次；误判成 write 是漏问 —— 两种错的代价不对称。
