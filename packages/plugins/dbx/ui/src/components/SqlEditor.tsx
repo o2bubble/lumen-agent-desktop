@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { sql, MySQL, PostgreSQL, SQLite } from "@codemirror/lang-sql";
-import { autocompletion, closeBrackets, type CompletionContext } from "@codemirror/autocomplete";
+import { sql, MySQL, PostgreSQL, SQLite, type SQLConfig } from "@codemirror/lang-sql";
+import { autocompletion, closeBrackets } from "@codemirror/autocomplete";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import type { Dialect } from "../state/editorStore";
@@ -20,6 +20,30 @@ function dialectFor(d: Dialect) {
     default:
       return undefined;
   }
+}
+
+/**
+ * SQL 语言支持 = 语法高亮 + 补全。
+ *
+ * 补全**用语言自带的**（关键字 + 按上下文补表）：
+ *  - 关键字：SELECT / FROM / WHERE …（`upperCaseKeywords` 插入大写）
+ *  - 表名：放在 `schema` 里，语言知道「FROM 之后该出表、`表.` 之后该出列」
+ *
+ * 早先这里用 `autocompletion({ override: [...] })` 塞了一个只有表名/列名的
+ * 自定义源 —— `override` 的语义是**替换**语言自带的补全源，于是打 `sele`
+ * 只出表名、不出 SELECT（用户截图报的就是这个）。
+ * 真要用自定义源时必须**把关键字源也加进 override 列表**，或者像现在这样
+ * 干脆交给语言；别只写 half。
+ */
+function sqlSupport(dialect: Dialect, tables: string[]) {
+  const config: SQLConfig = {
+    dialect: dialectFor(dialect),
+    // 只给表名：逐表列信息目前拿不到（editorStore 不存列），给空数组即可。
+    // 语言会据此在 FROM 之后提示这些表。
+    schema: Object.fromEntries(tables.map((t) => [t, [] as string[]])),
+    upperCaseKeywords: true,
+  };
+  return sql(config);
 }
 
 /**
@@ -95,9 +119,8 @@ export interface SqlEditorProps {
   value: string;
   dialect: Dialect;
   dark: boolean;
-  /** 补全候选：表名与列名。空数组则只补关键字。 */
+  /** 当前库的表名 —— 进补全的 schema（FROM 之后会提示）。 */
   tables: string[];
-  columns: string[];
   onChange: (text: string) => void;
   /** Ctrl/Cmd+Enter。参数是「选中内容」——空则上层执行整段。 */
   onRun: (selected: string) => void;
@@ -112,7 +135,7 @@ export interface SqlEditorProps {
  *  2. 方言与补全内容会变（切连接/换库），用 Compartment 动态重配，
  *     同样是为了不重建整个编辑器。
  */
-export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onRun }: SqlEditorProps) {
+export function SqlEditor({ value, dialect, dark, tables, onChange, onRun }: SqlEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -121,28 +144,13 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
   const themeComp = useRef(new Compartment());
   // 语法高亮也要跟着主题走 —— 单独一个 compartment，避免与 themeExt 互相重建
   const syntaxComp = useRef(new Compartment());
-  const tablesRef = useRef(tables);
-  const columnsRef = useRef(columns);
 
   onChangeRef.current = onChange;
   onRunRef.current = onRun;
-  tablesRef.current = tables;
-  columnsRef.current = columns;
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-
-    /** 补全候选：先表名、再列名，都是全量（库不大时够用；大了后续可加过滤）。 */
-    const completeSource = (ctx: CompletionContext) => {
-      const word = ctx.matchBefore(/[\w$]*/);
-      if (!word || (word.from === word.to && !ctx.explicit)) return null;
-      const options = [
-        ...tablesRef.current.map((t) => ({ label: t, type: "class" as const })),
-        ...columnsRef.current.map((c) => ({ label: c, type: "property" as const })),
-      ];
-      return { from: word.from, options };
-    };
 
     const state = EditorState.create({
       doc: value,
@@ -151,8 +159,9 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
         history(),
         highlightActiveLine(),
         closeBrackets(),
-        autocompletion({ override: [completeSource] }),
-        langComp.current.of(sql({ dialect: dialectFor(dialect) })),
+        // 不传 override：用语言自带的补全（关键字 + schema 里的表）
+        autocompletion(),
+        langComp.current.of(sqlSupport(dialect, tables)),
         syntaxComp.current.of(syntaxHighlighting(highlightOf(dark))),
         themeComp.current.of(themeExt(dark)),
         EditorView.lineWrapping,
@@ -194,14 +203,17 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
     view.dispatch({ changes: { from: 0, to: cur.length, insert: value } });
   }, [value]);
 
-  // 方言变了（切连接）→ 重配语言
+  // 方言或表清单变了（切连接 / 切库）→ 重配语言（补全的 schema 也在这里）
+  const tableKey = tables.join("\u0000");
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: langComp.current.reconfigure(sql({ dialect: dialectFor(dialect) })),
+      effects: langComp.current.reconfigure(sqlSupport(dialect, tables)),
     });
-  }, [dialect]);
+    // 只认内容（tableKey），数组引用变化不算
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialect, tableKey]);
 
   // 主题变了 → 通过 Compartment 重配。
   // CodeMirror 把颜色写进自己的样式表，CSS 变量覆盖不到，所以必须重配扩展；

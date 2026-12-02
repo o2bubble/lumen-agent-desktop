@@ -40,7 +40,6 @@ interface PendingFile {
 export function QueryEditorPane({
   dialect,
   tables,
-  columns,
   onRun,
   onExplain,
   running,
@@ -49,7 +48,6 @@ export function QueryEditorPane({
 }: {
   dialect: Dialect;
   tables: string[];
-  columns: string[];
   onRun: (tabId: string, sql: string, selected: string, opts?: RunOptions) => void;
   /** 只取执行计划，**不执行**（上层负责带连接/库语境）。 */
   onExplain: (tabId: string, sql: string, selected: string) => void;
@@ -278,7 +276,6 @@ export function QueryEditorPane({
           dialect={dialect}
           dark={theme === "dark"}
           tables={tables}
-          columns={columns}
           onChange={(text) => setSql(active.id, text)}
           onRun={(sel) => {
             setSelection(sel);

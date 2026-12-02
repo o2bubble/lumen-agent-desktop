@@ -419,9 +419,8 @@ export function App() {
           ) : (
             <QueryEditorPane
               dialect={dialect}
-              // 补全候选只给表名：列名要先选中表才知道，本期不做表级上下文
+              // 补全候选只给表名（进语言支持的 schema）；关键字由语言自带
               tables={tables}
-              columns={[]}
               running={resultPhase === "running"}
               // 与下面 onRun/onExplain 取连接的判据同口径：标签自己绑的连接优先
               hasConnection={!!(active?.connectionId ?? currentId)}
