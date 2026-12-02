@@ -1,14 +1,17 @@
 import { useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import { post } from "../../api/client";
 import { useConnectionStore } from "../../state/connectionStore";
 import { useEditStore } from "../../state/editStore";
 import {
   formatOfFile,
+  uploadFormat,
   failureRowLines,
   sampleHeaders,
   type ImportFailure,
   type ImportMapping,
 } from "../../lib/import-ui.cjs";
+import { convertSheetToJson, countRangeErrorCells } from "../../lib/xlsx-rows.cjs";
 import { cellText } from "../resultCells";
 
 /** `/api/import/preview` 的响应（server.cjs 的 planImport 产出）。 */
@@ -54,7 +57,8 @@ function fmtBytes(n: number): string {
  *     表单提交会被浏览器静默丢弃（"点按钮毫无反应"）。这里全是普通 `<button onClick>`。
  *   · `<input type="file">` 本身不触发表单提交，可以放心用；但 `value` 不能程序化设置，
  *     **重选同一文件不触发 change** → 选完后 `input.value = ""` 复位。
- *   · 文件内容在**这里**用 FileReader 读成文本，只 POST 文本；后端不碰本地路径。
+ *   · 文件内容在**这里**用 FileReader 读出（csv/json 读文本；xlsx 读二进制后转成 JSON 文本），
+ *     只 POST 文本；后端不碰本地路径、也不碰 .xlsx。
  */
 export function ImportDialog({ target, onClose, onImported }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -67,7 +71,10 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
   const targetColumns = editTarget && editTarget.table === target.table ? schema?.columns ?? null : null;
 
   const [fileName, setFileName] = useState<string | null>(null);
-  const [format, setFormat] = useState<"csv" | "json" | null>(null);
+  // format 是**文件类型**（含 xlsx）；发给后端的格式见 runPreview 里的 uploadFormat。
+  const [format, setFormat] = useState<"csv" | "json" | "xlsx" | null>(null);
+  /** xlsx 预览顶部的说明：读了哪张表、共几张、错误单元格数。 */
+  const [sheetNote, setSheetNote] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [reading, setReading] = useState(false);
@@ -80,8 +87,59 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
     setText(null);
     setFileName(null);
     setFormat(null);
+    setSheetNote(null);
     setError(null);
     setResult(null);
+  };
+
+  /**
+   * xlsx → JSON 文本（复用后端 `format: "json"` 路径）。
+   *
+   * 只读**第一张工作表**：多 sheet 的文件在这里明确说读了哪张，不默默只导第一张。
+   * 单元格先由 SheetJS 解出（`cellDates` 让日期成为 Date；错误单元格是 `cell.t === "e"`），
+   * `sheet_to_json({header:1, raw:true, defval:null})` 给二维数组；错误计数按 range 扫
+   * （错误单元格经 sheet_to_json 会变成 null，看不见），归一化与行列→对象交给纯逻辑。
+   */
+  const previewXlsx = (buf: ArrayBuffer) => {
+    let book: XLSX.WorkBook;
+    try {
+      book = XLSX.read(buf, { type: "array", cellDates: true });
+    } catch (e) {
+      setError(`解析 .xlsx 失败：${String((e as Error).message || e)}`);
+      return;
+    }
+    const sheetName = book.SheetNames[0];
+    if (!sheetName) {
+      setError("这个 .xlsx 里没有工作表");
+      return;
+    }
+    const ws = book.Sheets[sheetName];
+    // defval:null 让中间空位占列（列位置如实）；行尾空位仍会被裁掉 —— 尾部全空列本来就要丢。
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+      header: 1,
+      raw: true,
+      blankrows: false,
+      defval: null,
+    });
+    const conv = convertSheetToJson(matrix);
+    // 错误单元格 (t:"e") 在 sheet_to_json 里会变成 null、不带标记 —— 计数只能按 range 扫。
+    const errorCells = countRangeErrorCells(
+      ws,
+      (addr) => ws[addr],
+      XLSX.utils.decode_range,
+      XLSX.utils.encode_cell,
+    );
+    const sheetCount = book.SheetNames.length;
+    const head = `已读取工作表：${sheetName}（共 ${sheetCount} 张）`;
+    if (!conv.ok) {
+      setSheetNote(null);
+      // 表头问题与错误单元格是两回事：错误单元格数量照样要说，否则用户以为没有。
+      setError(errorCells > 0 ? `${conv.error}（另有 ${errorCells} 个错误单元格）` : conv.error);
+      return;
+    }
+    setSheetNote(errorCells > 0 ? `${head}；${errorCells} 个错误单元格按空值处理` : head);
+    setText(conv.text);
+    void runPreview(uploadFormat("xlsx"), conv.text);
   };
 
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -93,7 +151,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
     if (!file) return;
     const fmt = formatOfFile(file.name);
     if (!fmt) {
-      setError(`只支持 .csv 与 .json 文件（选中的是「${file.name}」）`);
+      setError(`只支持 .csv、.json 与 .xlsx 文件（选中的是「${file.name}」）`);
       return;
     }
     setFileName(file.name);
@@ -104,16 +162,27 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
       setReading(false);
       setError(`读取文件失败：${reader.error?.message ?? "未知错误"}`);
     };
+    // xlsx 读二进制，其余读文本；同一个 load 入口按 fmt 分流（先设 onload 再 read，避免竞态）。
     reader.onload = () => {
-      const t = typeof reader.result === "string" ? reader.result : "";
       setReading(false);
+      if (fmt === "xlsx") {
+        if (!(reader.result instanceof ArrayBuffer)) {
+          setError("读取文件失败：没有得到二进制内容");
+          return;
+        }
+        previewXlsx(reader.result);
+        return;
+      }
+      const t = typeof reader.result === "string" ? reader.result : "";
       setText(t);
       void runPreview(fmt, t);
     };
-    reader.readAsText(file, "utf-8");
+    if (fmt === "xlsx") reader.readAsArrayBuffer(file);
+    else reader.readAsText(file, "utf-8");
   };
 
   const runPreview = async (fmt: "csv" | "json", src: string) => {
+    // 注意：xlsx 在 previewXlsx 里已经转成 JSON 文本并经 uploadFormat 进来（fmt 就是 "json"）。
     try {
       const r = await post<{ preview: ImportPreview }>("/api/import/preview", {
         connectionId: target.connectionId,
@@ -137,7 +206,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
         connectionId: target.connectionId,
         database: target.database ?? undefined,
         table: target.table,
-        format,
+        format: uploadFormat(format),
         text,
       });
       // 成功：**先重跑查询**再关对话框 —— 关掉后用户看到的是新数据，而不是旧的结果
@@ -164,7 +233,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
       >
         <div className="modal-title">导入数据 → {target.table}</div>
         <div className="modal-hint">
-          从本地 {connType ? <>{connType} 表</> : "表"}导入 CSV / JSON。按**列名**自动映射（不区分大小写），
+          从本地 {connType ? <>{connType} 表</> : "表"}导入 CSV / JSON / Excel(.xlsx)。按**列名**自动映射（不区分大小写），
           不按位置 —— 列顺序变了也不会静默错位。全部数据在**同一个事务**里写入：要么全部成功，要么全部回滚。
         </div>
 
@@ -173,7 +242,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,.json"
+            accept=".csv,.json,.xlsx"
             onChange={onPick}
             style={{ display: "none" }}
           />
@@ -189,6 +258,9 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
         </div>
 
         {error && <div className="form-error">{error}</div>}
+
+        {/* xlsx 说明：读了哪张表、共几张、多少错误单元格（错误单元格计数即便本次预览为空也要显示） */}
+        {sheetNote && <div className="modal-hint" style={{ marginTop: 4 }}>{sheetNote}</div>}
 
         {preview && (
           <div style={{ marginTop: 8 }}>
