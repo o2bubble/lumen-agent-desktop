@@ -125,6 +125,11 @@ test("sumAffected：累加，缺字段按 0", () => {
 });
 
 // ── interpretExecute ────────────────────────────────────────────
+//
+// 2026-11-30 结构同步的事故：调用点只读 `structuredContent.result`（单数），
+// 引擎回 `results`（复数）时读到 undefined → 不抛错 → 失败被静默计成 ok。
+// 现在「形状 → statements[]」在 queryPayload 里、判失败在 isStatementError 里，
+// 这里钉住两者组合后的结果。
 
 test("interpretExecute：单条成功 → 取它的影响行数与耗时", () => {
   const r = interpretExecute(
