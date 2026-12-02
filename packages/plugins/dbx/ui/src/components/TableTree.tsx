@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+/** 侧栏分段：只看表 / 视图 / 例程 / 触发器之一。 */
+export type TreeSegment = "table" | "view" | "routine" | "trigger";
 import { useConnectionStore } from "../state/connectionStore";
 import { useObjectStore, type ExpandedEntry, type TableDetail } from "../state/objectStore";
 import {
@@ -27,7 +29,15 @@ import { ObjectSourceDialog, type SourceTarget } from "./ObjectSourceDialog";
  * 过滤是**输入即筛**（本地过滤，不发请求），同时筛表与视图，计数取过滤后。
  * 展开缓存与对象分组在 `objectStore`；切连接/切库时由连接 store 调 `clear()`。
  */
-export function TableTree() {
+export function TableTree({
+  segment = "table",
+  query = "",
+}: {
+  /** 分段：只渲染这一类对象。查看器（视图/例程/触发器）点开源码弹窗。 */
+  segment?: TreeSegment;
+  /** 外部搜索框的查询（输入即筛，本地过滤，不发请求）。 */
+  query?: string;
+} = {}) {
   const currentId = useConnectionStore((s) => s.currentId);
   const databases = useConnectionStore((s) => s.databases);
   const currentDb = useConnectionStore((s) => s.currentDb);
@@ -41,7 +51,6 @@ export function TableTree() {
   const toggleTable = useObjectStore((s) => s.toggleTable);
   const refreshTable = useObjectStore((s) => s.refreshTable);
 
-  const [query, setQuery] = useState("");
   const [source, setSource] = useState<SourceTarget | null>(null);
 
   // 连接与库都确定后才拉对象；连接/库变化 → 重拉（连接 store 已先 clear）
@@ -57,10 +66,17 @@ export function TableTree() {
 
   const needDbPick = databases.length > 1 && !currentDb;
 
+  const section =
+    segment === "table"
+      ? view.table
+      : segment === "view"
+        ? view.view
+        : segment === "routine"
+          ? view.routines
+          : view.triggers;
+
   return (
     <section className="tree-section tree-section-table">
-      <div className="tree-head">对象</div>
-
       {needDbPick ? (
         <div className="side-empty">先在上方选择一个数据库。</div>
       ) : phase === "loading" && !groups ? (
@@ -75,16 +91,10 @@ export function TableTree() {
       ) : !groups ? (
         <div className="side-empty">选择数据库后列出对象。</div>
       ) : (
-        <>
-          <input
-            className="table-filter"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="过滤表 / 视图 / 例程 / 触发器"
-          />
-          <div className="tree-groups">
-            <GroupBlock section={view.table} query={query}>
-              {(item) => (
+        <div className="tree-groups">
+          <GroupBlock section={section} query={query} showHead={false}>
+            {(item) =>
+              segment === "table" ? (
                 <TableRow
                   key={item.name}
                   item={item}
@@ -96,22 +106,14 @@ export function TableTree() {
                   onRefresh={() => void refreshTable(currentId, currentDb, item.name)}
                   onSource={() => setSource({ kind: "table", name: item.name })}
                 />
-              )}
-            </GroupBlock>
-
-            <GroupBlock section={view.view} query={query}>
-              {(item) => (
+              ) : segment === "view" ? (
                 <PlainRow
                   key={item.name}
                   item={item}
                   hint="点击查看视图源码"
                   onClick={() => setSource({ kind: "view", name: item.name })}
                 />
-              )}
-            </GroupBlock>
-
-            <GroupBlock section={view.routines} query={query}>
-              {(item) => (
+              ) : segment === "routine" ? (
                 <PlainRow
                   key={`${item.name}|${item.signature ?? ""}`}
                   item={item}
@@ -126,11 +128,7 @@ export function TableTree() {
                     })
                   }
                 />
-              )}
-            </GroupBlock>
-
-            <GroupBlock section={view.triggers} query={query}>
-              {(item) => (
+              ) : (
                 <PlainRow
                   key={item.name}
                   item={item}
@@ -138,10 +136,10 @@ export function TableTree() {
                   hint="点击查看触发器源码"
                   onClick={() => setSource({ kind: "trigger", name: item.name })}
                 />
-              )}
-            </GroupBlock>
-          </div>
-        </>
+              )
+            }
+          </GroupBlock>
+        </div>
       )}
 
       {source && (
@@ -160,12 +158,14 @@ export function TableTree() {
 function GroupBlock(props: {
   section: TreeSection;
   query: string;
+  /** 分段视图里类型已由上方分段控件表达，不再重复一个组标题。 */
+  showHead?: boolean;
   children: (item: ObjectItem) => ReactNode;
 }) {
-  const { section, query, children } = props;
+  const { section, query, showHead = true, children } = props;
   return (
     <div className="tree-group">
-      <div className="tree-head tree-group-head">{sectionTitle(section)}</div>
+      {showHead && <div className="tree-head tree-group-head">{sectionTitle(section)}</div>}
       {!section.ok ? (
         <div className="side-error">{section.error ?? "读取失败"}</div>
       ) : section.total === 0 ? (

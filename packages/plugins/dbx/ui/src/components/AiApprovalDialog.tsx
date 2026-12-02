@@ -34,53 +34,62 @@ export function AiApprovalDialog({ open, onClose }: { open: boolean; onClose: ()
   const groups = groupPending(pending);
 
   return (
-    <div className="modal-mask" onMouseDown={onClose}>
-      <div
-        className="modal"
-        style={{ width: "min(640px, calc(100vw - 32px))" }}
-        onMouseDown={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label="AI 审批"
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <div className="modal-title" style={{ margin: 0, flex: 1 }}>
-            AI 操作审批
-          </div>
-          <button type="button" onClick={() => setShowSettings((v) => !v)}>
+    <>
+      <div className="scrim on" onClick={onClose} />
+      <aside className="drawer on" role="dialog" aria-label="AI 操作审批">
+        <div className="drawer-head">
+          <span className="t">AI 操作审批</span>
+          <span className="s">
+            {pending.length > 0 ? `${pending.length} 条等待确认` : "暂无待确认"}
+          </span>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setShowSettings((v) => !v)}
+          >
             {showSettings ? "返回审批" : "安全策略"}
           </button>
-          <button type="button" onClick={onClose} title="关闭">
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            onClick={onClose}
+            title="关闭"
+            aria-label="关闭"
+          >
             ×
           </button>
         </div>
 
-        {showSettings ? (
-          <AiSafetySettings />
-        ) : (
-          <>
-            <div className="modal-hint" style={{ marginTop: 8 }}>
-              AI 想执行的写/危险操作需要你确认。到期未处理按<strong>拒绝</strong>处理；
-              「总是允许」只对<strong>这一个连接</strong>生效。
+        <div className="drawer-body">
+          {showSettings ? (
+            <AiSafetySettings />
+          ) : groups.length === 0 ? (
+            <div className="drawer-empty">
+              AI 执行写/危险操作时会在这里请求确认。你可以关掉此抽屉，需要时会再弹出来。
             </div>
-            {groups.length === 0 ? (
-              <div className="pane-placeholder" style={{ padding: "28px 12px" }}>
-                暂无等待审批的 AI 操作
-              </div>
-            ) : (
-              groups.map((g) => (
-                <div key={g.connectionId} style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 11.5, color: "var(--fg-3)", margin: "4px 0 6px" }}>
-                    {g.connectionName}（{g.items.length}）
-                  </div>
-                  {g.items.map((item) => (
-                    <AiApprovalCard key={item.id} item={item} now={now} onResolve={resolve} />
-                  ))}
+          ) : (
+            groups.map((g) => (
+              <div key={g.connectionId} style={{ marginBottom: 12 }}>
+                <div className="drawer-group-head">
+                  {g.connectionName}（{g.items.length}）
                 </div>
-              ))
-            )}
-          </>
-        )}
-      </div>
-    </div>
+                {g.items.map((item) => (
+                  <AiApprovalCard key={item.id} item={item} now={now} onResolve={resolve} />
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="drawer-foot">
+          批准后 AI 需要重新执行一次同一条命令（批准 5 分钟内有效）；
+          「总是允许」只对<strong>当前连接</strong>生效；到期未处理按拒绝处理。
+        </div>
+      </aside>
+    </>
   );
 }
+
+/** App 侧的导入名：审批入口已从遮罩弹窗改为右侧抽屉。 */
+export const AiApprovalDrawer = AiApprovalDialog;

@@ -2,28 +2,29 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useHostTheme, hostControlsTheme, toggleTheme } from "./theme";
 import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
-import { useResultStore, type RunOptions } from "./state/resultStore";
+import { useResultStore } from "./state/resultStore";
 import { useEditStore } from "./state/editStore";
 import { usePlanStore } from "./state/planStore";
 import { PlanView } from "./components/plan/PlanView";
 import { ChartView } from "./components/chart/ChartView";
 import { Sidebar } from "./components/Sidebar";
+import { ContextPill } from "./components/ContextPill";
 import { QueryEditorPane } from "./components/QueryEditorPane";
 import { ErPane } from "./components/ErPane";
 import { DiffPane } from "./components/DiffPane";
 import { TabBar } from "./components/TabBar";
 import { ResultPane } from "./components/ResultPane";
-import { HistoryPanel } from "./components/HistoryPanel";
-import { AiApprovalDialog } from "./components/AiApprovalDialog";
+import { HistoryDrawer } from "./components/HistoryPanel";
+import { AiApprovalDrawer } from "./components/AiApprovalDialog";
 import { startApprovalPolling, useAiSafetyStore } from "./state/aiSafetyStore";
 import { dialectOf } from "./lib/dialect";
 
 /**
- * 应用外壳：三栏。
+ * 应用外壳。
  *
- *   左：连接 / 库 / 表树
- *   中：SQL 编辑器（多标签）
- *   右：结果（分页 / 排序 / 过滤）
+ *   顶栏（上下文条）—— 品牌 · 连接/库胶囊 · 视图 · 主题 · 引擎 · AI 审批
+ *   左侧栏 —— 连接头 / 对象类型分段 / 搜索 / 对象树
+ *   工作区 —— 查询标签 → 编辑区（上） → 水平分隔条 → 结果区（下）
  */
 export function App() {
   const theme = useHostTheme();
@@ -31,6 +32,8 @@ export function App() {
   const canToggleTheme = !hostControlsTheme();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef<HTMLDivElement>(null);
   const pendingApprovals = useAiSafetyStore((s) => s.pending);
   const status = useConnectionStore((s) => s.status);
   const statusError = useConnectionStore((s) => s.statusError);
@@ -80,35 +83,37 @@ export function App() {
   }, []);
 
   /**
-   * 编辑器 / 结果区的宽度分配。
-   *
-   * 浮窗常被压到很窄，固定 3:2 会让某一侧完全没法用，所以允许拖拽。
-   * 存的是「结果区占 app-body 的百分比」，窗口尺寸变化时比例才对得上。
+   * 编辑区 / 结果区的高度分配（百分比 = 编辑区占工作区高）。
+   * 浮窗常被压得很矮，固定比例会让某一侧完全没法用，所以允许拖拽。
    */
   const [splitPct, setSplitPct] = useState(() => {
     let saved: number | null = null;
     try {
-      const raw = localStorage.getItem("dbx-split-pct");
+      const raw = localStorage.getItem("dbx-split-h");
       saved = raw ? Number(raw) : null;
     } catch {
       /* 读不了就用默认 */
     }
-    return saved !== null && Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 40;
+    return saved !== null && Number.isFinite(saved) && saved >= 20 && saved <= 75 ? saved : 38;
   });
 
-  const onSplitMouseDown = (e: React.MouseEvent) => {
+  /** 拖动闭包里拿不到最新 state，用一个 ref 镜像它，松手时落盘。 */
+  const splitPctRef = useRef(splitPct);
+  splitPctRef.current = splitPct;
+
+  const onSplitterMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
     const bar = e.currentTarget as HTMLElement;
     const body = bar.parentElement;
     if (!body) return;
     bar.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
+    document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
 
     const onMove = (ev: MouseEvent) => {
       const rect = body.getBoundingClientRect();
-      const fromRight = ((rect.right - ev.clientX) / rect.width) * 100;
-      setSplitPct(Math.max(20, Math.min(80, fromRight)));
+      const fromTop = ((ev.clientY - rect.top) / rect.height) * 100;
+      setSplitPct(Math.max(20, Math.min(75, fromTop)));
     };
     const onUp = () => {
       bar.classList.remove("dragging");
@@ -118,7 +123,7 @@ export function App() {
       document.removeEventListener("mouseup", onUp);
       // 松手才落盘：拖动过程中每帧写 localStorage 很贵
       try {
-        localStorage.setItem("dbx-split-pct", String(splitPctRef.current));
+        localStorage.setItem("dbx-split-h", String(splitPctRef.current));
       } catch {
         /* 存不下不影响本次 */
       }
@@ -127,25 +132,26 @@ export function App() {
     document.addEventListener("mouseup", onUp);
   };
 
-  /** 拖动闭包里拿不到最新 state，用一个 ref 镜像它，松手时落盘。 */
-  const splitPctRef = useRef(splitPct);
-  splitPctRef.current = splitPct;
+  const resetSplit = () => setSplitPct(38);
 
-  const resetSplit = () => setSplitPct(40);
-
-  /** 键盘调分隔条：方向键每次 2%，并把结果落盘（与松手时同一份格式）。 */
-  const onSplitKeyDown = (e: React.KeyboardEvent) => {
+  /**
+   * 键盘调分隔条：上下键每次 2%，并把结果落盘（与松手时同一份格式）。
+   *
+   * 方向必须与拖拽一致：splitPct 是**编辑区高度**，往下拖 → 编辑区变高。
+   * 所以 ArrowDown = 变高、ArrowUp = 变矮（早先反了，键盘和鼠标手感相反）。
+   */
+  const onSplitterKeyDown = (e: React.KeyboardEvent) => {
     const next =
-      e.key === "ArrowLeft"
-        ? Math.min(80, splitPct + 2)
-        : e.key === "ArrowRight"
+      e.key === "ArrowDown"
+        ? Math.min(75, splitPct + 2)
+        : e.key === "ArrowUp"
           ? Math.max(20, splitPct - 2)
           : null;
     if (next === null) return;
     e.preventDefault();
     setSplitPct(next);
     try {
-      localStorage.setItem("dbx-split-pct", String(next));
+      localStorage.setItem("dbx-split-h", String(next));
     } catch {
       /* 存不下不影响本次 */
     }
@@ -170,6 +176,23 @@ export function App() {
 
   // AI 待批轮询：挂载启动、卸载停止（面板被宿主重载时不残留定时器）
   useEffect(() => startApprovalPolling(), []);
+
+  // 视图菜单：点外面或 Esc 关闭
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!viewMenuRef.current?.contains(e.target as Node)) setViewMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setViewMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [viewMenuOpen]);
 
   // 窄窗口：点到表名后把侧栏抽屉收起来 —— 抽屉是覆盖式的，不收就盖着
   // 刚打开的 SQL 编辑器，用户会以为点了没反应。
@@ -257,12 +280,31 @@ export function App() {
         ? `引擎就绪 v${status.version ?? "?"}`
         : "引擎异常";
 
+  const resultRowCount = result?.kind === "table" ? result.rows.length : 0;
+
+  const openEr = () => {
+    setViewMenuOpen(false);
+    // 新开一个 ER 标签，绑当前连接+库。之后切库它不会跟着变（与 SQL 标签一致）。
+    addTab({
+      kind: "er",
+      title: currentDb ? `ER 图 · ${currentDb}` : undefined,
+      connectionId: currentId,
+      database: currentDb,
+    });
+  };
+  const openDiff = () => {
+    setViewMenuOpen(false);
+    // 左侧默认用侧栏当前的连接+库；右侧留空由用户选（不猜该比谁）
+    addTab({ kind: "diff", connectionId: currentId, database: currentDb });
+  };
+
   return (
     <div className="app">
-      <header className="app-header">
+      <header className="topbar">
         {/* 窄窗口下侧栏是抽屉，需要一个入口把它拉出来 */}
         {narrow && (
           <button
+            className="btn btn-ghost btn-icon"
             onClick={() => setSidebarCollapsed((v) => !v)}
             title={sidebarCollapsed ? "展开连接与对象树" : "收起侧栏"}
             aria-expanded={!sidebarCollapsed}
@@ -271,80 +313,101 @@ export function App() {
             ☰
           </button>
         )}
-        <strong className="brand-name" style={{ fontSize: 13 }}>数据库工作台</strong>
-        <button onClick={() => setHistoryOpen((v) => !v)} title="查询历史">
-          历史
-        </button>
-        <button
-          onClick={() => {
-            // 新开一个 ER 标签，绑当前连接+库。之后切库它不会跟着变（与 SQL 标签一致）。
-            addTab({
-              kind: "er",
-              title: currentDb ? `ER 图 · ${currentDb}` : undefined,
-              connectionId: currentId,
-              database: currentDb,
-            });
-          }}
-          disabled={!currentId || !currentDb}
-          title={
-            !currentId
-              ? "先选一个连接"
-              : !currentDb
-                ? "先选一个数据库"
-                : `为 ${currentDb} 生成 ER 图`
-          }
-        >
-          ER 图
-        </button>
-        <button
-          onClick={() => {
-            // 左侧默认用侧栏当前的连接+库；右侧留空由用户选（不猜该比谁）
-            addTab({
-              kind: "diff",
-              connectionId: currentId,
-              database: currentDb,
-            });
-          }}
-          disabled={!currentId}
-          title={!currentId ? "先选一个连接" : "对比两个库的表结构"}
-        >
-          结构对比
-        </button>
-        <button
-          onClick={() => setApprovalOpen(true)}
-          title={
-            pendingApprovals.length > 0
-              ? `${pendingApprovals.length} 条 AI 操作等待审批`
-              : "AI 审批与安全策略"
-          }
-          style={{ position: "relative" }}
-        >
-          AI 审批
-          {pendingApprovals.length > 0 && (
-            <span
-              style={{
-                position: "absolute",
-                top: -6,
-                right: -6,
-                minWidth: 16,
-                height: 16,
-                padding: "0 4px",
-                borderRadius: 8,
-                background: "var(--danger)",
-                color: "var(--level-ink)",
-                fontSize: 10,
-                lineHeight: "16px",
-                fontWeight: 700,
-                boxSizing: "border-box",
-              }}
+
+        <div className="brand">
+          <span className="brand-mark" aria-hidden>
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
             >
-              {pendingApprovals.length > 99 ? "99+" : pendingApprovals.length}
+              <ellipse cx="12" cy="6" rx="7.5" ry="3" />
+              <path d="M4.5 6v12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6" />
+              <path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3" />
+            </svg>
+          </span>
+          <span className="brand-name">数据库工作台</span>
+          <span className="brand-env">dbx</span>
+        </div>
+
+        <ContextPill />
+
+        <span className="topbar-spacer" />
+
+        <div className="view-menu-wrap" ref={viewMenuRef}>
+          <button
+            className="btn btn-ghost view-btn"
+            onClick={() => setViewMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={viewMenuOpen}
+            title="打开历史 / ER 图 / 结构对比"
+          >
+            <span className="vb-icon" aria-hidden>
+              ▤
             </span>
+            <span className="vb-label">视图</span>
+            <span className="chev" aria-hidden>
+              ▾
+            </span>
+          </button>
+          {viewMenuOpen && (
+            <div className="menu view-menu" role="menu">
+              <div className="menu-label">面板</div>
+              <button
+                className="menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setViewMenuOpen(false);
+                  // 两个都是右侧抽屉，同时开会叠在一起（各带一层遮罩，点外面只关一个）
+                  setApprovalOpen(false);
+                  setHistoryOpen(true);
+                }}
+              >
+                <span className="tick" />
+                <span className="menu-text">查询历史</span>
+              </button>
+              <button
+                className="menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setViewMenuOpen(false);
+                  setHistoryOpen(false);
+                  setApprovalOpen(true);
+                }}
+              >
+                <span className="tick" />
+                <span className="menu-text">AI 审批</span>
+                {pendingApprovals.length > 0 && (
+                  <span className="menu-sub warn-text">{pendingApprovals.length}</span>
+                )}
+              </button>
+              <div className="menu-sep" />
+              <button
+                className="menu-item"
+                role="menuitem"
+                disabled={!currentId || !currentDb}
+                onClick={openEr}
+              >
+                <span className="tick" />
+                <span className="menu-text">ER 图</span>
+                <span className="menu-sub">新标签</span>
+              </button>
+              <button className="menu-item" role="menuitem" disabled={!currentId} onClick={openDiff}>
+                <span className="tick" />
+                <span className="menu-text">结构对比</span>
+                <span className="menu-sub">新标签</span>
+              </button>
+            </div>
           )}
-        </button>
-        <span style={{ flex: 1 }} />
+        </div>
+
         {canToggleTheme && (
           <button
+            className="btn btn-ghost btn-icon"
             onClick={() => toggleTheme()}
             title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
             aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
@@ -352,7 +415,8 @@ export function App() {
             {theme === "dark" ? "☀" : "☾"}
           </button>
         )}
-        <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
+
+        <span className="engine" title={status?.error ?? statusError ?? undefined}>
           <span
             className="engine-dot"
             style={{
@@ -365,24 +429,49 @@ export function App() {
                     : "var(--danger)",
             }}
           />
-          {engineLabel}
+          <span className="engine-txt">{engineLabel}</span>
         </span>
+
+        <button
+          className={`ai-entry${pendingApprovals.length > 0 ? " pending" : ""}`}
+          onClick={() => {
+            setHistoryOpen(false);
+            setApprovalOpen(true);
+          }}
+          title={
+            pendingApprovals.length > 0
+              ? `${pendingApprovals.length} 条 AI 操作等待审批`
+              : "AI 审批与安全策略"
+          }
+          aria-haspopup="dialog"
+        >
+          {pendingApprovals.length > 0 && <span className="pulse" aria-hidden />}
+          <span className="ai-label">AI 审批</span>
+          {pendingApprovals.length > 0 && (
+            <span className="count">
+              {pendingApprovals.length > 99 ? "99+" : pendingApprovals.length}
+            </span>
+          )}
+        </button>
       </header>
 
       {statusError && <div className="app-banner error">{statusError}</div>}
       {!statusError && status?.error && <div className="app-banner error">{status.error}</div>}
 
-      <div className="app-body">
+      <div className="body">
         {/* 窄窗口下侧栏是覆盖式抽屉，需要一层遮罩承接「点外面关掉」 */}
         {narrow && !sidebarCollapsed && (
           <div className="sidebar-scrim on" onClick={() => setSidebarCollapsed(true)} />
         )}
         <Sidebar collapsed={narrow && sidebarCollapsed} />
 
-        <main className="pane pane-editor" style={{ flex: `1 1 ${100 - splitPct}%` }}>
+        <main className="workspace">
+          <TabBar />
+
+          {/* ER / 结构对比没有结果区，独占整个工作区高度 */}
           {active && active.kind !== "sql" ? (
+          <section className="editor-pane editor-pane-full">
             <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
-              <TabBar />
               {active.kind === "diff" ? (
                 <DiffPane
                   leftConnectionId={active.connectionId}
@@ -416,7 +505,10 @@ export function App() {
               />
               )}
             </div>
+          </section>
           ) : (
+          <>
+          <section className="editor-pane" style={{ height: `${splitPct}%` }}>
             <QueryEditorPane
               dialect={dialect}
               // 补全候选只给表名（进语言支持的 schema）；关键字由语言自带
@@ -425,7 +517,7 @@ export function App() {
               // 与下面 onRun/onExplain 取连接的判据同口径：标签自己绑的连接优先
               hasConnection={!!(active?.connectionId ?? currentId)}
               hint={currentId ? undefined : "先在上方选一个连接"}
-              onRun={(tabId, sql, selected, opts: RunOptions | undefined) => {
+              onRun={(tabId, sql, selected, opts) => {
                 const text = (selected || sql).trim();
                 if (!text || !currentId) return;
                 void runQuery(currentId, text, currentDb, opts);
@@ -439,91 +531,88 @@ export function App() {
                 if (tabId === activeId) bindConnection(currentId, currentDb);
               }}
             />
+          </section>
+
+          <div
+            className="splitter"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="调整编辑器与结果区高度：拖动、上下方向键或双击复位"
+            aria-valuenow={Math.round(splitPct)}
+            aria-valuemin={20}
+            aria-valuemax={75}
+            tabIndex={0}
+            title="拖动调整高度 · 双击复位"
+            onMouseDown={onSplitterMouseDown}
+            onDoubleClick={resetSplit}
+            onKeyDown={onSplitterKeyDown}
+          />
+
+          <section className="result-pane">
+            <div className="result-tabs" role="tablist" aria-label="结果视图">
+              {(
+                [
+                  ["result", "结果"],
+                  ["chart", "图表"],
+                  ["plan", "执行计划"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={resultTab === id}
+                  className="rtab"
+                  onClick={() => setResultTab(id)}
+                >
+                  {label}
+                  {id === "result" && resultRowCount > 0 && (
+                    <span className="badge">{resultRowCount}</span>
+                  )}
+                  {id === "plan" && planPhase === "loading" ? " …" : ""}
+                </button>
+              ))}
+            </div>
+            <div className="result-body">
+              {resultTab === "result" ? (
+                <ResultPane
+                  onCommitted={() => {
+                    // 提交成功后**重跑原查询**：表格要给的是库里的真实状态，
+                    // 不是本地算出来的"应该长这样"
+                    if (!currentId) return;
+                    const sql = (active?.sql ?? "").trim();
+                    if (sql) void runQuery(currentId, sql, currentDb);
+                  }}
+                />
+              ) : resultTab === "chart" ? (
+                <ChartView />
+              ) : planPhase === "loading" ? (
+                <div className="pane-placeholder">正在获取执行计划…</div>
+              ) : planPhase === "error" ? (
+                <div
+                  className="pane-placeholder"
+                  style={{ color: "var(--danger)", whiteSpace: "pre-wrap" }}
+                >
+                  {planError}
+                </div>
+              ) : plan ? (
+                <PlanView plan={plan} />
+              ) : result?.kind === "script" ? (
+                // D7：执行计划只能针对单条语句。刚跑的是多语句脚本时，说清为什么不给计划
+                <div className="pane-placeholder">
+                  执行计划只能针对单条语句；当前结果是脚本。请在编辑器里选中一条语句后再点「执行计划」。
+                </div>
+              ) : (
+                <div className="pane-placeholder">在上方点「执行计划」查看当前 SQL 的计划</div>
+              )}
+            </div>
+          </section>
+          </>
           )}
         </main>
-
-        <div
-          className="splitbar"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整编辑器与结果区宽度：拖动、左右方向键或双击复位"
-          aria-valuenow={Math.round(splitPct)}
-          aria-valuemin={20}
-          aria-valuemax={80}
-          tabIndex={0}
-          title="拖动调整宽度 · 方向键微调 · 双击复位"
-          onMouseDown={onSplitMouseDown}
-          onDoubleClick={resetSplit}
-          onKeyDown={onSplitKeyDown}
-        />
-
-        <section className="pane pane-result" style={{ flex: `1 1 ${splitPct}%` }}>
-          <div className="pane-head" style={{ display: "flex", gap: 4, padding: 0 }}>
-            {/* 结果 / 图表 / 执行计划：三者互不覆盖（规格 D5） */}
-            {(
-              [
-                ["result", "结果"],
-                ["chart", "图表"],
-                ["plan", "执行计划"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                onClick={() => setResultTab(id)}
-                style={{
-                  padding: "6px 10px",
-                  fontSize: 11,
-                  fontWeight: 600,
-                  border: "none",
-                  borderBottom: resultTab === id ? "2px solid var(--accent)" : "2px solid transparent",
-                  background: "transparent",
-                  color: resultTab === id ? "var(--fg)" : "var(--fg-3)",
-                  cursor: "pointer",
-                }}
-              >
-                {label}
-                {id === "plan" && planPhase === "loading" ? " …" : ""}
-              </button>
-            ))}
-          </div>
-          <div className="pane-body pane-body-grid">
-            {resultTab === "result" ? (
-              <ResultPane
-                onCommitted={() => {
-                  // 提交成功后**重跑原查询**：表格要给的是库里的真实状态，
-                  // 不是本地算出来的"应该长这样"
-                  if (!currentId) return;
-                  const sql = (active?.sql ?? "").trim();
-                  if (sql) void runQuery(currentId, sql, currentDb);
-                }}
-              />
-            ) : resultTab === "chart" ? (
-              <ChartView />
-            ) : planPhase === "loading" ? (
-              <div className="pane-placeholder">正在获取执行计划…</div>
-            ) : planPhase === "error" ? (
-              <div
-                className="pane-placeholder"
-                style={{ color: "var(--danger)", whiteSpace: "pre-wrap" }}
-              >
-                {planError}
-              </div>
-            ) : plan ? (
-              <PlanView plan={plan} />
-            ) : result?.kind === "script" ? (
-              // D7：执行计划只能针对单条语句。刚跑的是多语句脚本时，说清为什么不给计划
-              <div className="pane-placeholder">
-                执行计划只能针对单条语句；当前结果是脚本。请在编辑器里选中一条语句后再点「执行计划」。
-              </div>
-            ) : (
-              <div className="pane-placeholder">在上方点「执行计划」查看当前 SQL 的计划</div>
-            )}
-          </div>
-        </section>
       </div>
 
-      <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
-      <AiApprovalDialog open={approvalOpen} onClose={() => setApprovalOpen(false)} />
+      <HistoryDrawer open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <AiApprovalDrawer open={approvalOpen} onClose={() => setApprovalOpen(false)} />
     </div>
   );
 }

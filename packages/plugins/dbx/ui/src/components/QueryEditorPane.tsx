@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { DangerSqlConfirm } from "./DangerSqlConfirm";
 // 危险判定：与 server.cjs 共用 lib/sql-danger.cjs 同一份（别在 ui/ 里再抄）
@@ -23,6 +22,13 @@ interface SqlFilePreview {
   statementCount: number;
   dangerous: DangerousStatement[];
 }
+
+/** 编辑区右上角的方言标识。 */
+const DIALECT_LABEL: Record<string, string> = {
+  mysql: "MySQL",
+  pg: "PostgreSQL",
+  sqlite: "SQLite",
+};
 
 /** 已预览、等待用户确认（或直接执行）的 .sql 文件。 */
 interface PendingFile {
@@ -80,6 +86,25 @@ export function QueryEditorPane({
   useEffect(() => {
     setSelection("");
   }, [activeId]);
+
+  // 执行选项菜单：点外面或 Esc 关闭
+  const [optsOpen, setOptsOpen] = useState(false);
+  useEffect(() => {
+    if (!optsOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      const wrap = document.querySelector(".opts-wrap");
+      if (!wrap?.contains(e.target as Node)) setOptsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOptsOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [optsOpen]);
 
   // 危险 SQL 的待确认执行。按钮与 Ctrl/Cmd+Enter（都汇到这个 onRun）共用一条路：
   // 命中 → 弹窗 → 用户点「执行」才真正调上层 onRun；取消则丢弃，不留「执行中」态。
@@ -200,23 +225,18 @@ export function QueryEditorPane({
     // flex: 1 + minWidth: 0 —— 弹性父容器里要自己撑开，否则会塌成内容宽度
     // （CodeMirror 的宽度是 100%，父级不撑开它就只有一个字符宽）
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
-      <TabBar />
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "5px 8px",
-          borderBottom: "1px solid var(--border)",
-          flexShrink: 0,
-        }}
-      >
+      <div className="editor-tools">
         <button
-          className="primary"
+          className="primary run-btn"
           disabled={running}
           onClick={() => guardedRun(active.id, active.sql, selection)}
+          title="执行选中内容，没有选中则执行整段（Ctrl+Enter）"
         >
-          {running ? "执行中…" : "执行 ⌘/Ctrl+Enter"}
+          <span className="run-icon" aria-hidden>
+            ▶
+          </span>
+          <span className="run-label">{running ? "执行中…" : "执行"}</span>
+          <span className="kbd">Ctrl ↵</span>
         </button>
         <button
           // 「选中了就用选中部分」与「执行」同一判据；没有连接或 SQL 为空时不可用
@@ -230,45 +250,71 @@ export function QueryEditorPane({
                 : "查看当前 SQL 的执行计划（不执行）"
           }
         >
-          执行计划
+          <span className="ex-label">执行计划</span>
         </button>
-        <label
-          style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
-          title="脚本里某条出错后继续执行后面的语句（引擎 continue_on_error）。默认遇错即停。"
-        >
-          <input
-            type="checkbox"
-            checked={continueOnError}
-            onChange={(e) => setContinueOnError(e.target.checked)}
-          />
-          出错后继续
-        </label>
-        <label
-          style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 3 }}
-          title="把整个脚本包在一个事务里（引擎 use_transaction），失败整体回滚。仅 MySQL 保证生效；含 DDL 时 DDL 会隐式提交、对它们无效。"
-        >
-          <input
-            type="checkbox"
-            checked={useTransaction}
-            onChange={(e) => setUseTransaction(e.target.checked)}
-          />
-          包在事务里
-          <span style={{ color: "var(--fg-3)" }}>（仅 MySQL；DDL 无效）</span>
-        </label>
-        <button
-          disabled={picking || fileBusy || !hasConnection}
-          onClick={() => void openSqlFile()}
-          title={
-            !hasConnection
-              ? "当前标签还没有可用连接"
-              : "打开一个 .sql 文件并执行整份脚本（先预览，危险语句会再确认）"
-          }
-        >
-          {picking || fileBusy ? "打开中…" : "打开 .sql …"}
-        </button>
-        <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
+
+        {/* 脚本执行选项收进菜单：这些都是低频开关，平铺占满一行反而挤掉执行按钮 */}
+        <div className="opts-wrap">
+          <button
+            className="btn btn-ghost opts-btn"
+            onClick={() => setOptsOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={optsOpen}
+            title="脚本执行选项"
+          >
+            选项 <span aria-hidden>▾</span>
+          </button>
+          {optsOpen && (
+            <div className="menu opts-menu" role="menu">
+              <div className="menu-label">脚本执行</div>
+              <button
+                className="menu-item"
+                role="menuitemcheckbox"
+                aria-checked={continueOnError}
+                onClick={() => setContinueOnError(!continueOnError)}
+                title="脚本里某条出错后继续执行后面的语句。默认遇错即停。"
+              >
+                <span className="tick">{continueOnError ? "✓" : ""}</span>
+                <span className="menu-text">出错后继续</span>
+              </button>
+              <button
+                className="menu-item"
+                role="menuitemcheckbox"
+                aria-checked={useTransaction}
+                onClick={() => setUseTransaction(!useTransaction)}
+                title="把整个脚本包在一个事务里，失败整体回滚。仅 MySQL 保证生效；含 DDL 时 DDL 会隐式提交。"
+              >
+                <span className="tick">{useTransaction ? "✓" : ""}</span>
+                <span className="menu-text">包在事务里</span>
+                <span className="menu-sub">仅 MySQL</span>
+              </button>
+              <div className="menu-sep" />
+              <button
+                className="menu-item"
+                role="menuitem"
+                disabled={picking || fileBusy || !hasConnection}
+                onClick={() => {
+                  setOptsOpen(false);
+                  void openSqlFile();
+                }}
+                title={
+                  !hasConnection
+                    ? "当前标签还没有可用连接"
+                    : "打开一个 .sql 文件并执行整份脚本（先预览，危险语句会再确认）"
+                }
+              >
+                <span className="tick" />
+                <span className="menu-text">{picking || fileBusy ? "打开中…" : "打开 .sql 文件…"}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <span className="hint-text">
           {fileMsg || (selection ? "将执行选中部分" : hint ?? "")}
         </span>
+        <span className="grow" />
+        {dialect && <span className="lang-badge">{DIALECT_LABEL[dialect] ?? ""}</span>}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
         <SqlEditor

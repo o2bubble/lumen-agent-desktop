@@ -310,7 +310,7 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
 
   return (
     <>
-      <div className="result-toolbar">
+      <div className="result-tools">
         {/* 模式标识**常驻**：人随时要能看出排序过滤作用在哪（spec P0） */}
         <span
           className={isPaged ? "mode-badge paged" : "mode-badge"}
@@ -322,22 +322,48 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
                 : "已取回全部结果，排序与过滤作用于全部行"
           }
         >
+          <span className="bdot" aria-hidden />
           {/* 窄档只留色点，完整文案由 title 承载 */}
           <span className="mode-text">
-            {isPaged ? "全表分页" : "本地（前 9000 行）"}
+            {isPaged ? "全表分页" : "本地 · 前 9000 行"}
           </span>
         </span>
-        <button onClick={() => setShowFilters((v) => !v)} title="按列过滤结果">
-          <span className="btn-label">过滤{filters.length ? ` (${filters.length})` : ""}</span>
-        </button>
-        {hasView && (
-          <button onClick={() => void clearView()} title="清除排序与过滤，回到原始结果">
-            清除条件
+
+        <span className="divider" aria-hidden />
+
+        <div className="group">
+          <button onClick={() => setShowFilters((v) => !v)} title="按列过滤结果">
+            <span className="btn-label">过滤{filters.length ? ` (${filters.length})` : ""}</span>
           </button>
-        )}
+          {hasView && (
+            <button className="btn-ghost" onClick={() => void clearView()} title="清除排序与过滤，回到原始结果">
+              清除条件
+            </button>
+          )}
+        </div>
+
+        <span className="divider" aria-hidden />
+
+        <div className="group">
+          <CopyMenu ctx={copyCtx} />
+          <ExportMenu
+            ctx={copyCtx}
+            // D7：分页模式下只拿得到当前页；**不给「导出当前页」**（最容易被当成导出全部）
+            blockedReason={exportBlockedReason(mode)}
+          />
+          <button
+            disabled={!!importOffReason}
+            title={importOffReason ?? "把本地 CSV / JSON 导入这张表"}
+            onClick={() => setShowImport(true)}
+          >
+            导入
+          </button>
+        </div>
+
         {/* 编辑态：只有点表名打开、且表有主键时才出现 */}
         {target && dirtyCount > 0 && (
           <>
+            <span className="divider" aria-hidden />
             <span className="dirty-count">{dirtyCount} 项待提交</span>
             <button onClick={() => revertAll()} title="放弃全部未提交的修改">
               放弃修改
@@ -357,31 +383,20 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
             </button>
           </>
         )}
+
+        {selected.size > 0 && (
+          <span className="sel-info">已选 {selected.size} 行</span>
+        )}
+
+        <span className="spacer" />
+
         {!target && (
-          <span className="readonly-hint" title={editBlockedReason ?? undefined}>
+          <span className="readonly-chip" title={editBlockedReason ?? "这条结果来自手写 SQL，不知道对应哪张表 —— 表格只读。点左侧表名打开的表可编辑。"}>
+            <span aria-hidden>🔒</span>
             只读
           </span>
         )}
 
-        <CopyMenu ctx={copyCtx} />
-        <ExportMenu
-          ctx={copyCtx}
-          // D7：分页模式下只拿得到当前页；**不给「导出当前页」**（最容易被当成导出全部）
-          blockedReason={exportBlockedReason(mode)}
-        />
-        <button
-          disabled={!!importOffReason}
-          title={importOffReason ?? "把本地 CSV / JSON 导入这张表"}
-          onClick={() => setShowImport(true)}
-        >
-          导入数据
-        </button>
-        {selected.size > 0 && (
-          <span className="rows-info" style={{ color: "var(--accent)" }}>
-            已选 {selected.size} 行
-          </span>
-        )}
-        <span style={{ flex: 1 }} />
         {/* 模式切换按钮：只在可能是 SELECT 时给入口（spec P0 非 SELECT） */}
         {offerPaging &&
           (isPaged ? (
@@ -390,7 +405,7 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
               disabled={paging}
               title="切回本地：只取回前 9000 行，排序过滤改回只作用于已取回的行"
             >
-              切回本地模式
+              <span className="pg-label">切回本地模式</span>
             </button>
           ) : (
             <button
@@ -398,7 +413,7 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
               disabled={paging}
               title="排序、过滤、翻页都交给数据库，作用于全表；每次操作要一个往返"
             >
-              {paging ? "查询中…" : "改用数据库分页"}
+              <span className="pg-label">{paging ? "查询中…" : "改用数据库分页"}</span>
             </button>
           ))}
         {isPaged && result.totalRows === null && (
@@ -411,6 +426,7 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
           </button>
         )}
         <select
+          className="field page-size"
           value={result.pageSize}
           onChange={(e) => void setPageSize(Number(e.target.value))}
           title="每页行数"

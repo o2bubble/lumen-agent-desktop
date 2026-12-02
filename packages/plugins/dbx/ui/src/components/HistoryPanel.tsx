@@ -64,41 +64,65 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
     if (open) void load();
   }, [open, load]);
 
+  // Esc 关闭 —— 与 AI 审批抽屉一致（两者都是右侧抽屉，行为不该有差别）。
+  // 捕获阶段 + stopPropagation：面板里可能有别的 Esc 监听（源码弹窗等）。
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="history-drawer">
-      <div className="history-head">
-        <strong>查询历史</strong>
-        <span style={{ flex: 1 }} />
-        {entries.length > 0 && (
-          <button onClick={() => setConfirmClear(true)} title="清空全部历史">
-            清空
+    <>
+      <div className="scrim on" onClick={onClose} />
+      <aside className="drawer on" role="dialog" aria-label="查询历史">
+        <div className="drawer-head">
+          <span className="t">查询历史</span>
+          <span className="s">{entries.length > 0 ? `最近 ${entries.length} 条` : ""}</span>
+          <span style={{ flex: 1 }} />
+          {entries.length > 0 && (
+            <button className="btn btn-ghost" onClick={() => setConfirmClear(true)} title="清空全部历史">
+              清空
+            </button>
+          )}
+          <button className="btn btn-ghost btn-icon" onClick={onClose} title="关闭" aria-label="关闭">
+            ×
           </button>
-        )}
-        <button onClick={onClose} title="关闭">
-          ×
-        </button>
-      </div>
+        </div>
 
-      {phase === "loading" && <div className="history-empty">加载中…</div>}
-      {error && <div className="history-empty side-error">{error}</div>}
-      {phase !== "loading" && !error && entries.length === 0 && (
-        <div className="history-empty">还没有查询记录。执行一条 SQL 后这里会出现。</div>
-      )}
+        <div className="drawer-body">
+          {phase === "loading" && <div className="history-empty">加载中…</div>}
+          {error && <div className="history-empty side-error">{error}</div>}
+          {phase !== "loading" && !error && entries.length === 0 && (
+            <div className="history-empty">还没有查询记录。执行一条 SQL 后这里会出现。</div>
+          )}
 
-      <div className="history-list">
-        {entries.map((e, i) => (
-          <Item
-            key={`${e.at}-${i}`}
-            entry={e}
-            onPick={(sql) => {
-              loadIntoActive(sql);
-              onClose();
-            }}
-          />
-        ))}
-      </div>
+          <div className="history-list">
+            {entries.map((e, i) => (
+              <Item
+                key={`${e.at}-${i}`}
+                entry={e}
+                onPick={(sql) => {
+                  loadIntoActive(sql);
+                  onClose();
+                }}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="drawer-foot">
+          点击一条会<strong>填回编辑器</strong>，不会自动执行。
+        </div>
+      </aside>
 
       {confirmClear && (
         <div className="modal-mask" onClick={() => setConfirmClear(false)}>
@@ -122,6 +146,9 @@ export function HistoryPanel({ open, onClose }: { open: boolean; onClose: () => 
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
+
+/** App 用的抽屉包装名（保持导入语义）：直接复用 HistoryPanel。 */
+export const HistoryDrawer = HistoryPanel;
