@@ -331,6 +331,21 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
   // ── /api/object-source ──────────────────────────────────────────
 
   describe("/api/object-source：DDL 与源码", () => {
+    // 面板的 client.ts 有三条成功形状：顶层 result / 顶层 text / 原样返回。
+    // 顶层 text 的语义是「整个载荷就是这段字符串」—— 所以源码必须走 result，
+    // 否则弹窗拿到 string、读 .text 得到 undefined（用户实测踩过）。
+    test("信封：源码包在 result 里，顶层不能有 text（防面板解包错位）", async () => {
+      const r = await request(server.port, "POST", "/api/object-source", {
+        connectionId,
+        kind: "table",
+        name: "detail",
+      });
+      assert.equal(r.ok, true, r.error);
+      assert.ok(r.result && typeof r.result === "object", "应返回 result 对象");
+      assert.equal(typeof r.result.text, "string");
+      assert.equal("text" in r, false, "顶层不能出现 text —— client.ts 会把它当成整个载荷");
+    });
+
     test("表：返回的 DDL 与 sqlite_master.sql **逐字相同**", async () => {
       const r = await request(server.port, "POST", "/api/object-source", {
         connectionId,
@@ -345,8 +360,8 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
       } finally {
         raw.close();
       }
-      assert.equal(r.text, stored);
-      assert.equal(r.language, "sql");
+      assert.equal(r.result.text, stored);
+      assert.equal(r.result.language, "sql");
     });
 
     test("视图：返回它的定义（sqlite_master 里 type='view' 的 sql）", async () => {
@@ -356,7 +371,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
         name: "v_detail",
       });
       assert.equal(r.ok, true, r.error);
-      assert.equal(r.text, VIEW_DDL);
+      assert.equal(r.result.text, VIEW_DDL);
     });
 
     test("触发器：返回它的定义", async () => {
@@ -366,7 +381,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
         name: "trg_detail_ai",
       });
       assert.equal(r.ok, true, r.error);
-      assert.equal(r.text, TRIGGER_DDL);
+      assert.equal(r.result.text, TRIGGER_DDL);
     });
 
     test("找不到对象 / 非法 kind → ok:false + 原因", async () => {

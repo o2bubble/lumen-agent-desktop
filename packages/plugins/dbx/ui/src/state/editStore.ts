@@ -149,7 +149,8 @@ export const useEditStore = create<EditState>((set, get) => ({
 
     set({ phase: "running", error: null });
     try {
-      const r = await post<{ result: { affectedRows?: number | null; elapsedMs?: number } }>(
+      // 服务端回 `{ ok, result }`，client.ts 已把 result 解包 —— `r` 就是结果本身。
+      const r = await post<{ affectedRows?: number | null; elapsedMs?: number }>(
         "/api/mutate",
         {
           connectionId: target.connectionId,
@@ -166,7 +167,7 @@ export const useEditStore = create<EditState>((set, get) => ({
         phase: "idle",
         error: null,
       });
-      return r.result;
+      return r;
     } catch (e) {
       set({ phase: "error", error: (e as Error).message });
       throw e;

@@ -84,13 +84,16 @@ export const useSyncStore = create<SyncState>((set) => ({
     const token = guard.next();
     set({ execStatus: "running", result: null, execError: null });
     try {
-      const res = await post<{ result?: SyncResult }>("/api/schema-sync/execute", {
+      // 服务端回的是 `{ ok, result: SyncResult }`，client.ts 见到顶层 result 就把它
+      // **解包**返回 —— 这里拿到的已经是 SyncResult 本身。早先写成 `res.result`
+      // 等于在解包后的对象上再找一次 result：恒为 undefined，执行永远报
+      // 「没有返回结果」（与 object-source 那次是同一类解包错位）。
+      const result = await post<SyncResult>("/api/schema-sync/execute", {
         ...toPayload(params),
         // 后端硬校验：没有 true 直接报错。真正确认由 UI 的勾选框负责。
         confirmed: true,
       });
       if (!guard.isCurrent(token)) return;
-      const result = res?.result;
       if (!result || !Array.isArray(result.executed)) {
         throw new Error("执行端点没有返回结果");
       }

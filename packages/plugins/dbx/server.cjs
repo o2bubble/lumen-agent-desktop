@@ -39,18 +39,32 @@ const {
   MAX_CHANGES,
 } = require("./lib/sql-escape.cjs");
 const aiSafety = require("./lib/ai-safety.cjs");
+const dataDirLib = require("./lib/data-dir.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
- * 数据目录（密钥、引擎库、查询历史）。
+ * 数据目录（密钥、引擎库、查询历史、AI 策略）。
  *
- * `DBX_DATA_DIR` 可以覆盖 —— 测试必须能指到临时目录，否则跑一次契约测试
- * 就会把开发者的连接配置搅乱（实测踩到：测试里看到的连接列表混着真实连接）。
- * 生产路径不变，仍然是插件目录下的 `.data/`。
+ * ⚠️ **不能放在插件目录里**：宿主更新插件 = 删掉 `plugins/<name>` 再解新包
+ * （install_plugin_package），放里面会被**每次更新清空** —— 用户实测「每升一版
+ * 就要重填连接」。新位置是宿主的 `plugins-data/<name>`：更新不动、卸载才清。
+ *
+ * `DBX_DATA_DIR` 仍然可以覆盖（测试必须能指到临时目录，否则契约测试会搅乱真实配置）。
  */
-const DATA_DIR = process.env.DBX_DATA_DIR?.trim()
-  ? path.resolve(process.env.DBX_DATA_DIR.trim())
-  : path.join(PLUGIN_ROOT, ".data");
+const DATA_DIR = dataDirLib.resolveDataDir({
+  pluginRoot: PLUGIN_ROOT,
+  platform: process.platform,
+  env: process.env,
+});
+// 老用户的连接还在旧位置（插件目录下 .data，含 secret.key）——整份迁过来。
+// 只在非覆盖模式下做；migrateLegacyData 绝不覆盖已有目标。
+if (!process.env.DBX_DATA_DIR?.trim()) {
+  const migration = dataDirLib.migrateLegacyData(path.join(PLUGIN_ROOT, ".data"), DATA_DIR, fs);
+  if (migration.migrated) log("数据已迁到新位置：" + DATA_DIR);
+  else if (migration.reason && !["no-legacy", "target-exists", "same-dir"].includes(migration.reason)) {
+    log("数据迁移跳过（" + migration.reason + "），旧目录仍在：" + path.join(PLUGIN_ROOT, ".data"));
+  }
+}
 const DBX_EXE = path.join(PLUGIN_ROOT, "vendor", "win32-x64", "dbx-mcp.exe");
 const KEY_FILE = path.join(DATA_DIR, "secret.key");
 
@@ -3206,7 +3220,11 @@ async function handle(req, res) {
         },
         ctx,
       );
-      return json(res, 200, { ok: true, ...src });
+      // ⚠️ 必须包在 `result` 里：面板的 client.ts 把顶层 `text` 当成
+      // 「整个载荷就是这个字符串」（那是给 /api/databases 之类的纯文本端点用的），
+      // 直接摊开 `{ ok, text, language }` 会让弹窗收到一个 string、
+      // 再读 .text 得到 undefined（用户实测：DDL 弹窗报「没有返回源码文本」）。
+      return json(res, 200, { ok: true, result: src });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
