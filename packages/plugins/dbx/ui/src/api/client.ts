@@ -19,16 +19,16 @@ export class ApiError extends Error {
 }
 
 /**
- * 后端有三种成功形状，客户端在这**一处**收敛掉：
+ * 面板端点**只有一种**响应形状（见 server.cjs 的 `registerPanelRoutes`）：
  *
- *   { ok: true, result: X }        查询/翻页这类有结构化载荷的
- *   { ok: true, text: "..." }      AI 工具路径留下的字符串载荷
- *   { ok: true, ...payload }       状态/连接列表这类直接把字段放在顶层
+ *   { ok: true,  result: X }            成功
+ *   { ok: false, error: "…", code?: "…" } 业务失败（HTTP 仍 200）
  *
- * 三种都要认 —— 只认其中一种，另一种就会静默拿到 undefined
- * （`/api/status` 就是这样：字段在顶层，却按 `result` 取，状态永远「启动中」）。
+ * 早先这里还认「顶层 text」与「原样返回」两种 —— 那个嗅探已经造成三次真 bug
+ * （DDL 弹窗收到字符串、结构同步执行找不到 result、单元格编辑返回值）。
+ * 现在只认一种；不是这个形状就报错。
  */
-type ApiEnvelope = { ok?: boolean; error?: string; result?: unknown; text?: unknown } & Record<string, unknown>;
+type ApiEnvelope = { ok?: boolean; error?: string; code?: string; result?: unknown } & Record<string, unknown>;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!API_BASE) {
@@ -45,11 +45,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const body = (await res.json()) as ApiEnvelope | null;
   if (!body || body.ok !== true) {
-    throw new ApiError(body?.error ?? "未知错误");
+    throw new ApiError(body?.error ?? "未知错误", body?.code);
   }
-  if ("result" in body) return body.result as T;
-  if ("text" in body) return body.text as T;
-  return body as unknown as T;
+  // 只有一种成功形状。留「原样返回」兜底等于给第六种形状开门，所以直接报错，
+  // 并带上实际收到的键名 —— 排查时一眼能看出是哪个端点没走路由表。
+  if (!("result" in body)) {
+    throw new ApiError(
+      `端点返回了非预期形状（缺 result）：${Object.keys(body).join(", ") || "空对象"}`,
+    );
+  }
+  return body.result as T;
 }
 
 export function get<T>(path: string): Promise<T> {

@@ -19,6 +19,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   addSqliteSource,
 } = require("./test-helpers.cjs");
 
@@ -98,8 +99,7 @@ describe("server.cjs SSH 隧道端点（ticket 01）", () => {
   });
 
   test("set：引擎重启后 list_connections 仍能列出（端点返回 200）", async () => {
-    const r = await request(server.port, "GET", "/api/connections", undefined);
-    assert.equal(r.ok, true);
+    const r = await call(server.port, "GET", "/api/connections", undefined);
     assert.ok(r.connections.some((c) => c.id === connectionId), JSON.stringify(r.connections));
   });
 

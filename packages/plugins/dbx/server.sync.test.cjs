@@ -18,7 +18,7 @@ process.env.DBX_NO_LISTEN = "1";   // 必须在 require server.cjs 之前（见 
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { makeDbFile, startServer, request, addSqliteSource } = require("./test-helpers.cjs");
+const { makeDbFile, startServer, request, call, addSqliteSource } = require("./test-helpers.cjs");
 
 const srv = require("./server.cjs");
 const schemaSync = require("./lib/schema-sync.cjs");

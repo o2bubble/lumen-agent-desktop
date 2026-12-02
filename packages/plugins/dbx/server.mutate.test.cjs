@@ -17,6 +17,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   addSqliteSource,
 } = require("./test-helpers.cjs");
 
@@ -77,11 +78,10 @@ describe("server.cjs 变更契约（ticket 05）", () => {
 
   describe("POST /api/table-schema", () => {
     test("有主键表：返回主键列名，editable 为 true", async () => {
-      const r = await request(server.port, "POST", "/api/table-schema", {
+      const r = await call(server.port, "POST", "/api/table-schema", {
         connectionId,
         table: "t",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.schema.editable, true);
       assert.deepEqual(r.schema.pk, ["id"]);
       assert.ok(Array.isArray(r.schema.columns) && r.schema.columns.length === 3);
@@ -93,11 +93,10 @@ describe("server.cjs 变更契约（ticket 05）", () => {
     });
 
     test("无主键表：editable 为 false，reason 能说明为什么", async () => {
-      const r = await request(server.port, "POST", "/api/table-schema", {
+      const r = await call(server.port, "POST", "/api/table-schema", {
         connectionId,
         table: "nopk",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.schema.editable, false);
       assert.deepEqual(r.schema.pk, []);
       assert.ok(
@@ -107,11 +106,10 @@ describe("server.cjs 变更契约（ticket 05）", () => {
     });
 
     test("二进制列在列级标为不可编辑，但不影响整表可编辑", async () => {
-      const r = await request(server.port, "POST", "/api/table-schema", {
+      const r = await call(server.port, "POST", "/api/table-schema", {
         connectionId,
         table: "withblob",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.schema.editable, true, "有主键的表整表可编辑");
       const blob = r.schema.columns.find((c) => c.name === "payload");
       assert.equal(blob.editable, false, "BLOB 列应只读");
@@ -130,12 +128,11 @@ describe("server.cjs 变更契约（ticket 05）", () => {
 
     test("预览返回 SQL 但不执行", async () => {
       const before = readTable(fixture.dbPath, "SELECT id,name,n FROM t ORDER BY id");
-      const r = await request(server.port, "POST", "/api/mutate/preview", {
+      const r = await call(server.port, "POST", "/api/mutate/preview", {
         connectionId,
         table: "t",
         changes,
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.statements.length, 2);
       assert.equal(r.preview.sql, r.preview.statements.join("\n"), "sql 是各语句按行拼接");
       assert.deepEqual(r.preview.statements, [
@@ -147,10 +144,9 @@ describe("server.cjs 变更契约（ticket 05）", () => {
     });
 
     test("提交：引擎执行的正是预览返回的同一段文本", async () => {
-      const preview = await request(server.port, "POST", "/api/mutate/preview", {
+      const preview = await call(server.port, "POST", "/api/mutate/preview", {
         connectionId, table: "t", changes,
       });
-      assert.equal(preview.ok, true, preview.error);
       const expected = preview.preview.sql;
 
       // 只放行「点击执行」请求：AI 通道与其它面板请求一律拒掉，
@@ -166,7 +162,6 @@ describe("server.cjs 变更契约（ticket 05）", () => {
       } finally {
         mcpOverride = null;
       }
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.result.affectedRows, 2, "引擎执行的就是这段文本 → 两行受影响");
       assert.deepEqual(r.result.statements, preview.preview.statements);
 
@@ -202,7 +197,6 @@ describe("server.cjs 变更契约（ticket 05）", () => {
         statements: ["UPDATE t SET name = 'HACKED'"],
         rawSql: "UPDATE t SET name = 'HACKED'",
       });
-      assert.equal(r.ok, true, r.error);
       const rows = readTable(fixture.dbPath, "SELECT id,name FROM t ORDER BY id");
       assert.deepEqual(rows.map((x) => x.name), ["one", "two", "THREE"], "只有结构化变更生效");
     });

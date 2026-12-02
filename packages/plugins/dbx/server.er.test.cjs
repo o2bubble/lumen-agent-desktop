@@ -17,7 +17,7 @@ const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
-const { makeDbFile, startServer, request, addSqliteSource } = require("./test-helpers.cjs");
+const { makeDbFile, startServer, request, call, addSqliteSource } = require("./test-helpers.cjs");
 
 const srv = require("./server.cjs");
 
@@ -217,8 +217,7 @@ describe("server.cjs ER 端点契约（ticket 03）", () => {
   }
 
   async function getGraph() {
-    const r = await request(server.port, "POST", "/api/er-graph", { connectionId, database: "main" });
-    assert.equal(r.ok, true, r.error);
+    const r = await call(server.port, "POST", "/api/er-graph", { connectionId, database: "main" });
     return r.graph;
   }
 

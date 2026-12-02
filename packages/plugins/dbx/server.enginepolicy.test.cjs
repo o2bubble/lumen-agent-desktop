@@ -17,7 +17,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { startServer, request, makeFixture, addSqliteSource } = require("./test-helpers.cjs");
+const { startServer, request, call, makeFixture, addSqliteSource } = require("./test-helpers.cjs");
 
 const PLUGIN_DIR = __dirname;
 

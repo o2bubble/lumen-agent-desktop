@@ -224,20 +224,20 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
   },
 
   async addConnection(c) {
-    const before = new Set(getState().connections.map((x) => x.id));
-    await post<string>("/api/connections/add", c);
+    // 服务端直接回新连接的 id（它本来就从引擎回执里解析过）。早先这里靠
+    // 「刷新列表后找多出来的那条」——并发下会误报，且多一次无用请求。
+    const res = await post<{ id?: string | null; text?: string }>("/api/connections/add", c);
     await getState().loadConnections();
-    // 新增回执只有文本，id 从「新增后多出来的那条」里取。找不到 → 报错而不是
-    // 猜个空 id 去写隧道（那会得到「缺少 connectionId」，用户看不出是哪一步的问题）。
-    const fresh = getState().connections.find((x) => !before.has(x.id));
-    if (!fresh) {
-      throw new Error("连接已提交，但刷新列表后没找到新连接（可能被并发删除）。请确认后在「引擎权限」页设置隧道。");
+    if (!res?.id) {
+      // 引擎回执里没有 id：连接可能已建、只是回执形状变了。不猜空 id 去写隧道
+      // （那会得到「缺少 connectionId」，用户看不出是哪一步的问题）。
+      throw new Error("连接已提交，但回执里没有 id。请刷新后手动确认连接，再在「引擎权限」页设置隧道。");
     }
-    return fresh.id;
+    return res.id;
   },
 
   async removeConnection(id) {
-    await post<string>("/api/connections/remove", { connectionId: id });
+    await post<{ text?: string }>("/api/connections/remove", { connectionId: id });
     // 删的可能正是当前连接：先清掉选中，再按默认规则重选
     const prev = getState().currentId;
     set({ currentId: prev === id ? null : prev });

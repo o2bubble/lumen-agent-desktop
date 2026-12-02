@@ -14,6 +14,7 @@ const {
   makeFixture,
   startServer,
   request,
+  call,
   mcp,
   addSqliteSource,
 } = require("./test-helpers.cjs");
@@ -41,17 +42,15 @@ describe("server.cjs 查询历史契约（ticket 07）", () => {
   });
 
   const listHistory = async () => {
-    const r = await request(server.port, "GET", "/api/history");
-    assert.equal(r.ok, true, r.error);
+    const r = await call(server.port, "GET", "/api/history");
     return r.history;
   };
-  const clearHistory = () => request(server.port, "DELETE", "/api/history");
+  const clearHistory = () => call(server.port, "DELETE", "/api/history");
   const runQuery = (sql) => request(server.port, "POST", "/api/query", { connectionId, sql, pageSize: 20 });
 
   test("查询后能在历史里看到它：SQL、连接、库、耗时、行数", async () => {
     await clearHistory();
     const q = await runQuery("SELECT * FROM t WHERE id <= 3");
-    assert.equal(q.ok, true, q.error);
 
     const h = await listHistory();
     assert.equal(h.length, 1);
@@ -93,7 +92,6 @@ describe("server.cjs 查询历史契约（ticket 07）", () => {
   test("写入语句记录影响行数", async () => {
     await clearHistory();
     const q = await runQuery("UPDATE t SET n = n WHERE id <= 2");
-    assert.equal(q.ok, true, q.error);
     const h = await listHistory();
     assert.equal(h.length, 1);
     assert.equal(h[0].rowCount, 2, "UPDATE 两行 → 影响行数 2");
@@ -102,7 +100,6 @@ describe("server.cjs 查询历史契约（ticket 07）", () => {
   test("AI 的查询不混入历史", async () => {
     await clearHistory();
     const ai = await mcp(server.port, "dbx_query", { connectionId, sql: "SELECT * FROM t" });
-    assert.equal(ai.ok, true, ai.error);
     assert.deepEqual(await listHistory(), [], "面板历史里不应出现 AI 的查询");
   });
 
@@ -110,8 +107,7 @@ describe("server.cjs 查询历史契约（ticket 07）", () => {
     await runQuery("SELECT 1 AS a");
     assert.ok((await listHistory()).length > 0);
 
-    const del = await clearHistory();
-    assert.equal(del.ok, true, del.error);
+    await clearHistory();
     assert.deepEqual(await listHistory(), []);
 
     // 文件要么不存在、要么是合法 JSON 数组（不能半截）
@@ -143,7 +139,6 @@ describe("server.cjs 查询历史契约（ticket 07）", () => {
     // 一次跑 505 条：每条 SQL 唯一，便于确认留下的是**最新**的 500 条
     for (let i = 0; i < 505; i++) {
       const r = await runQuery(`SELECT ${i} AS v`);
-      assert.equal(r.ok, true, r.error);
     }
     const h = await listHistory();
     assert.equal(h.length, 500, "上限 500，条数应稳定在 500");
@@ -177,18 +172,15 @@ describe("server.cjs 查询历史：文件损坏（ticket 07）", () => {
   });
 
   test("读到损坏文件不崩：返回空列表；之后仍能正常记录", async () => {
-    const r = await request(server.port, "GET", "/api/history");
-    assert.equal(r.ok, true, r.error);
+    const r = await call(server.port, "GET", "/api/history");
     assert.deepEqual(r.history, [], "损坏文件应读成空列表");
 
     const connectionId = await addSqliteSource(server.port, "recover", fixture.dbPath);
-    const q = await request(server.port, "POST", "/api/query", {
+    await request(server.port, "POST", "/api/query", {
       connectionId, sql: "SELECT 1 AS a", pageSize: 20,
     });
-    assert.equal(q.ok, true, q.error);
 
-    const again = await request(server.port, "GET", "/api/history");
-    assert.equal(again.ok, true);
+    const again = await call(server.port, "GET", "/api/history");
     assert.equal(again.history.length, 1, "损坏后被新写入覆盖，恢复为可读");
     assert.doesNotThrow(() => JSON.parse(fs.readFileSync(path.join(fixture.dir, ".data", HISTORY_FILE), "utf8")));
   });

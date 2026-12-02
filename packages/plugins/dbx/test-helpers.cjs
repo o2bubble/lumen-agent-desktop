@@ -144,6 +144,28 @@ function rawJson(text) {
   return { __rawJson: text };
 }
 
+/**
+ * 与 `request` 同一条真实 HTTP 路径，但按 `client.ts` 的规则**解包**：
+ * 成功 → 返回 `result` 载荷；失败 → 抛错（带 `error` 与可选 `code`）。
+ *
+ * 为什么要有它：面板端点只有一种成功形状 `{ok:true,result}`。正常路径的测试
+ * 用 `call()` 就等于在断言「这个端点确实走了信封」；错误路径仍用 `request()`
+ * 看原始形状（尤其是 `ok:false` 与 HttpError 的状态码）。
+ */
+async function call(port, method, urlPath, body, opts) {
+  const r = await request(port, method, urlPath, body, opts);
+  if (!r || r.ok !== true) {
+    const err = new Error(r?.error || "call failed（响应不是 {ok:true,…}）");
+    err.code = r?.code;
+    err.raw = r;
+    throw err;
+  }
+  if (!("result" in r)) {
+    throw new Error(`端点返回了非预期形状（缺 result）：${Object.keys(r).join(", ") || "空对象"}`);
+  }
+  return r.result;
+}
+
 /** 经 /__mcp 调插件的 AI 工具（拿到的是 `{ok, text}` 或 `{ok:false,error}`）。 */
 function mcp(port, tool, args) {
   return request(port, "POST", "/__mcp", { tool, args });
@@ -158,4 +180,4 @@ async function addSqliteSource(port, name, dbPath) {
   return m[1] || m[2];
 }
 
-module.exports = { PLUGIN_DIR, makeDbFile, makeFixture, startServer, request, rawJson, mcp, addSqliteSource };
+module.exports = { PLUGIN_DIR, makeDbFile, makeFixture, startServer, request, call, rawJson, mcp, addSqliteSource };

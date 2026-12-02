@@ -16,6 +16,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   addSqliteSource,
 } = require("./test-helpers.cjs");
 
@@ -76,7 +77,7 @@ describe("server.cjs 导入契约（ticket 08）", () => {
 
   /** 预览请求的快捷方式。 */
   function preview(body) {
-    return request(server.port, "POST", "/api/import/preview", { connectionId, ...body });
+    return call(server.port, "POST", "/api/import/preview", { connectionId, ...body });
   }
 
   // ── /api/import/preview ────────────────────────────────────
@@ -88,7 +89,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name,n\n1,alice,10\n2,bob,20\n3,carol,30\n",
       });
-      assert.equal(r.ok, true, r.error);
       const p = r.preview;
       assert.equal(p.canExecute, true, p.blockingReason);
       assert.deepEqual(p.headers, ["id", "name", "n"]);
@@ -111,7 +111,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name,n\n1,alice,10\n2,bob\n3,carol,30\n",
       });
-      assert.equal(r.ok, true, r.error);
       const p = r.preview;
       assert.equal(p.canExecute, false, "列数不齐必须阻断");
       // 关键：明细要能拿到，不能只有 blockingReason 里那 3 条字符串
@@ -128,7 +127,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name,n\n1,alice,10\n2,bob,20\n",
       });
-      assert.equal(r.ok, true, r.error);
       const p = r.preview;
       assert.equal(p.canExecute, true, p.blockingReason);
       assert.equal(typeof p.sqlPreview, "string");
@@ -142,7 +140,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name,n,extra\n1,alice,10,zzz\n",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.canExecute, true, r.preview.blockingReason);
       assert.deepEqual(r.preview.unmappedFileColumns, ["extra"]);
       const extra = r.preview.mapping.find((m) => m.fileColumn === "extra");
@@ -156,7 +153,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name\n1,alice\n",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.canExecute, false);
       assert.deepEqual(r.preview.missingRequired, ["code"]);
       assert.match(String(r.preview.blockingReason), /code/);
@@ -168,7 +164,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name\n1,alice\n",
       });
-      assert.equal(r.ok, true, r.error);
       assert.deepEqual(r.preview.missingRequired, []);
       assert.equal(r.preview.canExecute, true, r.preview.blockingReason);
     });
@@ -179,7 +174,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "csv",
         text: "id,name,n\n1,alice,10\n2,bob,abc\n",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.canExecute, false);
       assert.equal(r.preview.failures.length, 1);
       const f = r.preview.failures[0];
@@ -196,7 +190,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
       const text = "id,name,n\n" + line.repeat(rows);
       assert.ok(Buffer.byteLength(text, "utf8") > EIGHT_MB, "测试夹具必须真超 8 MB");
       const r = await preview({ table: "imp", format: "csv", text });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.canExecute, false);
       assert.match(String(r.preview.blockingReason), /拆成多个文件/);
     });
@@ -207,7 +200,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         format: "json",
         text: JSON.stringify([{ id: 1, name: "alice", n: 10 }]),
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.preview.canExecute, true, r.preview.blockingReason);
       assert.deepEqual(r.preview.sampleRows, [[1, "alice", 10]]);
     });
@@ -217,13 +209,12 @@ describe("server.cjs 导入契约（ticket 08）", () => {
 
   describe("POST /api/import/execute", () => {
     test("3 行入库：affectedRows === 3，查库确认值正确", async () => {
-      const r = await request(server.port, "POST", "/api/import/execute", {
+      const r = await call(server.port, "POST", "/api/import/execute", {
         connectionId,
         table: "imp",
         format: "csv",
         text: "id,name,n\n1,alice,10\n2,bob,20\n3,carol,30\n",
       });
-      assert.equal(r.ok, true, r.error);
       assert.equal(r.affectedRows, 3);
       assert.equal(typeof r.elapsedMs, "number");
       const rows = readTable(fixture.dbPath, "SELECT id,name,n FROM imp ORDER BY id");
@@ -260,7 +251,6 @@ describe("server.cjs 导入契约（ticket 08）", () => {
         convertedRows: [[1, "HACKED", 999]],
         rows: [[1, "HACKED", 999]],
       });
-      assert.equal(r.ok, true, r.error);
       const rows = readTable(fixture.dbPath, "SELECT id,name,n FROM imp ORDER BY id");
       assert.deepEqual(rows.map((x) => [x.id, x.name, x.n]), [[1, "alice", 10]], "只信 text，不信回传结果");
     });

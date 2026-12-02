@@ -21,6 +21,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   addSqliteSource,
 } = require("./test-helpers.cjs");
 
@@ -241,8 +242,7 @@ describe("POST /api/page 与 /api/count：数据库层分页（ticket 02）", ()
       const r = await page({ userSql: "SELECT * FROM t", page: p, pageSize: 20, sort: [{ column: "id", dir: "asc" }] });
       assert.equal(r.ok, true, r.error);
     }
-    const h = await request(server.port, "GET", "/api/history");
-    assert.equal(h.ok, true, h.error);
+    const h = await call(server.port, "GET", "/api/history");
     assert.deepEqual(h.history, [], "分页端点不记查询历史，否则翻 50 页刷 50 条");
   });
 

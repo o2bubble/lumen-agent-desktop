@@ -43,6 +43,7 @@ const {
 const aiSafety = require("./lib/ai-safety.cjs");
 const enginePolicy = require("./lib/engine-policy.cjs");
 const dataDirLib = require("./lib/data-dir.cjs");
+const { createRouter, HttpError } = require("./lib/http-router.cjs");
 const tunnelConfig = require("./lib/tunnel-config.cjs");
 
 const PLUGIN_ROOT = __dirname;
@@ -2994,177 +2995,96 @@ function readBody(req) {
   });
 }
 
-/**
- * 与 readBody 同，但超限时**不销毁连接**，而是返回 `{ tooLarge: true }`。
- *
- * 导入端点必须用它：正文上限是 8 MB 的**文件**字节数，JSON 封装后请求体略大，
- * 若沿用 8 MB 的 body 上限就会在解析前被断开（客户端只看到 "socket hang up"），
- * 用户拿不到「请拆成多个文件」的说明。这里把门放宽，真正的 8 MB 判定交给
- * planImport 按脚本字节数算。全局 8 MB 上限保持不动（对其它端点不变）。
- */
-function readBodyLoose(req, limit) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > limit) { resolve({ tooLarge: true }); req.resume(); return; }
-      chunks.push(c);
-    });
-    req.on("end", () => { if (size <= limit) resolve({ text: Buffer.concat(chunks).toString("utf8") }); });
-    req.on("error", reject);
-  });
-}
-
 /** 导入请求体的封装上限（文件正文 8 MB + JSON 转义/其它字段的余量）。 */
 const IMPORT_BODY_LIMIT = 16 * 1024 * 1024;
 
-async function handle(req, res) {
-  const url = new URL(req.url, "http://localhost");
-  if (req.method === "OPTIONS") return json(res, 204, {});
+// ── 面板路由表（spec 候选 1）──────────────────────────────────────
+//
+// 这张表是面板 HTTP 的**唯一服务面**：方法 + 路径 → handler。handler 只返回
+// **载荷**，信封（`{ok:true,result}` / `{ok:false,error,code?}`）、请求体解析、
+// 错误转换、body 上限全部由 dispatch 统一处理。
+//
+// 为什么值得单独存在：原先 37 条 `if (path === … && method === …)` 每条各自
+// try/catch、各自手写信封，结果是成功返回有 5 种形状、客户端只能靠嗅探；
+// 那个嗅探已经造成三次真 bug（DDL 弹窗、结构同步执行、单元格编辑返回值）。
+//
+// 两个例外，都有明确理由：
+//   · `/__mcp` 不在这张表里 —— 它是宿主 ↔ 插件的 AI 通路，`{ok,text}` 是跨仓契约
+//   · `/api/export` 是 raw 路由 —— 它返回文件，没有 JSON 信封可言
 
-  // ── 宿主调用 AI 工具 ──
-  if (url.pathname === "/__mcp" && req.method === "POST") {
-    let payload;
-    try { payload = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
-    const fn = TOOLS[payload?.tool];
-    if (!fn) return json(res, 404, { ok: false, error: `unknown tool: ${payload?.tool}` });
-    try {
-      // 唯一接缝：闸门在调用 TOOLS 之前（见 guardAiToolCall 注释）。
-      // `host` 是给宿主的动作（例如"把审批面板弹出来"）—— 无论 ok 与否都要带出去：
-      // 待审批（ok:false）恰恰是最需要弹面板的时候。
-      const guard = await guardAiToolCall(payload.tool, payload.args || {});
-      if (!guard.ok) {
-        return json(res, 200, {
-          ok: false,
-          error: guard.error,
-          ...(guard.host ? { host: guard.host } : {}),
-        });
-      }
-      const text = await fn(payload.args || {});
-      // 宿主把整个对象 JSON.stringify 后给 AI。字段放在**顶层**（`{ok, text}`）
-      // 而不是再包一层 `data` —— 与其它插件（如 config-export 的 `{ok, path, size…}`）
-      // 一致，AI 少剥一层。
-      return json(res, 200, { ok: true, text });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+const panelRoutes = createRouter();
 
-  // ── 面板 API ──
-  if (url.pathname === "/api/status") {
+function registerPanelRoutes() {
+  // ── 状态与连接 ──────────────────────────────────────────────
+  panelRoutes.route("GET", "/api/status", async () => {
     let engine = "stopped", version = null, error = null;
     try {
       const info = await dbx.start();
       engine = "running";
       version = info?.serverInfo?.version ?? null;
     } catch (e) { engine = "error"; error = String(e?.message || e); }
-    return json(res, 200, { ok: true, engine, version, error, dataDir: DATA_DIR });
-  }
+    return { engine, version, error, dataDir: DATA_DIR };
+  });
 
-  if (url.pathname === "/api/connections") {
-    try { return json(res, 200, { ok: true, connections: await listConnections(true) }); }
-    catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
-  }
+  panelRoutes.route("GET", "/api/connections", async () => ({
+    connections: await listConnections(true),
+  }));
 
-  // ── AI 安全策略 / 审批（面板用，ticket 02）──
-  if (url.pathname === "/api/ai-safety" && req.method === "GET") {
-    try {
-      const policy = readAiPolicy();
-      const list = await listConnections(true);
-      return json(res, 200, {
-        ok: true,
-        default: { ...policy.default },
-        connections: list.map((c) => ({
-          id: c.id,
-          name: c.name,
-          type: c.type,
-          policy: aiSafety.effectivePolicy(policy, c.id),
-        })),
-      });
-    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
-  }
+  panelRoutes.route("POST", "/api/connections/add", async ({ body }) => {
+    const text = await TOOLS.dbx_add_source(body || {});
+    // 回执里带 id：面板原先靠「刷新列表后找多出来的那条」拿 id，并发时会误报
+    // （见 connectionStore.addConnection 的注释）。服务端本来就解析过它。
+    const m = /id:\s*([0-9a-f-]{36})/.exec(String(text || ""));
+    return { id: m ? m[1] : null, text };
+  });
 
-  // ── 引擎访问策略（ticket 03）──
-  if (url.pathname === "/api/engine-policy" && req.method === "GET") {
-    try {
-      return json(res, 200, {
-        ok: true,
-        result: {
-          defaultAccess: readEngineDefaultAccess(),
-          // 插件自己的审批策略：两层关系要在界面上一起解释
-          pluginPolicy: readAiPolicy().default,
-        },
-      });
-    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
-  }
+  panelRoutes.route("POST", "/api/connections/remove", async ({ body }) => ({
+    // 面板删除按钮 —— AI 工具 dbx_remove_source 已移除（spec P2），这里直接走 removeConnection
+    text: await removeConnection(body?.connectionId),
+  }));
 
-  if (url.pathname === "/api/engine-policy" && req.method === "PUT") {
-    let body;
-    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
-    const level = body?.defaultAccess;
-    if (!enginePolicy.validateLevel(level)) {
-      return json(res, 400, {
-        ok: false,
-        error: `defaultAccess 只能是 ${enginePolicy.LEVELS.join(" / ")}，收到 ${JSON.stringify(level)}`,
-      });
-    }
-    try {
-      writeEngineDefaultAccess(level);
-    } catch (e) {
-      return json(res, 200, { ok: false, error: `写入引擎策略失败：${e?.message || e}` });
-    }
-    // 引擎只在启动时读策略 → 必须重启。stop() 后下一次调用自动 start()。
-    dbx.policyManaged = true;
-    dbx.stop();
-    // 等引擎起来再回（用户点「保存」后马上看到「已重启」）；起不来如实报错，
-    // 档位已经落库，用户可重试。
-    try {
-      await dbx.start();
-      return json(res, 200, { ok: true, result: { restarted: true } });
-    } catch (e) {
-      return json(res, 200, {
-        ok: false,
-        result: { restarted: false },
-        error: `档位已保存，但引擎重启失败：${e?.message || e}`,
-      });
-    }
-  }
+  // ── AI 安全策略 / 审批 ──────────────────────────────────────
+  panelRoutes.route("GET", "/api/ai-safety", async () => {
+    const policy = readAiPolicy();
+    const list = await listConnections(true);
+    return {
+      default: { ...policy.default },
+      connections: list.map((c) => ({
+        id: c.id,
+        name: c.name,
+        type: c.type,
+        policy: aiSafety.effectivePolicy(policy, c.id),
+      })),
+    };
+  });
 
-  if (url.pathname === "/api/ai-safety" && req.method === "PUT") {
-    let body;
-    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+  panelRoutes.route("PUT", "/api/ai-safety", async ({ body }) => {
     const err = validatePolicyShape(body);
-    if (err) return json(res, 400, { ok: false, error: err });
+    if (err) throw new HttpError(400, err);
     // 用 parsePolicy 归一（补全缺省字段），落盘的就是规范形状
     const policy = aiSafety.parsePolicy(JSON.stringify(body));
-    try {
-      writeAiPolicy(policy);
-      return json(res, 200, { ok: true, default: policy.default, connections: policy.connections });
-    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
-  }
+    writeAiPolicy(policy);
+    return { default: policy.default, connections: policy.connections };
+  });
 
   // 面板轮询待批列表（审批面板浮动在主窗口上，每 2s 一次）
-  if (url.pathname === "/api/ai-approvals" && req.method === "GET") {
+  panelRoutes.route("GET", "/api/ai-approvals", async () => {
     const now = Date.now();
     const items = approvalQueue.listPending().map((it) => ({ ...it, remainingMs: Math.max(0, it.expiresAt - now) }));
-    return json(res, 200, { ok: true, items });
-  }
+    return { items };
+  });
 
-  const approvalMatch = /^\/api\/ai-approvals\/([^/]+)$/.exec(url.pathname);
-  if (approvalMatch && req.method === "POST") {
-    let a;
-    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
-    const action = a?.action;
+  panelRoutes.route("POST", "/api/ai-approvals/:id", async ({ body, params }) => {
+    const action = body?.action;
     if (!["allow_once", "allow_always", "deny"].includes(action)) {
-      return json(res, 400, { ok: false, error: `未知 action：${action}（只接受 allow_once / allow_always / deny）` });
+      throw new HttpError(400, `未知 action：${action}（只接受 allow_once / allow_always / deny）`);
     }
-    const id = decodeURIComponent(approvalMatch[1]);
+    const id = params.id;
     const entry = approvalQueue.listPending().find((it) => it.id === id);
     // 档位以该项入队时算出的为准（闸门在 request 时带上 `tier`），不在这里重判
     const tier = entry?.tier ?? "danger";
     const result = approvalQueue.resolve(id, action, tier);
-    if (!result) return json(res, 404, { ok: false, error: `没有待审批项 ${id}（可能已超时或被处理）` });
+    if (!result) throw new HttpError(404, `没有待审批项 ${id}（可能已超时或被处理）`);
 
     // 决定要落到「AI 重试那条命令」头上：闸门按 (连接, 工具, 规范化命令) 查表。
     //   allow_once  → 铸一次性许可（5 分钟），AI 重试同一条命令直接执行
@@ -3177,546 +3097,370 @@ async function handle(req, res) {
     }
     // 「总是允许」只在这里写一次（闸门那一侧不写，见 guardAiToolCall 注释）
     if (result.applyAllow?.connectionId) {
-      try {
-        writeAiPolicy(aiSafety.setConnectionAction(readAiPolicy(), result.applyAllow.connectionId, result.applyAllow.tier, "allow"));
-      } catch (e) { return json(res, 200, { ok: false, error: `写入策略失败：${String(e?.message || e)}` }); }
+      writeAiPolicy(aiSafety.setConnectionAction(readAiPolicy(), result.applyAllow.connectionId, result.applyAllow.tier, "allow"));
     }
-    return json(res, 200, { ok: true });
-  }
+    return null;
+  });
 
-  if (url.pathname === "/api/connections/add" && req.method === "POST") {
+  // ── 引擎访问策略 ────────────────────────────────────────────
+  panelRoutes.route("GET", "/api/engine-policy", async () => ({
+    defaultAccess: readEngineDefaultAccess(),
+    // 插件自己的审批策略：两层关系要在界面上一起解释
+    pluginPolicy: readAiPolicy().default,
+  }));
+
+  panelRoutes.route("PUT", "/api/engine-policy", async ({ body }) => {
+    const level = body?.defaultAccess;
+    if (!enginePolicy.validateLevel(level)) {
+      throw new HttpError(400, `defaultAccess 只能是 ${enginePolicy.LEVELS.join(" / ")}，收到 ${JSON.stringify(level)}`);
+    }
     try {
-      const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_add_source(a);
-      return json(res, 200, { ok: true, text });
+      writeEngineDefaultAccess(level);
     } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
+      throw new Error(`写入引擎策略失败：${e?.message || e}`);
     }
-  }
+    // 引擎只在启动时读策略 → 必须重启。stop() 后下一次调用自动 start()。
+    dbx.policyManaged = true;
+    dbx.stop();
+    // 等引擎起来再回（用户点「保存」后马上看到「已重启」）；起不来如实报错，
+    // 档位已经落库，用户可重试。
+    try {
+      await dbx.start();
+    } catch (e) {
+      throw new Error(`档位已保存，但引擎重启失败：${e?.message || e}`);
+    }
+    return { restarted: true };
+  });
 
-  // ── SSH 隧道（票 01，spec 阶段 4）──────────────────────────────
+  // ── SSH 隧道 ────────────────────────────────────────────────
   //
   // set：校验 → 停引擎并等退出 → 备份 dbx.db → 读改写 connections.config_json
-  //      → 下次调用自动拉起引擎（它启动时才会读 新配置）
+  //      → 下次调用自动拉起引擎（它启动时才会读新配置）
   // get：读当前 ssh 层（读之前不保证引擎在跑；我们自己开 DatabaseSync 读库）
-  if (url.pathname === "/api/connection-tunnel/get" && req.method === "POST") {
-    let a;
-    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+  panelRoutes.route("POST", "/api/connection-tunnel/get", async ({ body }) => {
+    const connectionId = String(body?.connectionId ?? "").trim();
+    if (!connectionId) throw new Error("缺少 connectionId");
+    // 引擎可能还没建库（首次运行）—— start() 会等预热结束或重新拉起
+    await dbx.start();
+    return { tunnel: currentTunnelLayer(connectionId) };
+  });
+
+  panelRoutes.route("POST", "/api/connection-tunnel/set", async ({ body: a }) => {
     const connectionId = String(a?.connectionId ?? "").trim();
-    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
-    try {
-      // 引擎可能还没建库（首次运行）—— start() 会等预热结束或重新拉起
-      await dbx.start();
-      return json(res, 200, { ok: true, result: { tunnel: currentTunnelLayer(connectionId) } });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+    if (!connectionId) throw new Error("缺少 connectionId");
 
-  if (url.pathname === "/api/connection-tunnel/set" && req.method === "POST") {
-    let a;
-    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
-    const connectionId = String(a?.connectionId ?? "").trim();
-    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
+    await dbx.start();   // 确保 dbx.db 存在（首次运行时引擎才建库）
 
-    try {
-      await dbx.start();   // 确保 dbx.db 存在（首次运行时引擎才建库）
-
-      // 关掉隧道有**两种写法**：`{ layer: null }`（服务端原生形状）与
-      // `{ enabled: false }`（票据与 UI 用的形状）。早先只认前者 —— 按票据传
-      // `enabled:false` 会落进「启用」分支去校验空 host → 报错且关不掉
-      // （真机验收踩到）。两种都认，其余字段照旧。
-      // 校验**先于任何写入**（含备份），失败时库里一个字节都不动。
-      let layer;
-      const disableRequested =
-        (a?.layer === null || a?.enabled === false) && a?.host === undefined;
-      if (disableRequested) {
-        layer = null;
-      } else {
-        const keyPath = typeof a?.keyPath === "string" ? a.keyPath.trim() : "";
-        const exists = !!keyPath && fs.existsSync(keyPath);
-        const isFile = exists && fs.statSync(keyPath).isFile();
-        const err = tunnelConfig.validateTunnelInput({
-          host: a?.host, port: a?.port, user: a?.user, keyPath, exists, isFile,
-        });
-        if (err) return json(res, 200, { ok: false, error: err });
-        layer = tunnelConfig.buildTransportLayer({
-          host: a.host.trim(), port: a.port, user: a.user.trim(), keyPath,
-        });
-      }
-
-      await stopDbxAndWait();
-      const original = readConnectionConfig(connectionId);
-      if (original == null) return json(res, 200, { ok: false, error: `没有连接 ${connectionId}` });
-      const next = tunnelConfig.applyTunnelToConfig(original, layer);
-
-      backupEngineDb();
-      if (!writeConnectionConfig(connectionId, next)) {
-        return json(res, 200, { ok: false, error: `写入连接 ${connectionId} 失败（连接不存在？）` });
-      }
-      // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
-      return json(res, 200, { ok: true, result: { applied: true } });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
-  if (url.pathname === "/api/connections/remove" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      // 面板删除按钮 —— AI 工具 dbx_remove_source 已移除（spec P2），这里直接走 removeConnection
-      const text = await removeConnection(a?.connectionId);
-      return json(res, 200, { ok: true, text });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
-  // 面板执行查询：走 9000 行预算 + 缓存，返回第一页
-  if (url.pathname === "/api/query" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      // 面板查询自动记入历史（AI 走 /__mcp，不经过这里 —— 见「查询历史」一节）
-      const result = await runPanelQuery(a);
-      // `canPage` 由服务端判 —— 前端不要在本地再复制一份 `isProbablySelect`。
-      // 两份实现一旦漂移，会出现「服务端拒绝分页、前端却给了入口」这类不一致，
-      // 而两边各自测各自的全绿。
-      //
-      // ⚠️ 必须放进 `result` 里，不能放顶层：client.ts 见到 `result` 字段就只返回它，
-      // 顶层的其它字段前端根本收不到。
-      return json(res, 200, {
-        ok: true,
-        result: { ...result, canPage: isProbablySelect(a?.sql) },
+    // 关掉隧道有**两种写法**：`{ layer: null }`（服务端原生形状）与
+    // `{ enabled: false }`（票据与 UI 用的形状）。早先只认前者 —— 按票据传
+    // `enabled:false` 会落进「启用」分支去校验空 host → 报错且关不掉
+    // （真机验收踩到）。两种都认，其余字段照旧。
+    // 校验**先于任何写入**（含备份），失败时库里一个字节都不动。
+    let layer;
+    const disableRequested =
+      (a?.layer === null || a?.enabled === false) && a?.host === undefined;
+    if (disableRequested) {
+      layer = null;
+    } else {
+      const keyPath = typeof a?.keyPath === "string" ? a.keyPath.trim() : "";
+      const exists = !!keyPath && fs.existsSync(keyPath);
+      const isFile = exists && fs.statSync(keyPath).isFile();
+      const err = tunnelConfig.validateTunnelInput({
+        host: a?.host, port: a?.port, user: a?.user, keyPath, exists, isFile,
       });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
+      if (err) throw new Error(err);
+      layer = tunnelConfig.buildTransportLayer({
+        host: a.host.trim(), port: a.port, user: a.user.trim(), keyPath,
+      });
     }
-  }
 
-  // ── 执行 .sql 文件（票 01）──────────────────────────────────────
+    await stopDbxAndWait();
+    const original = readConnectionConfig(connectionId);
+    if (original == null) throw new Error(`没有连接 ${connectionId}`);
+    const next = tunnelConfig.applyTunnelToConfig(original, layer);
+
+    backupEngineDb();
+    if (!writeConnectionConfig(connectionId, next)) {
+      throw new Error(`写入连接 ${connectionId} 失败（连接不存在？）`);
+    }
+    // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
+    return { applied: true };
+  });
+
+  // ── 查询与结果 ──────────────────────────────────────────────
+  panelRoutes.route("POST", "/api/query", async ({ body: a }) => {
+    // 面板查询自动记入历史（AI 走 /__mcp，不经过这里 —— 见「查询历史」一节）
+    const result = await runPanelQuery(a);
+    // `canPage` 由服务端判 —— 前端不要在本地再复制一份 `isProbablySelect`。
+    // 两份实现一旦漂移，会出现「服务端拒绝分页、前端却给了入口」这类不一致。
+    return { ...result, canPage: isProbablySelect(a?.sql) };
+  });
+
+  // ── 执行 .sql 文件 ─────────────────────────────────────────
   //
   // 预览与执行是**两次独立读文件**：执行时重算 sha256 与预览时给的一致才放行
   // （TOCTOU）。危险判定只在服务端做，用与 AI 闸门同一份 `lib/sql-danger.cjs`；
   // 面板只负责展示清单与确认，永远不发「我确认过了」这种无法验证的断言。
-  if (url.pathname === "/api/sql-file/preview" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const read = sqlFile.readSqlFileSync(a?.path, fs);
-      if (!read.ok) return json(res, 200, { ok: false, error: read.error });
-      const dec = sqlFile.decodeSqlFile(read.buffer);
-      if (!dec.ok) return json(res, 200, { ok: false, error: dec.error });
-      const sum = sqlFile.summarizeSqlFile(dec.text);
-      return json(res, 200, {
-        ok: true,
-        result: {
-          path: a.path,
-          size: read.buffer.length,
-          sha256: crypto.createHash("sha256").update(read.buffer).digest("hex"),
-          head: sum.head,
-          statementCount: sum.statementCount,
-          dangerous: findDangerousStatements(dec.text),
-        },
-      });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
-  if (url.pathname === "/api/sql-file/execute" && req.method === "POST") {
-    let a;
-    try {
-      a = JSON.parse(await readBody(req));
-    } catch {
-      return json(res, 200, { ok: false, error: "invalid JSON" });
-    }
-    const expected = String(a?.expectedHash ?? "").trim().toLowerCase();
-    if (!expected) {
-      return json(res, 200, { ok: false, error: "缺少 expectedHash —— 请先预览文件" });
-    }
-    // 文件校验放在 try 外面，**失败时直接返回，不进入执行包装**（不会记失败历史）
+  panelRoutes.route("POST", "/api/sql-file/preview", async ({ body: a }) => {
     const read = sqlFile.readSqlFileSync(a?.path, fs);
-    if (!read.ok) return json(res, 200, { ok: false, error: read.error });
-    const actual = crypto.createHash("sha256").update(read.buffer).digest("hex");
-    if (actual !== expected) {
-      return json(res, 200, { ok: false, error: "文件在确认之后被修改过，请重新预览" });
-    }
+    if (!read.ok) throw new Error(read.error);
     const dec = sqlFile.decodeSqlFile(read.buffer);
-    if (!dec.ok) return json(res, 200, { ok: false, error: dec.error });
+    if (!dec.ok) throw new Error(dec.error);
     const sum = sqlFile.summarizeSqlFile(dec.text);
-    try {
-      const result = await runPanelQuery({
-        connectionId: a?.connectionId,
-        database: a?.database,
-        sql: dec.text,
-        continueOnError: !!a?.continueOnError,
-        useTransaction: !!a?.useTransaction,
-        // 历史里不存整份脚本；sql 字段换成摘要（见 spec「历史记录」）
-        historySql: `-- 文件: ${path.basename(a.path)}（${read.buffer.length}，${sum.statementCount} 条语句；sha256 ${actual.slice(0, 8)}）`,
-      });
-      return json(res, 200, {
-        ok: true,
-        result: { ...result, canPage: false },
-      });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+    return {
+      path: a.path,
+      size: read.buffer.length,
+      sha256: crypto.createHash("sha256").update(read.buffer).digest("hex"),
+      head: sum.head,
+      statementCount: sum.statementCount,
+      dangerous: findDangerousStatements(dec.text),
+    };
+  });
+
+  panelRoutes.route("POST", "/api/sql-file/execute", async ({ body: a }) => {
+    const expected = String(a?.expectedHash ?? "").trim().toLowerCase();
+    if (!expected) throw new Error("缺少 expectedHash —— 请先预览文件");
+    // 文件校验**先于**执行：失败时直接抛，不进入执行包装（不会记失败历史）
+    const read = sqlFile.readSqlFileSync(a?.path, fs);
+    if (!read.ok) throw new Error(read.error);
+    const actual = crypto.createHash("sha256").update(read.buffer).digest("hex");
+    if (actual !== expected) throw new Error("文件在确认之后被修改过，请重新预览");
+    const dec = sqlFile.decodeSqlFile(read.buffer);
+    if (!dec.ok) throw new Error(dec.error);
+    const sum = sqlFile.summarizeSqlFile(dec.text);
+    const result = await runPanelQuery({
+      connectionId: a?.connectionId,
+      database: a?.database,
+      sql: dec.text,
+      continueOnError: !!a?.continueOnError,
+      useTransaction: !!a?.useTransaction,
+      // 历史里不存整份脚本；sql 字段换成摘要（见 spec「历史记录」）
+      historySql: `-- 文件: ${path.basename(a.path)}（${read.buffer.length}，${sum.statementCount} 条语句；sha256 ${actual.slice(0, 8)}）`,
+    });
+    return { ...result, canPage: false };
+  });
 
   // 面板翻页：从缓存切片，不重新查库。
   // sort / filters 是 JSON 字符串；排序过滤作用在全量缓存上，然后才切页。
-  if (url.pathname === "/api/result-page") {
-    try {
-      const cacheId = url.searchParams.get("cacheId");
-      const page = url.searchParams.get("page");
-      const pageSize = url.searchParams.get("pageSize");
-      if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
-      const view = {
-        sort: url.searchParams.get("sort"),
-        filters: url.searchParams.get("filters"),
-      };
-      return json(res, 200, { ok: true, result: pageView(cacheId, page ?? 0, pageSize ?? 200, view) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("GET", "/api/result-page", async ({ url }) => {
+    const cacheId = url.searchParams.get("cacheId");
+    const page = url.searchParams.get("page");
+    const pageSize = url.searchParams.get("pageSize");
+    if (!cacheId) throw new HttpError(400, "缺少 cacheId");
+    const view = {
+      sort: url.searchParams.get("sort"),
+      filters: url.searchParams.get("filters"),
+    };
+    return pageView(cacheId, page ?? 0, pageSize ?? 200, view);
+  });
 
   // 数据库分页（spec P0）：每页是一次新查询、下推到库，**不写缓存、不记历史**。
-  if (url.pathname === "/api/page" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const result = await TOOLS.dbx_page({
-        connectionId: a?.connectionId,
-        database: a?.database,
-        sql: a?.userSql,
-        page: a?.page,
-        pageSize: a?.pageSize,
-        sort: a?.sort,
-        filters: a?.filters,
-      });
-      return json(res, 200, { ok: true, result });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/page", async ({ body: a }) =>
+    TOOLS.dbx_page({
+      connectionId: a?.connectionId,
+      database: a?.database,
+      sql: a?.userSql,
+      page: a?.page,
+      pageSize: a?.pageSize,
+      sort: a?.sort,
+      filters: a?.filters,
+    }),
+  );
 
   // 总数（惰性）：用户点了才跑。**过滤必须一起带**（见 TOOLS.dbx_count）。
-  if (url.pathname === "/api/count" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const result = await TOOLS.dbx_count({
-        connectionId: a?.connectionId,
-        database: a?.database,
-        sql: a?.userSql,
-        filters: a?.filters,
-      });
-      return json(res, 200, { ok: true, result });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/count", async ({ body: a }) =>
+    TOOLS.dbx_count({
+      connectionId: a?.connectionId,
+      database: a?.database,
+      sql: a?.userSql,
+      filters: a?.filters,
+    }),
+  );
 
   // 图表用：**全量行**（不是一页）。与 /api/result-page 同一套排序过滤 ——
   // 「表格显示什么，图就画什么」。用当前页画图会把第 1 页冒充全量，
   // 那是最容易让人得出错误结论的一类误导。
-  if (url.pathname === "/api/result-data" && req.method === "GET") {
-    try {
-      const cacheId = url.searchParams.get("cacheId");
-      if (!cacheId) return json(res, 400, { ok: false, error: "缺少 cacheId" });
-      const hit = resultCache.get(cacheId);
-      if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
-      hit.at = Date.now();
-      const { sort, filters } = parseView({
-        sort: url.searchParams.get("sort"),
-        filters: url.searchParams.get("filters"),
-      });
-      const rows = applyQueryView(hit.rows, hit.columns, { sort, filters });
-      return json(res, 200, {
-        ok: true,
-        result: {
-          // 与 /api/result-page 同一个概念（表格结果），字段形状必须一致
-          kind: "table",
-          cacheId,
-          columns: hit.columns,
-          rows,
-          totalRows: rows.length,
-          unfilteredRows: hit.rows.length,
-          truncated: !!hit.truncated,
-        },
-      });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("GET", "/api/result-data", async ({ url }) => {
+    const cacheId = url.searchParams.get("cacheId");
+    if (!cacheId) throw new HttpError(400, "缺少 cacheId");
+    const hit = resultCache.get(cacheId);
+    if (!hit) throw new Error("结果已过期（缓存最多保留 3 份，请重新执行查询）");
+    hit.at = Date.now();
+    const { sort, filters } = parseView({
+      sort: url.searchParams.get("sort"),
+      filters: url.searchParams.get("filters"),
+    });
+    const rows = applyQueryView(hit.rows, hit.columns, { sort, filters });
+    return {
+      // 与 /api/result-page 同一个概念（表格结果），字段形状必须一致
+      kind: "table",
+      cacheId,
+      columns: hit.columns,
+      rows,
+      totalRows: rows.length,
+      unfilteredRows: hit.rows.length,
+      truncated: !!hit.truncated,
+    };
+  });
 
-  if (url.pathname === "/api/databases" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_list_databases(a);
-      return json(res, 200, { ok: true, text });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
-
-  if (url.pathname === "/api/tables" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const text = await TOOLS.dbx_list_tables(a);
-      return json(res, 200, { ok: true, text });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  // ── 元数据（连接树 / ER / 结构浏览）──────────────────────────
+  panelRoutes.route("POST", "/api/databases", async ({ body: a }) => TOOLS.dbx_list_databases(a));
+  panelRoutes.route("POST", "/api/tables", async ({ body: a }) => TOOLS.dbx_list_tables(a));
 
   // ── ER 图：整库元数据（列 + 外键 + 索引），spec D1 ──
-  if (url.pathname === "/api/er-graph" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      // SQLite 的「库」是文件（列 SQL 不按库名过滤）：别名模式下面板只知道
-      // `main` 而没有文件路径，所以**库名为空时按连接取方言**，不强求库名。
-      // MySQL / PG 的库名由面板传入；为空时列 SQL 匹配空 schema → 空图（可预期）。
-      const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
-      const { runQuery, fetchPage } = erQueryChannel(id, a?.database);
-      const { graph, reason } = await buildErGraph({ dialect, db: a?.database, runQuery, fetchPage });
-      // 方言不认识 → 列也拿不到：给一个**空但合法**的图 + partial，界面显示
-      // 「暂不支持关系提取」而不是报错。其它失败（连接不存在、列查询报错）照常 ok:false。
-      if (reason === "dialect") {
-        log(`ER 图：不支持的方言 ${JSON.stringify(dbType)}，返回空图`);
-        return json(res, 200, {
-          ok: true,
-          graph: { ...graph, error: `数据库类型 ${JSON.stringify(dbType)} 暂不支持 ER 图` },
-        });
-      }
-      return json(res, 200, { ok: true, graph });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
+  panelRoutes.route("POST", "/api/er-graph", async ({ body: a }) => {
+    // SQLite 的「库」是文件（列 SQL 不按库名过滤）：别名模式下面板只知道
+    // `main` 而没有文件路径，所以**库名为空时按连接取方言**，不强求库名。
+    // MySQL / PG 的库名由面板传入；为空时列 SQL 匹配空 schema → 空图（可预期）。
+    const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
+    const { runQuery, fetchPage } = erQueryChannel(id, a?.database);
+    const { graph, reason } = await buildErGraph({ dialect, db: a?.database, runQuery, fetchPage });
+    // 方言不认识 → 列也拿不到：给一个**空但合法**的图 + partial，界面显示
+    // 「暂不支持关系提取」而不是报错。其它失败（连接不存在、列查询报错）照常失败。
+    if (reason === "dialect") {
+      log(`ER 图：不支持的方言 ${JSON.stringify(dbType)}，返回空图`);
+      return { graph: { ...graph, error: `数据库类型 ${JSON.stringify(dbType)} 暂不支持 ER 图` } };
     }
-  }
+    return { graph };
+  });
 
   // ── 对象列表：表与视图 / 例程 / 触发器，三组独立降级（spec 结构浏览）──
-  if (url.pathname === "/api/objects" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
-      const groups = await buildObjectGroups({
-        connectionId: id,
-        database: a?.database,
-        dialect,
-        dbType,
-        table: a?.table,
-      });
-      // 整请求 ok:true：组级失败在各组里报告。界面据此逐组显示，一棵失败不拖垮全树。
-      return json(res, 200, { ok: true, groups });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/objects", async ({ body: a }) => {
+    const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
+    const groups = await buildObjectGroups({
+      connectionId: id,
+      database: a?.database,
+      dialect,
+      dbType,
+      table: a?.table,
+    });
+    // 整请求成功：组级失败在各组里报告。界面据此逐组显示，一棵失败不拖垮全树。
+    return { groups };
+  });
 
   // ── 单表结构：三条单表 SQL 串行取全 → 装配（任一条失败即整份失败）──
-  if (url.pathname === "/api/table-detail" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      if (!a?.table) throw new Error("table 必填");
-      const { id, dialect } = await connectionDialect(a.connectionId);
-      const detail = await buildTableStructure({
-        connectionId: id,
-        database: a.database,
-        dialect,
-        table: String(a.table),
-      });
-      return json(res, 200, { ok: true, detail });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/table-detail", async ({ body: a }) => {
+    if (!a?.table) throw new Error("table 必填");
+    const { id, dialect } = await connectionDialect(a.connectionId);
+    const detail = await buildTableStructure({
+      connectionId: id,
+      database: a.database,
+      dialect,
+      table: String(a.table),
+    });
+    return { detail };
+  });
 
   // ── 对象源码：表的 DDL / 视图 / 例程 / 触发器的定义 ──
-  if (url.pathname === "/api/object-source" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const ctx = await connectionDialect(a?.connectionId);
-      const src = await readObjectSource(
-        {
-          connectionId: ctx.id,
-          database: a?.database,
-          kind: a?.kind,
-          name: a?.name,
-          objectType: a?.objectType,
-          signature: a?.signature,
-        },
-        ctx,
-      );
-      // ⚠️ 必须包在 `result` 里：面板的 client.ts 把顶层 `text` 当成
-      // 「整个载荷就是这个字符串」（那是给 /api/databases 之类的纯文本端点用的），
-      // 直接摊开 `{ ok, text, language }` 会让弹窗收到一个 string、
-      // 再读 .text 得到 undefined（用户实测：DDL 弹窗报「没有返回源码文本」）。
-      return json(res, 200, { ok: true, result: src });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/object-source", async ({ body: a }) => {
+    const ctx = await connectionDialect(a?.connectionId);
+    // ⚠️ 载荷必须是对象（含 text/language），不能是裸字符串 —— 否则弹窗读 .text
+    // 得到 undefined（0.10.1 修的那次）。
+    return readObjectSource(
+      {
+        connectionId: ctx.id,
+        database: a?.database,
+        kind: a?.kind,
+        name: a?.name,
+        objectType: a?.objectType,
+        signature: a?.signature,
+      },
+      ctx,
+    );
+  });
 
   // ── 结构对比：两侧元数据 → 差异（spec D1~D8）──
-  if (url.pathname === "/api/schema-diff" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const left = await resolveDiffSide(a?.left, "左");
-      const right = await resolveDiffSide(a?.right, "右");
-      const pair = schemaDiff.checkPair(left, right);
-      if (!pair.ok) throw new Error(pair.error);
-      const diff = await buildSchemaDiff({ left, right, channelOf: erQueryChannel });
-      return json(res, 200, { ok: true, diff });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/schema-diff", async ({ body: a }) => {
+    const left = await resolveDiffSide(a?.left, "左");
+    const right = await resolveDiffSide(a?.right, "右");
+    const pair = schemaDiff.checkPair(left, right);
+    if (!pair.ok) throw new Error(pair.error);
+    return { diff: await buildSchemaDiff({ left, right, channelOf: erQueryChannel }) };
+  });
 
   // ── 结构同步预览：生成 plan，不写库（spec P0 / D2）──
-  if (url.pathname === "/api/schema-sync/preview" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const { plan } = await buildSchemaSyncPlan(a || {});
-      return json(res, 200, { ok: true, plan });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/schema-sync/preview", async ({ body: a }) => {
+    const { plan } = await buildSchemaSyncPlan(a || {});
+    return { plan };
+  });
 
   // ── 结构同步执行：重新生成 plan + 逐条 + 遇错即停（D5）──
-  if (url.pathname === "/api/schema-sync/execute" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      return json(res, 200, { ok: true, ...(await executeSchemaSync(a || {})) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/schema-sync/execute", async ({ body: a }) =>
+    executeSchemaSync(a || {}),
+  );
 
   // ── 执行计划：校验 → 方言 → 发 EXPLAIN → 解析成统一树（spec D6）──
-  if (url.pathname === "/api/explain" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      return json(res, 200, { ok: true, plan: await buildExplain(a || {}) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/explain", async ({ body: a }) => ({
+    plan: await buildExplain(a || {}),
+  }));
 
   // ── 表结构（决定「这张表能不能改」）──
-  if (url.pathname === "/api/table-schema" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      return json(res, 200, { ok: true, schema: await tableSchema(a) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/table-schema", async ({ body: a }) => ({
+    schema: await tableSchema(a),
+  }));
 
   // ── 变更预览：生成 SQL，不执行 ──
-  if (url.pathname === "/api/mutate/preview" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const plan = await buildMutation(a);
-      return json(res, 200, { ok: true, preview: { sql: plan.sql, statements: plan.statements } });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/mutate/preview", async ({ body: a }) => {
+    const plan = await buildMutation(a);
+    return { preview: { sql: plan.sql, statements: plan.statements } };
+  });
 
   // ── 变更执行：与预览共用 buildMutation，SQL 文本必然一致 ──
-  if (url.pathname === "/api/mutate" && req.method === "POST") {
-    try {
-      const a = JSON.parse(await readBody(req));
-      const plan = await buildMutation(a);
-      return json(res, 200, { ok: true, result: await executeMutation(a, plan) });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/mutate", async ({ body: a }) => {
+    const plan = await buildMutation(a);
+    return executeMutation(a, plan);
+  });
 
   // ── 导入预览：解析 + 映射 + 转换 + 生成 SQL，不写库（spec P3）──
-  if (url.pathname === "/api/import/preview" && req.method === "POST") {
-    try {
-      const raw = await readBodyLoose(req, IMPORT_BODY_LIMIT);
-      if (raw.tooLarge) {
-        return json(res, 200, {
-          ok: true,
-          preview: {
-            headers: [], mapping: [], unmappedFileColumns: [], missingRequired: [],
-            sampleRows: [], totalRows: 0, failures: [],
-            canExecute: false,
-            blockingReason: `文件超过 ${fmtBytes(IMPORT_MAX_BYTES)} 上限，请拆成多个文件分别导入。`,
-            statementCount: 0, scriptBytes: 0,
-          },
-        });
-      }
-      const a = JSON.parse(raw.text);
-      const p = await planImport(a);
-      return json(res, 200, {
-        ok: true,
-        preview: {
-          headers: p.headers,
-          mapping: p.mapping,
-          unmappedFileColumns: p.unmappedFileColumns,
-          missingRequired: p.missingRequired,
-          sampleRows: p.sampleRows,
-          totalRows: p.totalRows,
-          failures: p.failures,
-          parseErrors: p.parseErrors,
-          canExecute: p.canExecute,
-          ...(p.blockingReason ? { blockingReason: p.blockingReason } : {}),
-          statementCount: p.statementCount,
-          scriptBytes: p.scriptBytes,
-          // 规格 P3 第 3 步要求「生成 SQL 并预览」。给**前几条**而不是整个脚本：
-          // 完整的可能有几 MB，用户看不完，还白占带宽。
-          sqlPreview: p.statements.slice(0, IMPORT_SQL_PREVIEW).join("\n"),
-        },
-      });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("POST", "/api/import/preview", async ({ body: a }) => {
+    const p = await planImport(a);
+    return {
+      preview: {
+        headers: p.headers,
+        mapping: p.mapping,
+        unmappedFileColumns: p.unmappedFileColumns,
+        missingRequired: p.missingRequired,
+        sampleRows: p.sampleRows,
+        totalRows: p.totalRows,
+        failures: p.failures,
+        parseErrors: p.parseErrors,
+        canExecute: p.canExecute,
+        ...(p.blockingReason ? { blockingReason: p.blockingReason } : {}),
+        statementCount: p.statementCount,
+        scriptBytes: p.scriptBytes,
+        // 规格 P3 第 3 步要求「生成 SQL 并预览」。给**前几条**而不是整个脚本：
+        // 完整的可能有几 MB，用户看不完，还白占带宽。
+        sqlPreview: p.statements.slice(0, IMPORT_SQL_PREVIEW).join("\n"),
+      },
+    };
+  }, { bodyLimit: IMPORT_BODY_LIMIT });
 
   // ── 导入执行：**重新解析**（不信前端回传的转换结果）+ 一次事务（D6）──
-  if (url.pathname === "/api/import/execute" && req.method === "POST") {
-    try {
-      const raw = await readBodyLoose(req, IMPORT_BODY_LIMIT);
-      if (raw.tooLarge) {
-        return json(res, 200, { ok: false, error: `文件超过 ${fmtBytes(IMPORT_MAX_BYTES)} 上限，请拆成多个文件分别导入。` });
-      }
-      const a = JSON.parse(raw.text);
-      const p = await planImport(a);
-      if (!p.canExecute) {
-        // 与预览同一套判定：不放过「预览说不行、执行却照做」这条缝
-        return json(res, 200, { ok: false, error: p.blockingReason || "导入被拒绝" });
-      }
-      if (p.statementCount === 0) return json(res, 200, { ok: false, error: "文件里没有可导入的数据行" });
-      const { id, dialect } = await connectionDialect(a.connectionId);
-      const result = await executeMutation(
-        { database: a.database },
-        { id, dialect, statements: [], sql: p.sql },
-      );
-      return json(res, 200, { ok: true, affectedRows: result.affectedRows, elapsedMs: result.elapsedMs });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
+  panelRoutes.route("POST", "/api/import/execute", async ({ body: a }) => {
+    const p = await planImport(a);
+    if (!p.canExecute) {
+      // 与预览同一套判定：不放过「预览说不行、执行却照做」这条缝
+      throw new Error(p.blockingReason || "导入被拒绝");
     }
-  }
+    if (p.statementCount === 0) throw new Error("文件里没有可导入的数据行");
+    const { id, dialect } = await connectionDialect(a.connectionId);
+    const result = await executeMutation(
+      { database: a.database },
+      { id, dialect, statements: [], sql: p.sql },
+    );
+    return { affectedRows: result.affectedRows, elapsedMs: result.elapsedMs };
+  }, { bodyLimit: IMPORT_BODY_LIMIT });
 
   // ── 查询历史：最近的在前 ──
-  if (url.pathname === "/api/history" && req.method === "GET") {
-    return json(res, 200, { ok: true, history: readHistory() });
-  }
-  if (url.pathname === "/api/history" && req.method === "DELETE") {
-    try {
-      await withHistoryLock(async () => writeHistory([]));
-      return json(res, 200, { ok: true });
-    } catch (e) {
-      return json(res, 200, { ok: false, error: String(e?.message || e) });
-    }
-  }
+  panelRoutes.route("GET", "/api/history", async () => ({ history: readHistory() }));
+  panelRoutes.route("DELETE", "/api/history", async () => {
+    await withHistoryLock(async () => writeHistory([]));
+    return null;
+  });
 
   // ── 导出：从结果缓存取**全部行**（不受分页影响）──
-  if (url.pathname === "/api/export" && req.method === "GET") {
+  // raw：响应是文件，没有 JSON 信封；错误也用 jsonUtf8 写（与原先一致）。
+  panelRoutes.route("GET", "/api/export", async ({ res, url }) => {
     const cacheId = url.searchParams.get("cacheId");
     const format = String(url.searchParams.get("format") || "").toLowerCase();
     const table = url.searchParams.get("table") || "query";
@@ -3749,10 +3493,98 @@ async function handle(req, res) {
     } catch (e) {
       return jsonUtf8(res, 400, { ok: false, error: String(e?.message || e) });
     }
+  }, { raw: true });
+}
+
+/**
+ * 读请求体。超限**不销毁连接**，返回 `{ tooLarge: true }` —— 让 dispatch 用
+ * 业务失败（HTTP 200 + 人话）告诉用户，而不是 "socket hang up"。
+ */
+function readBodyWithLimit(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on("data", (c) => {
+      if (done) return;
+      size += c.length;
+      if (size > limit) { done = true; resolve({ tooLarge: true }); req.resume(); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => { if (!done) { done = true; resolve({ text: Buffer.concat(chunks).toString("utf8") }); } });
+    req.on("error", (e) => { if (!done) { done = true; reject(e); } });
+  });
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, "http://localhost");
+  if (req.method === "OPTIONS") return json(res, 204, {});
+
+  // ── 宿主调用 AI 工具（跨仓契约，**不走**面板路由表）──
+  //
+  // 宿主 mcpBridge 读的是 `data.text`，并把整个对象 JSON.stringify 给模型。
+  // 它是 GUI 仓与插件之间的协议，不跟着面板信封变动（spec Q2）。
+  if (url.pathname === "/__mcp" && req.method === "POST") {
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const fn = TOOLS[payload?.tool];
+    if (!fn) return json(res, 404, { ok: false, error: `unknown tool: ${payload?.tool}` });
+    try {
+      // 唯一接缝：闸门在调用 TOOLS 之前（见 guardAiToolCall 注释）。
+      // `host` 是给宿主的动作（例如"把审批面板弹出来"）—— 无论 ok 与否都要带出去：
+      // 待审批（ok:false）恰恰是最需要弹面板的时候。
+      const guard = await guardAiToolCall(payload.tool, payload.args || {});
+      if (!guard.ok) {
+        return json(res, 200, {
+          ok: false,
+          error: guard.error,
+          ...(guard.host ? { host: guard.host } : {}),
+        });
+      }
+      const text = await fn(payload.args || {});
+      return json(res, 200, { ok: true, text });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
   }
 
-  return json(res, 404, { ok: false, error: "not found" });
+  // ── 面板 API：路由表 ──
+  const hit = panelRoutes.match(req.method, url.pathname);
+  // 未命中走原来的 404 文案（方法不匹配也一样 —— 与改造前行为一致）
+  if (!hit || !hit.handler) return json(res, 404, { ok: false, error: "not found" });
+
+  if (hit.route.raw) {
+    // raw 路由自己写响应，dispatch 不做任何包装
+    await hit.handler({ req, res, url, params: hit.params });
+    return;
+  }
+
+  // 读体（GET 不读）。超限 → 业务失败，给一句人话而不是断连接。
+  let body = null;
+  if (req.method !== "GET") {
+    const raw = await readBodyWithLimit(req, hit.route.bodyLimit);
+    if (raw.tooLarge) {
+      return json(res, 200, { ok: false, error: `请求体超过 ${fmtBytes(hit.route.bodyLimit)} 上限` });
+    }
+    try {
+      body = raw.text.trim() === "" ? null : JSON.parse(raw.text);
+    } catch {
+      return json(res, 400, { ok: false, error: "invalid JSON" });
+    }
+  }
+
+  try {
+    const payload = await hit.handler({ req, res, url, body, params: hit.params });
+    return json(res, 200, { ok: true, result: payload });
+  } catch (e) {
+    if (e instanceof HttpError) {
+      return json(res, e.status, e.code ? { ok: false, error: e.message, code: e.code } : { ok: false, error: e.message });
+    }
+    return json(res, 200, { ok: false, error: String(e?.message || e) });
+  }
 }
+
+registerPanelRoutes();
 
 // 首次启动创建默认策略文件（<DATA_DIR>/ai-safety.json）
 ensureAiPolicyFile();

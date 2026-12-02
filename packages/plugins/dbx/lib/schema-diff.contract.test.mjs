@@ -248,7 +248,7 @@ test("真实 /api/schema-diff 响应逐字段符合 ui/src/types/diff.ts", async
     assert.equal(res.ok, true, res.error);
 
     // 先确认夹具真的造出了三层差异 —— 否则形状校验等于什么都没验
-    const d = res.diff;
+    const d = res.result.diff;
     assert.ok(d.tables.some((t) => t.status === "onlyLeft"), "夹具应有仅在左的表");
     assert.ok(d.tables.some((t) => t.status === "onlyRight"), "夹具应有仅在右的表");
     const users = d.tables.find((t) => t.name === "users");

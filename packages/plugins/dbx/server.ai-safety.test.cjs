@@ -26,6 +26,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   mcp,
   addSqliteSource,
 } = require("./test-helpers.cjs");
@@ -50,8 +51,7 @@ function tableExists(dbPath, name) {
 async function waitPending(port, needle, ms = 5000) {
   const deadline = Date.now() + ms;
   for (;;) {
-    const r = await request(port, "GET", "/api/ai-approvals");
-    assert.equal(r.ok, true, r.error);
+    const r = await call(port, "GET", "/api/ai-approvals");
     const hit = (Array.isArray(r.items) ? r.items : []).find((it) => String(it.detail).includes(needle));
     if (hit) return hit;
     if (Date.now() > deadline) throw new Error(`等待审批项超时（期望包含 ${needle}）`);
@@ -67,14 +67,12 @@ async function waitPending(port, needle, ms = 5000) {
  * 测试夹具自己的缺陷，会让「两档一起设」的用例悄悄测错前提。
  */
 async function setTiers(port, connectionId, patch) {
-  const cur = await request(port, "GET", "/api/ai-safety");
-  assert.equal(cur.ok, true, cur.error);
+  const cur = await call(port, "GET", "/api/ai-safety");
   const policy = { version: 1, default: { ...cur.default }, connections: {} };
   for (const c of cur.connections) {
     if (c.id === connectionId) policy.connections[c.id] = { ...c.policy, ...patch };
   }
-  const put = await request(port, "PUT", "/api/ai-safety", policy);
-  assert.equal(put.ok, true, put.error);
+  await call(port, "PUT", "/api/ai-safety", policy);
 }
 
 describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => {
@@ -132,10 +130,9 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
 
     const item = await waitPending(server.port, "DROP TABLE t");
     assert.match(item.detail, /DROP TABLE t/);
-    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, {
+    await call(server.port, "POST", `/api/ai-approvals/${item.id}`, {
       action: "allow_once",
     });
-    assert.equal(resolved.ok, true, resolved.error);
 
     const retry = await mcp(server.port, "dbx_query", { connectionId, sql: "DROP TABLE t" });
     assert.equal(retry.ok, true, retry.error);
@@ -155,13 +152,12 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.equal(first.ok, false);
     assert.match(first.error, /AI_APPROVAL_PENDING/);
     const item = await waitPending(server.port, "t_denied");
-    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
-    assert.equal(resolved.ok, true, resolved.error);
+    await call(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
 
     const retry = await mcp(server.port, "dbx_query", { connectionId, sql });
     assert.equal(retry.ok, false, "拒绝后不应执行");
     assert.match(retry.error, /AI_APPROVAL_DENIED/);
-    const list = await request(server.port, "GET", "/api/ai-approvals");
+    const list = await call(server.port, "GET", "/api/ai-approvals");
     // 只看**这条命令**：别的用例留下的待批项可能还在列表里（45s 才过期）
     assert.equal(
       (list.items ?? []).filter((it) => String(it.detail).includes("t_denied")).length,
@@ -186,7 +182,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.equal(r.ok, false);
     assert.match(r.error, /AI_APPROVAL_DENIED/);
     assert.match(r.error, /拒绝/);
-    const list = await request(server.port, "GET", "/api/ai-approvals");
+    const list = await call(server.port, "GET", "/api/ai-approvals");
     assert.equal(
       (list.items ?? []).filter((it) => String(it.detail).includes("t_deny")).length,
       0,
@@ -221,14 +217,12 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.equal(bad.ok, false, "非法 action 应被拒");
     assert.equal(fs.readFileSync(policyFile, "utf8"), before, "非法写入不应落盘");
 
-    const good = await request(server.port, "PUT", "/api/ai-safety", {
+    await call(server.port, "PUT", "/api/ai-safety", {
       version: 1,
       default: { read: "allow", write: "allow", danger: "allow" },
       connections: {},
     });
-    assert.equal(good.ok, true, good.error);
-    const got = await request(server.port, "GET", "/api/ai-safety");
-    assert.equal(got.ok, true, got.error);
+    const got = await call(server.port, "GET", "/api/ai-safety");
     assert.equal(got.default.danger, "allow", "合法写入应能读回");
   });
 
@@ -252,8 +246,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.match(first.error, /AI_APPROVAL_PENDING/);
     const item = await waitPending(server.port, "UPDATE t SET");
     assert.equal(item.tier, "write", "审批项应记录 write 档");
-    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
-    assert.equal(resolved.ok, true, resolved.error);
+    await call(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
     // 策略已改成 allow → 重试直接执行（不需要许可）
     const r = await mcp(server.port, "dbx_query", { connectionId, sql: "UPDATE t SET name='x' WHERE id=1" });
     assert.equal(r.ok, true, r.error);
@@ -278,8 +271,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     assert.match(item.detail, /DROP TABLE t_batch/, "detail 应包含危险语句");
 
     assert.equal(tableExists(fixture.dbPath, "t"), true, "排队时表不应被删");
-    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
-    assert.equal(resolved.ok, true, resolved.error);
+    await call(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "deny" });
 
     const retry = await mcp(server.port, "dbx_query_batch", { connectionId, statements });
     assert.equal(retry.ok, false, "拒绝后不应执行");
@@ -317,8 +309,7 @@ describe("server.cjs AI 安全闸门（ticket 02）", { concurrency: 1 }, () => 
     const first = await mcp(server.port, "dbx_query", { connectionId, sql });
     assert.match(first.error, /AI_APPROVAL_PENDING/);
     const item = await waitPending(server.port, "DROP TABLE t");
-    const resolved = await request(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
-    assert.equal(resolved.ok, true, resolved.error);
+    await call(server.port, "POST", `/api/ai-approvals/${item.id}`, { action: "allow_always" });
 
     const policy = JSON.parse(fs.readFileSync(path.join(dataDir, "ai-safety.json"), "utf8"));
     assert.equal(policy.connections[connectionId]?.danger, "allow", "总是允许应按连接写 danger=allow");
