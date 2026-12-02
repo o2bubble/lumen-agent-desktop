@@ -10,6 +10,7 @@ export function csvField(v: unknown): string;
 export function toCsv(columns: Col[], rows: unknown[][]): string;
 export function toPlainValue(v: unknown): string;
 export function toJson(columns: Col[], rows: unknown[][]): string;
+export function toMarkdown(columns: Col[], rows: unknown[][]): string;
 export function toSqlInsert(args: {
   table: string;
   dialect: Dialect;
