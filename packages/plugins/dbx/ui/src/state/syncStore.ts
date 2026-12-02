@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { post } from "../api/client";
-import { createRequestGuard } from "../lib/connection-tree.cjs";
+import { createAsyncResource, createRequestGuard } from "../lib/async-state.cjs";
 import type { SyncParams, SyncPlan, SyncResult } from "../types/sync";
 
 /**
@@ -39,7 +39,23 @@ interface SyncState {
   reset(): void;
 }
 
+// 预览与执行**共用一个守卫**（改造前就是）：开始执行时，在途的预览响应作废。
 const guard = createRequestGuard();
+
+const previewResource = createAsyncResource<SyncPlan>({
+  guard,
+  status: "previewStatus",
+  error: "previewError",
+  value: "plan",
+});
+
+const execResource = createAsyncResource<SyncResult>({
+  guard,
+  status: "execStatus",
+  error: "execError",
+  value: "result",
+  busyStatus: "running",
+});
 
 function toPayload(p: SyncParamsInput): SyncParams {
   return {
@@ -47,10 +63,6 @@ function toPayload(p: SyncParamsInput): SyncParams {
     left: { connectionId: p.left.connectionId, database: p.left.database },
     right: { connectionId: p.right.connectionId, database: p.right.database },
   };
-}
-
-function msg(e: unknown): string {
-  return (e as Error)?.message || String(e);
 }
 
 export const useSyncStore = create<SyncState>((set) => ({
@@ -63,45 +75,41 @@ export const useSyncStore = create<SyncState>((set) => ({
   execError: null,
 
   async loadPreview(params) {
-    const token = guard.next();
-    set({ previewStatus: "loading", previewError: null, plan: null });
-    try {
-      // 端点的成功形状是「字段放顶层」：{ ok:true, plan } → 解包后就是整个 body
-      const res = await post<{ plan?: SyncPlan }>("/api/schema-sync/preview", toPayload(params));
-      if (!guard.isCurrent(token)) return;
-      const plan = res?.plan;
-      if (!plan || !Array.isArray(plan.statements)) {
-        throw new Error("预览端点没有返回同步计划");
-      }
-      set({ previewStatus: "done", previewError: null, plan });
-    } catch (e) {
-      if (!guard.isCurrent(token)) return;
-      set({ previewStatus: "error", previewError: msg(e), plan: null });
-    }
+    await previewResource.load(
+      set,
+      async () => {
+        // 端点的成功形状是「字段放顶层」：{ ok:true, plan } → 解包后就是整个 body
+        const res = await post<{ plan?: SyncPlan }>("/api/schema-sync/preview", toPayload(params));
+        const plan = res?.plan;
+        if (!plan || !Array.isArray(plan.statements)) {
+          throw new Error("预览端点没有返回同步计划");
+        }
+        return plan;
+      },
+      // 与改造前一致：换参数重新预览时先清掉旧计划
+      { start: { plan: null } },
+    );
   },
 
   async execute(params) {
-    const token = guard.next();
-    set({ execStatus: "running", result: null, execError: null });
-    try {
-      // 服务端回的是 `{ ok, result: SyncResult }`，client.ts 见到顶层 result 就把它
-      // **解包**返回 —— 这里拿到的已经是 SyncResult 本身。早先写成 `res.result`
-      // 等于在解包后的对象上再找一次 result：恒为 undefined，执行永远报
-      // 「没有返回结果」（与 object-source 那次是同一类解包错位）。
-      const result = await post<SyncResult>("/api/schema-sync/execute", {
-        ...toPayload(params),
-        // 后端硬校验：没有 true 直接报错。真正确认由 UI 的勾选框负责。
-        confirmed: true,
-      });
-      if (!guard.isCurrent(token)) return;
-      if (!result || !Array.isArray(result.executed)) {
-        throw new Error("执行端点没有返回结果");
-      }
-      set({ execStatus: "done", result, execError: null });
-    } catch (e) {
-      if (!guard.isCurrent(token)) return;
-      set({ execStatus: "error", execError: msg(e), result: null });
-    }
+    await execResource.load(
+      set,
+      async () => {
+        // 服务端回的是 `{ ok, result: SyncResult }`，client.ts 见到顶层 result 就把它
+        // **解包**返回 —— 这里拿到的已经是 SyncResult 本身。早先写成 `res.result`
+        // 等于在解包后的对象上再找一次 result：恒为 undefined，执行永远报
+        // 「没有返回结果」（与 object-source 那次是同一类解包错位）。
+        const result = await post<SyncResult>("/api/schema-sync/execute", {
+          ...toPayload(params),
+          // 后端硬校验：没有 true 直接报错。真正确认由 UI 的勾选框负责。
+          confirmed: true,
+        });
+        if (!result || !Array.isArray(result.executed)) {
+          throw new Error("执行端点没有返回结果");
+        }
+        return result;
+      },
+    );
   },
 
   reset() {

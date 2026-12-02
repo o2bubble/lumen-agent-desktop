@@ -8,7 +8,7 @@
 // zustand store 里测不了这条（要引 React/宿主端口），所以逻辑放在这里，
 // store 只负责把它接到自己的 `set` 上。
 
-const { createRequestGuard } = require("./connection-tree.cjs");
+const { createRequestGuard } = require("./async-state.cjs");
 
 const PENDING_PATH = "/api/ai-approvals";
 
