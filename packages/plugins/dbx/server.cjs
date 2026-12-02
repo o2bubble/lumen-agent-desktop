@@ -41,6 +41,7 @@ const {
   MAX_CHANGES,
 } = require("./lib/sql-escape.cjs");
 const aiSafety = require("./lib/ai-safety.cjs");
+const enginePolicy = require("./lib/engine-policy.cjs");
 const dataDirLib = require("./lib/data-dir.cjs");
 
 const PLUGIN_ROOT = __dirname;
@@ -201,15 +202,12 @@ function ensureWritePolicy() {
     const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
     if (row && row.settings_json) {
       const parsed = JSON.parse(row.settings_json);
-      if (parsed && parsed.mcp_access_policy) return;   // 已有策略，尊重它
+      // 已有策略，尊重它 —— 用户通过「AI 引擎权限」设了 read 后，
+      // 下次启动这里直接返回，绝不写回 full（ticket 03 的保证）。
+      if (parsed && parsed.mcp_access_policy) return;
     }
-    const policy = {
-      version: 2,
-      defaultAccess: "full",
-      visibility: "all",
-      rules: [],
-      pluginToolsMode: "auto",
-    };
+    // 默认对象只在 lib/engine-policy.cjs 定义一份，UI 补全时用的是同一份
+    const policy = enginePolicy.defaultAccessPolicy();
     db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)")
       .run(JSON.stringify({ mcp_access_policy: policy }));
     log("已写入默认访问策略（允许写）");
@@ -220,6 +218,52 @@ function ensureWritePolicy() {
     return false;
   } finally {
     try { db?.close(); } catch { /* 已经关了 */ }
+  }
+}
+
+// ── 引擎访问策略读写（ticket 03；纯逻辑在 lib/engine-policy.cjs）─────
+
+/** 读 `app_settings.settings_json` 原文；库/行不存在 → null（交给纯逻辑回落 full）。 */
+function readEngineSettingsJson() {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  let db = null;
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+    return row?.settings_json ?? null;
+  } catch {
+    // 引擎还没建库（首次运行）/ 没有表 → 按「没设置过」处理
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* 已经关了 */ }
+  }
+}
+
+/** 引擎当前档位（none/read/write/full）。 */
+function readEngineDefaultAccess() {
+  return enginePolicy.readDefaultAccess(readEngineSettingsJson());
+}
+
+/**
+ * 写档位：只改 `mcp_access_policy.defaultAccess`，其余原样回写。
+ *
+ * 读-改-写在同一个连接里做；首次运行引擎还没建库时先建表（与
+ * ensureWritePolicy 同形状），因为用户也可能先打开设置页再连库。
+ * 写失败就抛 —— 端点据此返回错误，绝不假装保存成功。
+ */
+function writeEngineDefaultAccess(level) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, settings_json TEXT)`);
+    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+    const nextJson = enginePolicy.withDefaultAccess(row?.settings_json ?? null, level);
+    db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)").run(nextJson);
+  } finally {
+    try { db.close(); } catch { /* 已经关了 */ }
   }
 }
 
@@ -251,6 +295,7 @@ class DbxClient {
     this.nextId = 0;
     this.ready = null;
     this.ensuredPolicy = false;   // 每次 launch 最多写/检查一次策略（见 _start）
+    this.policyManaged = false;   // 用户经界面设过档位（ticket 03）：首启补写让位
   }
 
   /** 启动并握手。重复调用复用同一个 Promise。 */
@@ -321,7 +366,10 @@ class DbxClient {
     //   · 写成功 → 锁存，重启一次；此后不再重复重启
     //   · 写失败（引擎还没建库等）→ 不锁存，下次握手仍可重试
     // 顺序很重要：先置位再调用的写法会让「一次失败」永久放弃写策略。
-    if (!this.ensuredPolicy && ensureWritePolicy()) {
+    //
+    // ticket 03：用户经界面改过档位后（this.policyManaged）就不再走这一步 ——
+    // 用户设定的档位就是最终状态，不因为「顺便启动引擎」而被改写/重启。
+    if (!this.ensuredPolicy && !this.policyManaged && ensureWritePolicy()) {
       this.ensuredPolicy = true;
       // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
       log("访问策略已更新，重启引擎使其生效");
@@ -2944,6 +2992,52 @@ async function handle(req, res) {
         })),
       });
     } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  // ── 引擎访问策略（ticket 03）──
+  if (url.pathname === "/api/engine-policy" && req.method === "GET") {
+    try {
+      return json(res, 200, {
+        ok: true,
+        result: {
+          defaultAccess: readEngineDefaultAccess(),
+          // 插件自己的审批策略：两层关系要在界面上一起解释
+          pluginPolicy: readAiPolicy().default,
+        },
+      });
+    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  if (url.pathname === "/api/engine-policy" && req.method === "PUT") {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const level = body?.defaultAccess;
+    if (!enginePolicy.validateLevel(level)) {
+      return json(res, 400, {
+        ok: false,
+        error: `defaultAccess 只能是 ${enginePolicy.LEVELS.join(" / ")}，收到 ${JSON.stringify(level)}`,
+      });
+    }
+    try {
+      writeEngineDefaultAccess(level);
+    } catch (e) {
+      return json(res, 200, { ok: false, error: `写入引擎策略失败：${e?.message || e}` });
+    }
+    // 引擎只在启动时读策略 → 必须重启。stop() 后下一次调用自动 start()。
+    dbx.policyManaged = true;
+    dbx.stop();
+    // 等引擎起来再回（用户点「保存」后马上看到「已重启」）；起不来如实报错，
+    // 档位已经落库，用户可重试。
+    try {
+      await dbx.start();
+      return json(res, 200, { ok: true, result: { restarted: true } });
+    } catch (e) {
+      return json(res, 200, {
+        ok: false,
+        result: { restarted: false },
+        error: `档位已保存，但引擎重启失败：${e?.message || e}`,
+      });
+    }
   }
 
   if (url.pathname === "/api/ai-safety" && req.method === "PUT") {
