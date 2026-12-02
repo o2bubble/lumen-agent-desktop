@@ -19,8 +19,11 @@ export interface ImportTarget {
   table: string;
 }
 
-/** 按文件后缀判格式（csv / json），不认的返回 null。 */
-export function formatOfFile(name: string): "csv" | "json" | null;
+/** 按文件后缀判格式（csv / json / xlsx），不认的返回 null。 */
+export function formatOfFile(name: string): "csv" | "json" | "xlsx" | null;
+
+/** 发给后端的 format：xlsx 在面板里已转成 JSON 文本，统一按 json 发。 */
+export function uploadFormat(fmt: "csv" | "json" | "xlsx"): "csv" | "json";
 
 /** 「导入数据」按钮的禁用原因；null = 可用。 */
 export function importDisabledReason(target: ImportTarget | null): string | null;

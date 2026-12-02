@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { formatOfFile, importDisabledReason, sampleHeaders, failureRowLines } = require("./import-ui.cjs");
+const { formatOfFile, uploadFormat, importDisabledReason, sampleHeaders, failureRowLines } = require("./import-ui.cjs");
 
 test("formatOfFile：.csv → csv（不区分大小写）", () => {
   assert.equal(formatOfFile("data.csv"), "csv");
@@ -25,12 +25,24 @@ test("formatOfFile：.json → json", () => {
   assert.equal(formatOfFile("DATA.Json"), "json");
 });
 
+test("formatOfFile：.xlsx → xlsx（不区分大小写）", () => {
+  assert.equal(formatOfFile("book.xlsx"), "xlsx");
+  assert.equal(formatOfFile("BOOK.XLSX"), "xlsx");
+  // 老格式 .xls 不支持（SheetJS 能读，但票据只要求 .xlsx；不悄悄认）
+  assert.equal(formatOfFile("book.xls"), null);
+});
+
 test("formatOfFile：别的后缀 / 无后缀 → null（不是内容嗅探）", () => {
-  assert.equal(formatOfFile("data.xlsx"), null);
   assert.equal(formatOfFile("data.txt"), null);
   assert.equal(formatOfFile("data"), null);
   // 名字里带 csv 但不是 .csv 后缀 —— 不认
   assert.equal(formatOfFile("csv.json.bak"), null);
+});
+
+test("uploadFormat：xlsx 已转成 JSON 文本 → 发给后端时是 json", () => {
+  assert.equal(uploadFormat("xlsx"), "json");
+  assert.equal(uploadFormat("csv"), "csv");
+  assert.equal(uploadFormat("json"), "json");
 });
 
 test("importDisabledReason：手写 SQL（无 target）→ 给出原因", () => {
