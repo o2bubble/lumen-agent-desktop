@@ -149,6 +149,17 @@ describe("server.cjs SSH 隧道端点（ticket 01）", () => {
     assert.equal((await get({ connectionId })).result.tunnel, null);
   });
 
+  // 票据约定的关法（`{ enabled: false }`）当初没实现：它会落进「启用」分支
+  // 去校验空 host，报错且关不掉（真机验收踩到）。两种写法现在都认。
+  test("set：enabled:false 也能清空（与 layer:null 等价）", async () => {
+    assert.equal((await set(valid())).ok, true, "先启用");
+    assert.equal((await get({ connectionId })).result.tunnel?.host, valid().host);
+    const off = await set({ connectionId, enabled: false });
+    assert.equal(off.ok, true, JSON.stringify(off));
+    assert.deepEqual(readConfig(dataDir, connectionId).transport_layers, []);
+    assert.equal((await get({ connectionId })).result.tunnel, null);
+  });
+
   test("set：未知连接 → ok:false", async () => {
     const r = await set({ ...valid(), connectionId: "00000000-0000-0000-0000-000000000000" });
     assert.equal(r.ok, false);

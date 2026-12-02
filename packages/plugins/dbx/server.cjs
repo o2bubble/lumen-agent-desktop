@@ -3222,10 +3222,15 @@ async function handle(req, res) {
     try {
       await dbx.start();   // 确保 dbx.db 存在（首次运行时引擎才建库）
 
-      // layer:null = 关掉隧道；给了字段 = 启用。校验**先于任何写入**（含备份），
-      // 失败时库里一个字节都不动。
+      // 关掉隧道有**两种写法**：`{ layer: null }`（服务端原生形状）与
+      // `{ enabled: false }`（票据与 UI 用的形状）。早先只认前者 —— 按票据传
+      // `enabled:false` 会落进「启用」分支去校验空 host → 报错且关不掉
+      // （真机验收踩到）。两种都认，其余字段照旧。
+      // 校验**先于任何写入**（含备份），失败时库里一个字节都不动。
       let layer;
-      if (a?.layer === null && a?.host === undefined) {
+      const disableRequested =
+        (a?.layer === null || a?.enabled === false) && a?.host === undefined;
+      if (disableRequested) {
         layer = null;
       } else {
         const keyPath = typeof a?.keyPath === "string" ? a.keyPath.trim() : "";
