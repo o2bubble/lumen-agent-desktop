@@ -25,3 +25,12 @@ export function readDefaultAccess(settingsJson: string | null | undefined): Engi
 
 /** 只改 mcp_access_policy.defaultAccess；其余原样。非法档位抛 TypeError。 */
 export function withDefaultAccess(settingsJson: string | null | undefined, level: EngineLevel): string;
+
+/**
+ * 首启补策略的决策：已有 mcp_access_policy → write:false（原文返回）；
+ * 否则 write:true，settingsJson 是**合并后**的完整文本（保留其它顶层键）。
+ */
+export function planInitialPolicy(settingsJson: string | null | undefined): {
+  write: boolean;
+  settingsJson: string | null;
+};
