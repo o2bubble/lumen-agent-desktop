@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { DangerSqlConfirm } from "./DangerSqlConfirm";
-import { findDangerousStatements, type DangerousStatement } from "../lib/danger-sql.cjs";
+// 危险判定：与 server.cjs 共用 lib/sql-danger.cjs 同一份（别在 ui/ 里再抄）
+import { findDangerousStatements, type DangerousStatement } from "@shared/sql-danger.cjs";
 import {
   buildPickFileRequest,
   createPickFileWaiter,
-  toDangerStatements,
   TIMEOUT_MESSAGE,
 } from "../lib/sql-file-ui.cjs";
 import { post } from "../api/client";
@@ -21,7 +21,7 @@ interface SqlFilePreview {
   sha256: string;
   head: string;
   statementCount: number;
-  dangerous: { keyword: string; text: string }[];
+  dangerous: DangerousStatement[];
 }
 
 /** 已预览、等待用户确认（或直接执行）的 .sql 文件。 */
@@ -179,7 +179,8 @@ export function QueryEditorPane({
       const path = outcome.path;
       if (!path) return; // 用户取消 —— 静默
       const preview = await post<SqlFilePreview>("/api/sql-file/preview", { path });
-      const dangerous = toDangerStatements(preview.dangerous);
+      // 服务端与面板现在是同一个形状（{keyword, reason, text}），不再需要适配
+      const dangerous = Array.isArray(preview.dangerous) ? preview.dangerous : [];
       const pending: PendingFile = { preview, dangerous };
       if (dangerous.length > 0) {
         setPendingFile(pending);

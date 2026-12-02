@@ -15,7 +15,6 @@ const {
   createPickFileWaiter,
   PICK_TIMEOUT_MS,
   TIMEOUT_MESSAGE,
-  toDangerStatements,
 } = require("./sql-file-ui.cjs");
 
 describe("buildPickFileRequest", () => {
@@ -95,20 +94,5 @@ describe("createPickFileWaiter（超时状态机）", () => {
   });
 });
 
-describe("toDangerStatements：服务端 {keyword,text} → 弹窗 {reason,sql}", () => {
-  test("keyword 映射成 reason，text 映射成 sql", () => {
-    const out = toDangerStatements([
-      { keyword: "DROP", text: "DROP TABLE t" },
-      { keyword: "DELETE", text: "DELETE FROM t" },
-    ]);
-    assert.deepEqual(out, [
-      { reason: "DROP", sql: "DROP TABLE t" },
-      { reason: "DELETE", sql: "DELETE FROM t" },
-    ]);
-  });
-
-  test("空数组 / undefined → []", () => {
-    assert.deepEqual(toDangerStatements([]), []);
-    assert.deepEqual(toDangerStatements(undefined), []);
-  });
-});
+// toDangerStatements 已删除：服务端与面板共用 lib/sql-danger.cjs 之后，
+// 危险清单在两端是同一个形状（{keyword, reason, text}），不再需要适配器。
