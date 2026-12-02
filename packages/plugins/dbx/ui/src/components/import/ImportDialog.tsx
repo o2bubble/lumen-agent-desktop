@@ -57,7 +57,8 @@ function fmtBytes(n: number): string {
  *     表单提交会被浏览器静默丢弃（"点按钮毫无反应"）。这里全是普通 `<button onClick>`。
  *   · `<input type="file">` 本身不触发表单提交，可以放心用；但 `value` 不能程序化设置，
  *     **重选同一文件不触发 change** → 选完后 `input.value = ""` 复位。
- *   · 文件内容在**这里**用 FileReader 读成文本，只 POST 文本；后端不碰本地路径。
+ *   · 文件内容在**这里**用 FileReader 读出（csv/json 读文本；xlsx 读二进制后转成 JSON 文本），
+ *     只 POST 文本；后端不碰本地路径、也不碰 .xlsx。
  */
 export function ImportDialog({ target, onClose, onImported }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -96,7 +97,8 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
    *
    * 只读**第一张工作表**：多 sheet 的文件在这里明确说读了哪张，不默默只导第一张。
    * 单元格先由 SheetJS 解出（`cellDates` 让日期成为 Date；错误单元格是 `cell.t === "e"`），
-   * `sheet_to_json({header:1, raw:true})` 给二维数组，找错计数与归一化交给纯逻辑。
+   * `sheet_to_json({header:1, raw:true, defval:null})` 给二维数组；错误计数按 range 扫
+   * （错误单元格经 sheet_to_json 会变成 null，看不见），归一化与行列→对象交给纯逻辑。
    */
   const previewXlsx = (buf: ArrayBuffer) => {
     let book: XLSX.WorkBook;
