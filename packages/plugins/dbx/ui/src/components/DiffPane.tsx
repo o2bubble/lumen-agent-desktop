@@ -267,9 +267,9 @@ export function DiffPane(props: {
         <div
           className="app-banner"
           style={{
-            color: "var(--semantic-warning)",
-            background: "color-mix(in srgb, var(--semantic-warning) 12%, transparent)",
-            borderBottom: "1px solid var(--border-light)",
+            color: "var(--warn)",
+            background: "color-mix(in srgb, var(--warn) 12%, transparent)",
+            borderBottom: "1px solid var(--border)",
           }}
         >
           {result.truncated && <div>列信息被截断（超过单次查询上限），差异可能不完整。</div>}

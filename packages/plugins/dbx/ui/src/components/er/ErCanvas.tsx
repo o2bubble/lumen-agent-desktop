@@ -252,7 +252,7 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
           style={{ width: 200 }}
         />
         {query !== "" && !hasHit && (
-          <span style={{ fontSize: 12, color: "var(--fg-muted)" }}>没有匹配「{search.trim()}」的表</span>
+          <span style={{ fontSize: 12, color: "var(--fg-3)" }}>没有匹配「{search.trim()}」的表</span>
         )}
         <span style={{ flex: 1 }} />
         <FilterButton active={filter === "related"} onClick={() => setFilter("related")} title="只显示至少有一条外键关系的表">
@@ -267,17 +267,17 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
       </div>
 
       {graph.partial && (
-        <div className="app-banner" style={{ color: "var(--semantic-warning)", background: "color-mix(in srgb, var(--semantic-warning) 12%, transparent)", borderBottom: "1px solid var(--border-light)" }}>
+        <div className="app-banner" style={{ color: "var(--warn)", background: "color-mix(in srgb, var(--warn) 12%, transparent)", borderBottom: "1px solid var(--border)" }}>
           暂不支持关系提取，仅显示表与列
         </div>
       )}
       {graph.truncated && (
-        <div className="app-banner" style={{ color: "var(--semantic-warning)", background: "color-mix(in srgb, var(--semantic-warning) 12%, transparent)", borderBottom: "1px solid var(--border-light)" }}>
+        <div className="app-banner" style={{ color: "var(--warn)", background: "color-mix(in srgb, var(--warn) 12%, transparent)", borderBottom: "1px solid var(--border)" }}>
           列信息被截断，图不完整
         </div>
       )}
       {graph.skippedTables > 0 && (
-        <div className="app-banner" style={{ color: "var(--semantic-warning)", background: "color-mix(in srgb, var(--semantic-warning) 12%, transparent)", borderBottom: "1px solid var(--border-light)" }}>
+        <div className="app-banner" style={{ color: "var(--warn)", background: "color-mix(in srgb, var(--warn) 12%, transparent)", borderBottom: "1px solid var(--border)" }}>
           {graph.skippedTables} 张表的关系目标缺失，已跳过
         </div>
       )}
@@ -288,7 +288,7 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
           flex: 1,
           minHeight: 0,
           display: "block",
-          background: "var(--bg-root)",
+          background: "var(--bg)",
           cursor: grabbing ? "grabbing" : "grab",
           userSelect: "none",
         }}
@@ -300,7 +300,7 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
         <rect
           width="100%"
           height="100%"
-          fill="var(--bg-root)"
+          fill="var(--bg)"
           // 空白处按下即开始平移；这个 rect 也是「点在空白上」的判定目标
           data-er-background=""
         />
@@ -331,12 +331,12 @@ export function ErCanvas({ onOpenTable, onRefresh }: Props) {
       </svg>
 
       {shownTables.length === 0 && (
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--fg-muted)", fontSize: 12, pointerEvents: "none" }}>
+        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--fg-3)", fontSize: 12, pointerEvents: "none" }}>
           这个库里的表之间没有外键关系 —— 切换到「全部表」查看孤立表
         </div>
       )}
 
-      <div className="er-zoom-hint" style={{ position: "absolute", right: 10, bottom: 8, fontSize: 11, color: "var(--fg-muted)", pointerEvents: "none" }}>
+      <div className="er-zoom-hint" style={{ position: "absolute", right: 10, bottom: 8, fontSize: 11, color: "var(--fg-3)", pointerEvents: "none" }}>
         {Math.round(viewport.zoom * 100)}% · Ctrl/Cmd + 滚轮缩放
       </div>
     </div>
@@ -352,7 +352,7 @@ const rootStyle: React.CSSProperties = {
   flex: 1,
   minHeight: 0,
   minWidth: 0,
-  background: "var(--bg-root)",
+  background: "var(--bg)",
 };
 
 const toolbarStyle: React.CSSProperties = {
@@ -360,7 +360,7 @@ const toolbarStyle: React.CSSProperties = {
   gap: 6,
   padding: 8,
   alignItems: "center",
-  borderBottom: "1px solid var(--border-light)",
+  borderBottom: "1px solid var(--border)",
   flexShrink: 0,
 };
 
@@ -371,7 +371,7 @@ function FilterButton(props: { active: boolean; onClick(): void; title: string; 
       title={props.title}
       style={{
         background: props.active ? "var(--accent)" : undefined,
-        color: props.active ? "#fff" : undefined,
+        color: props.active ? "var(--accent-fg)" : undefined,
         borderColor: props.active ? "var(--accent)" : undefined,
       }}
     >

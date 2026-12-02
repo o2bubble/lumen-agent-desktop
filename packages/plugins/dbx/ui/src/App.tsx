@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { useHostTheme } from "./theme";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useHostTheme, hostControlsTheme, toggleTheme } from "./theme";
 import { useConnectionStore } from "./state/connectionStore";
 import { useEditorStore } from "./state/editorStore";
 import { useResultStore, type RunOptions } from "./state/resultStore";
@@ -26,7 +26,9 @@ import { dialectOf } from "./lib/dialect";
  *   右：结果（分页 / 排序 / 过滤）
  */
 export function App() {
-  useHostTheme();
+  const theme = useHostTheme();
+  /** 宿主接管主题时不显示切换按钮 —— 内嵌形态下主题由主 GUI 决定。 */
+  const canToggleTheme = !hostControlsTheme();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const pendingApprovals = useAiSafetyStore((s) => s.pending);
@@ -58,6 +60,78 @@ export function App() {
   const planError = usePlanStore((s) => s.error);
   /** 结果区当前标签。执行查询**不**自动切走 —— 用户自己选。 */
   const [resultTab, setResultTab] = useState<"result" | "plan" | "chart">("result");
+
+  /**
+   * 窄窗口侧栏状态。宽窗口下侧栏是常驻栏，不参与折叠；
+   * 窄窗口（≤820）下变成覆盖式抽屉，默认收起，选中对象后自动收起。
+   */
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches,
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(narrow);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 820px)");
+    const on = () => {
+      setNarrow(mq.matches);
+      setSidebarCollapsed(mq.matches);
+    };
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+
+  /**
+   * 编辑器 / 结果区的宽度分配。
+   *
+   * 浮窗常被压到很窄，固定 3:2 会让某一侧完全没法用，所以允许拖拽。
+   * 存的是「结果区占 app-body 的百分比」，窗口尺寸变化时比例才对得上。
+   */
+  const [splitPct, setSplitPct] = useState(() => {
+    let saved: number | null = null;
+    try {
+      const raw = localStorage.getItem("dbx-split-pct");
+      saved = raw ? Number(raw) : null;
+    } catch {
+      /* 读不了就用默认 */
+    }
+    return saved !== null && Number.isFinite(saved) && saved >= 20 && saved <= 80 ? saved : 40;
+  });
+
+  const onSplitMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const bar = e.currentTarget as HTMLElement;
+    const body = bar.parentElement;
+    if (!body) return;
+    bar.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: MouseEvent) => {
+      const rect = body.getBoundingClientRect();
+      const fromRight = ((rect.right - ev.clientX) / rect.width) * 100;
+      setSplitPct(Math.max(20, Math.min(80, fromRight)));
+    };
+    const onUp = () => {
+      bar.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      // 松手才落盘：拖动过程中每帧写 localStorage 很贵
+      try {
+        localStorage.setItem("dbx-split-pct", String(splitPctRef.current));
+      } catch {
+        /* 存不下不影响本次 */
+      }
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  };
+
+  /** 拖动闭包里拿不到最新 state，用一个 ref 镜像它，松手时落盘。 */
+  const splitPctRef = useRef(splitPct);
+  splitPctRef.current = splitPct;
+
+  const resetSplit = () => setSplitPct(40);
 
   const openedTable = useConnectionStore((s) => s.openedTable);
   const prepareEdit = useEditStore((s) => s.prepare);
@@ -162,7 +236,18 @@ export function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <strong style={{ fontSize: 13 }}>数据库工作台</strong>
+        {/* 窄窗口下侧栏是抽屉，需要一个入口把它拉出来 */}
+        {narrow && (
+          <button
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={sidebarCollapsed ? "展开连接与对象树" : "收起侧栏"}
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
+          >
+            ☰
+          </button>
+        )}
+        <strong className="brand-name" style={{ fontSize: 13 }}>数据库工作台</strong>
         <button onClick={() => setHistoryOpen((v) => !v)} title="查询历史">
           历史
         </button>
@@ -221,8 +306,8 @@ export function App() {
                 height: 16,
                 padding: "0 4px",
                 borderRadius: 8,
-                background: "var(--semantic-error)",
-                color: "#fff",
+                background: "var(--danger)",
+                color: "var(--level-ink)",
                 fontSize: 10,
                 lineHeight: "16px",
                 fontWeight: 700,
@@ -234,17 +319,26 @@ export function App() {
           )}
         </button>
         <span style={{ flex: 1 }} />
+        {canToggleTheme && (
+          <button
+            onClick={() => toggleTheme()}
+            title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+            aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+          >
+            {theme === "dark" ? "☀" : "☾"}
+          </button>
+        )}
         <span className="engine-status" title={status?.error ?? statusError ?? undefined}>
           <span
             className="engine-dot"
             style={{
               background: statusError
-                ? "var(--semantic-error)"
+                ? "var(--danger)"
                 : !status
-                  ? "var(--fg-muted)"
+                  ? "var(--fg-3)"
                   : engineOk
-                    ? "var(--semantic-success)"
-                    : "var(--semantic-error)",
+                    ? "var(--ok)"
+                    : "var(--danger)",
             }}
           />
           {engineLabel}
@@ -255,9 +349,13 @@ export function App() {
       {!statusError && status?.error && <div className="app-banner error">{status.error}</div>}
 
       <div className="app-body">
-        <Sidebar />
+        {/* 窄窗口下侧栏是覆盖式抽屉，需要一层遮罩承接「点外面关掉」 */}
+        {narrow && !sidebarCollapsed && (
+          <div className="sidebar-scrim on" onClick={() => setSidebarCollapsed(true)} />
+        )}
+        <Sidebar collapsed={narrow && sidebarCollapsed} />
 
-        <main className="pane pane-editor">
+        <main className="pane pane-editor" style={{ flex: `1 1 ${100 - splitPct}%` }}>
           {active && active.kind !== "sql" ? (
             <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>
               <TabBar />
@@ -321,7 +419,17 @@ export function App() {
           )}
         </main>
 
-        <section className="pane pane-result">
+        <div
+          className="splitbar"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖动调整编辑器与结果区宽度；双击复位"
+          title="拖动调整宽度 · 双击复位"
+          onMouseDown={onSplitMouseDown}
+          onDoubleClick={resetSplit}
+        />
+
+        <section className="pane pane-result" style={{ flex: `1 1 ${splitPct}%` }}>
           <div className="pane-head" style={{ display: "flex", gap: 4, padding: 0 }}>
             {/* 结果 / 图表 / 执行计划：三者互不覆盖（规格 D5） */}
             {(
@@ -341,7 +449,7 @@ export function App() {
                   border: "none",
                   borderBottom: resultTab === id ? "2px solid var(--accent)" : "2px solid transparent",
                   background: "transparent",
-                  color: resultTab === id ? "var(--fg-primary)" : "var(--fg-muted)",
+                  color: resultTab === id ? "var(--fg)" : "var(--fg-3)",
                   cursor: "pointer",
                 }}
               >
@@ -368,7 +476,7 @@ export function App() {
             ) : planPhase === "error" ? (
               <div
                 className="pane-placeholder"
-                style={{ color: "var(--semantic-error)", whiteSpace: "pre-wrap" }}
+                style={{ color: "var(--danger)", whiteSpace: "pre-wrap" }}
               >
                 {planError}
               </div>

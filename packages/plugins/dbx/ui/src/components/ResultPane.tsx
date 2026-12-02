@@ -54,8 +54,8 @@ function CellDetail({ value, onClose }: { value: unknown; onClose: () => void })
             fontSize: 12,
             whiteSpace: "pre-wrap",
             wordBreak: "break-all",
-            background: "var(--bg-root)",
-            border: "1px solid var(--border-light)",
+            background: "var(--bg)",
+            border: "1px solid var(--border)",
             borderRadius: 6,
             padding: 10,
           }}
@@ -322,10 +322,13 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
                 : "已取回全部结果，排序与过滤作用于全部行"
           }
         >
-          {isPaged ? "全表分页" : "本地（前 9000 行）"}
+          {/* 窄档只留色点，完整文案由 title 承载 */}
+          <span className="mode-text">
+            {isPaged ? "全表分页" : "本地（前 9000 行）"}
+          </span>
         </span>
-        <button onClick={() => setShowFilters((v) => !v)}>
-          过滤{filters.length ? ` (${filters.length})` : ""}
+        <button onClick={() => setShowFilters((v) => !v)} title="按列过滤结果">
+          <span className="btn-label">过滤{filters.length ? ` (${filters.length})` : ""}</span>
         </button>
         {hasView && (
           <button onClick={() => void clearView()} title="清除排序与过滤，回到原始结果">
@@ -679,8 +682,8 @@ function TableView({ result, onCommitted }: { result: TableResult; onCommitted?:
                 fontSize: 12,
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-all",
-                background: "var(--bg-root)",
-                border: "1px solid var(--border-light)",
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
                 borderRadius: 6,
                 padding: 10,
               }}

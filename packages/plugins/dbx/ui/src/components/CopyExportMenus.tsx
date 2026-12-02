@@ -47,10 +47,10 @@ const MENU_STYLE: React.CSSProperties = {
   marginTop: 2,
   zIndex: 50,
   minWidth: 180,
-  background: "var(--bg-root)",
-  border: "1px solid var(--border-medium)",
+  background: "var(--bg)",
+  border: "1px solid var(--border-strong)",
   borderRadius: 8,
-  boxShadow: "0 6px 20px rgba(0,0,0,0.2)",
+  boxShadow: "var(--shadow-md)",
   padding: 4,
 };
 const ITEM_STYLE: React.CSSProperties = {
@@ -59,7 +59,7 @@ const ITEM_STYLE: React.CSSProperties = {
   textAlign: "left",
   border: "none",
   background: "transparent",
-  color: "var(--fg-primary)",
+  color: "var(--fg)",
   padding: "5px 10px",
   fontSize: 12,
   borderRadius: 5,
@@ -206,7 +206,7 @@ export function CopyMenu({ ctx }: { ctx: CopyExportContext }) {
             left: 0,
             marginTop: 4,
             fontSize: 11,
-            color: "var(--semantic-success)",
+            color: "var(--ok)",
             whiteSpace: "nowrap",
           }}
         >

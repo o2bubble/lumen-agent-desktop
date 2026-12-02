@@ -1,12 +1,25 @@
 import type { ChartData, ChartType } from "../../types/chart";
 
-/** 系列配色：三种够用，且在深/浅主题上都有对比度。 */
-const SERIES_COLORS = ["#4f8cff", "#e8a33d", "#59b37c"];
-/** 饼图扇区配色（比系列色多，饼图最多 13 片）。 */
-const PIE_COLORS = [
-  "#4f8cff", "#e8a33d", "#59b37c", "#c678dd", "#e06c75", "#56b6c2",
-  "#d19a66", "#7f9cf5", "#9ece6a", "#f7768e", "#bb9af7", "#7dcfff", "#8a8f98",
+/**
+ * 系列配色。**明暗各一套** —— 之前是一套硬编码色值两种主题共用，
+ * 亮色下 #e8a33d 只有 2.16:1（图形元素需 3:1）。
+ * 每套都已校验：与各自卡片背景的对比度均 ≥ 3:1。
+ */
+const SERIES_DARK = ["#3ac1f0", "#f4be4f", "#5ad696"];
+const SERIES_LIGHT = ["#0071a5", "#9d6000", "#007645"];
+
+/** 饼图扇区配色（比系列色多，饼图最多 13 片）。同样明暗各一套。 */
+const PIE_DARK = [
+  "#3ac1f0", "#f4be4f", "#5ad696", "#c9a0ff", "#ff8a72", "#5fe0d0",
+  "#f0b072", "#8fb3ff", "#9ee27a", "#f39ba4", "#b9a3ff", "#7fd1e8", "#9399a1",
 ];
+const PIE_LIGHT = [
+  "#0071a5", "#9d6000", "#007645", "#8b3fbf", "#b3341f", "#0f766e",
+  "#b45309", "#3b5fd9", "#4d7c0f", "#be123c", "#6d28d9", "#0e7490", "#646971",
+];
+
+const seriesOf = (dark: boolean) => (dark ? SERIES_DARK : SERIES_LIGHT);
+const pieOf = (dark: boolean) => (dark ? PIE_DARK : PIE_LIGHT);
 
 const PAD = { top: 12, right: 16, bottom: 30, left: 56 };
 /** X 轴最多显示几个标签（再多就挤成一团墨）。 */
@@ -44,7 +57,7 @@ function Axis(props: { data: ChartData; width: number; height: number }) {
             y1={yOf(t)}
             x2={PAD.left + plotW}
             y2={yOf(t)}
-            stroke="var(--border-light)"
+            stroke="var(--border)"
             strokeWidth={1}
             // 0 线加重：柱状图的基线就是它
             strokeOpacity={t === 0 ? 0.9 : 0.45}
@@ -54,7 +67,7 @@ function Axis(props: { data: ChartData; width: number; height: number }) {
             y={yOf(t) + 3}
             textAnchor="end"
             fontSize={10}
-            fill="var(--fg-muted)"
+            fill="var(--fg-3)"
             style={{ fontFamily: "var(--font-mono)" }}
           >
             {fmtNum(t)}
@@ -70,6 +83,7 @@ export function ChartSvg({
   type,
   width,
   height,
+  dark = true,
 }: {
   data: ChartData;
   /** 图表类型 —— 数据里只有「有没有饼」这一位，柱/折线共用同一份数据，
@@ -77,7 +91,11 @@ export function ChartSvg({
   type: ChartType;
   width: number;
   height: number;
+  /** 明暗主题 —— 决定用哪一套系列色。 */
+  dark?: boolean;
 }) {
+  const SERIES_COLORS = seriesOf(dark);
+  const PIE_COLORS = pieOf(dark);
   const plotW = width - PAD.left - PAD.right;
   const plotH = height - PAD.top - PAD.bottom;
   const { axis, categories, series } = data;
@@ -113,7 +131,7 @@ export function ChartSvg({
             <path
               d={`M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`}
               fill={PIE_COLORS[i % PIE_COLORS.length]}
-              stroke="var(--bg-surface)"
+              stroke="var(--surface)"
               strokeWidth={1}
             />
           )}
@@ -137,14 +155,14 @@ export function ChartSvg({
           {rows.map((s, i) => (
             <g key={i} transform={`translate(${legendX}, ${legendY + i * lineH})`}>
               <rect width={8} height={8} y={-6} rx={2} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-              <text x={12} y={1} fontSize={10} fill="var(--fg-secondary)">
+              <text x={12} y={1} fontSize={10} fill="var(--fg-2)">
                 {shortLabel(s.label, 14)}
               </text>
               <text
                 x={legendW - 24}
                 y={1}
                 fontSize={10}
-                fill="var(--fg-muted)"
+                fill="var(--fg-3)"
                 textAnchor="end"
                 style={{ fontFamily: "var(--font-mono)" }}
               >
@@ -153,7 +171,7 @@ export function ChartSvg({
             </g>
           ))}
           {hidden > 0 && (
-            <text x={legendX} y={legendY + rows.length * lineH} fontSize={10} fill="var(--fg-muted)">
+            <text x={legendX} y={legendY + rows.length * lineH} fontSize={10} fill="var(--fg-3)">
               另有 {hidden} 项未显示
             </text>
           )}
@@ -179,7 +197,7 @@ export function ChartSvg({
             y={height - PAD.bottom + 14}
             textAnchor="middle"
             fontSize={10}
-            fill="var(--fg-muted)"
+            fill="var(--fg-3)"
           >
             {shortLabel(c, 12)}
           </text>
@@ -258,7 +276,7 @@ export function ChartSvg({
           {series.map((s, i) => (
             <g key={s.name} transform={`translate(${i * 110}, 0)`}>
               <rect width={8} height={8} y={-6} rx={2} fill={SERIES_COLORS[i % SERIES_COLORS.length]} />
-              <text x={12} y={1} fontSize={10} fill="var(--fg-secondary)">
+              <text x={12} y={1} fontSize={10} fill="var(--fg-2)">
                 {shortLabel(s.name, 12)}
               </text>
             </g>

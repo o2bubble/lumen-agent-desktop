@@ -5,6 +5,7 @@ import { buildChartData, MAX_SERIES, numericColumns, type ChartType } from "../.
 import type { ChartData } from "../../types/chart";
 import { chartBlockedReason } from "../../lib/page-mode.cjs";
 import { ChartSvg } from "./ChartSvg";
+import { useHostTheme } from "../../theme";
 
 const TYPES: { type: ChartType; label: string }[] = [
   { type: "bar", label: "柱状图" },
@@ -51,6 +52,7 @@ function useSize<T extends HTMLElement>() {
  * Y 取数值列（≤3）、**绘制顺序 = 结果表行顺序**（想排序就点表头）。
  */
 export function ChartView() {
+  const theme = useHostTheme();
   const result = useResultStore((s) => s.result);
   const sort = useResultStore((s) => s.sort);
   const filters = useResultStore((s) => s.filters);
@@ -209,7 +211,13 @@ export function ChartView() {
         ) : chart.data.categories.length === 0 ? (
           <div className="pane-placeholder">没有可画的数据</div>
         ) : size.width > 0 && size.height > 0 ? (
-          <ChartSvg data={chart.data} type={config.type} width={size.width} height={size.height} />
+          <ChartSvg
+            data={chart.data}
+            type={config.type}
+            width={size.width}
+            height={size.height}
+            dark={theme === "dark"}
+          />
         ) : null}
       </div>
     </div>

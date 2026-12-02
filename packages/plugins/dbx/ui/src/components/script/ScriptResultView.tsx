@@ -13,8 +13,8 @@ const STATUS_ICON: Record<StatementStatus, string> = {
 };
 
 const STATUS_COLOR: Record<StatementStatus, string> = {
-  ok: "var(--semantic-success)",
-  error: "var(--semantic-error)",
+  ok: "var(--ok)",
+  error: "var(--danger)",
 };
 
 /** 表格语句：与单条查询结果表一致的行号 + 列头的观感（不提供翻页/排序 —— 脚本结果不走缓存）。 */
@@ -137,7 +137,7 @@ export function ScriptResultView({ result }: { result: ScriptResult }) {
         {/* D7：导出 / 图表 / 执行计划对脚本整体不可用，这里给出理由（不渲染这三项） */}
         <span
           className="rows-info"
-          style={{ color: "var(--fg-muted)", whiteSpace: "nowrap" }}
+          style={{ color: "var(--fg-3)", whiteSpace: "nowrap" }}
           title="脚本结果由多条语句组成，不是一张表：导出一张表 / 出图都无意义；执行计划只能针对单条语句。"
         >
           导出 / 图表 / 执行计划在脚本上不可用（请切到单条语句执行）
@@ -168,9 +168,9 @@ export function ScriptResultView({ result }: { result: ScriptResult }) {
             padding: "3px 8px",
             fontSize: 12,
             borderRadius: 5,
-            border: `1px solid ${on ? "var(--accent)" : "var(--border-light)"}`,
-            background: on ? "var(--bg-selected, transparent)" : "transparent",
-            color: "var(--fg-primary)",
+            border: `1px solid ${on ? "var(--accent)" : "var(--border)"}`,
+            background: on ? "var(--accent-soft)" : "transparent",
+            color: "var(--fg)",
             cursor: "pointer",
           };
           return (

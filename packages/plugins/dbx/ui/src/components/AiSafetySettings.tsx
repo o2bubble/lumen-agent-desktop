@@ -44,12 +44,12 @@ function Row({
         alignItems: "center",
         gap: 8,
         padding: "6px 0",
-        borderBottom: "1px solid var(--border-light)",
+        borderBottom: "1px solid var(--border)",
       }}
     >
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 12.5 }}>{title}</div>
-        {subtitle && <div style={{ fontSize: 11, color: "var(--fg-muted)" }}>{subtitle}</div>}
+        {subtitle && <div style={{ fontSize: 11, color: "var(--fg-3)" }}>{subtitle}</div>}
       </div>
       {TIERS.map((t) => (
         <select
@@ -100,7 +100,7 @@ export function AiSafetySettings() {
 
       {phase === "loading" && <div className="history-empty">加载中…</div>}
       {phase === "error" && (
-        <div className="history-empty side-error" style={{ color: "var(--semantic-error)", whiteSpace: "pre-wrap" }}>
+        <div className="history-empty side-error" style={{ color: "var(--danger)", whiteSpace: "pre-wrap" }}>
           读取策略失败：{error}
           <div style={{ marginTop: 6 }}>
             <button type="button" onClick={() => void loadSettings()}>
@@ -117,7 +117,7 @@ export function AiSafetySettings() {
             gap: 8,
             alignItems: "center",
             fontSize: 11.5,
-            color: "var(--semantic-error)",
+            color: "var(--danger)",
             padding: "6px 0",
           }}
         >
@@ -130,7 +130,7 @@ export function AiSafetySettings() {
 
       {settings && (
         <>
-          <div style={{ fontSize: 11.5, color: "var(--fg-muted)", marginTop: 8 }}>默认（所有连接）</div>
+          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 8 }}>默认（所有连接）</div>
           <Row
             title="默认策略"
             subtitle="连接没有单独覆盖时使用"
@@ -139,7 +139,7 @@ export function AiSafetySettings() {
             onChange={(tier, action) => void savePolicy(null, tier, action)}
           />
 
-          <div style={{ fontSize: 11.5, color: "var(--fg-muted)", marginTop: 12 }}>
+          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 12 }}>
             按连接（{settings.connections.length}）
           </div>
           {settings.connections.length === 0 ? (

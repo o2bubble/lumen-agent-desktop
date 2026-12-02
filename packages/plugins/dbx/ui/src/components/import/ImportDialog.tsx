@@ -277,7 +277,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
                   <div>文件里多出来的列（已忽略）：{preview.unmappedFileColumns.join("、")}</div>
                 )}
                 {preview.missingRequired.length > 0 && (
-                  <div style={{ color: "var(--semantic-error)" }}>
+                  <div style={{ color: "var(--danger)" }}>
                     目标表必填列（NOT NULL 无默认值）文件里没有：{preview.missingRequired.join("、")}
                   </div>
                 )}
@@ -302,13 +302,13 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
                     return (
                       <tr key={m.fileColumn}>
                         <td>{m.fileColumn}</td>
-                        <td style={{ color: "var(--fg-muted)" }}>→</td>
+                        <td style={{ color: "var(--fg-3)" }}>→</td>
                         <td
-                          style={unmapped ? { background: "rgba(230,180,0,0.18)", color: "var(--semantic-warning)" } : undefined}
+                          style={unmapped ? { background: "color-mix(in srgb, var(--warn) 16%, transparent)", color: "var(--warn)" } : undefined}
                         >
                           {unmapped ? "（未匹配，忽略）" : m.targetColumn}
                         </td>
-                        <td style={!unmapped && !m.convertOk ? { color: "var(--semantic-error)" } : undefined}>
+                        <td style={!unmapped && !m.convertOk ? { color: "var(--danger)" } : undefined}>
                           {unmapped ? "—" : m.convertOk ? "✓" : "✗ 有值转不了"}
                         </td>
                       </tr>
@@ -332,7 +332,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
                             <th key={h.name} title={h.mapped ? h.name : "目标表里有、文件里没映射到的列"}>
                               {h.name}
                               {!h.mapped && (
-                                <span style={{ color: "var(--fg-muted)" }}>（未映射）</span>
+                                <span style={{ color: "var(--fg-3)" }}>（未映射）</span>
                               )}
                             </th>
                           ))
@@ -362,7 +362,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
                 「第 N 行第 M 列」的语义变模糊 —— 这类错误没有列。 */}
             {parseErrors.length > 0 && (
               <>
-                <div className="import-section-title" style={{ color: "var(--semantic-error)" }}>
+                <div className="import-section-title" style={{ color: "var(--danger)" }}>
                   文件解析出错 {parseErrors.length} 处
                 </div>
                 <div className="import-failures">
@@ -378,7 +378,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
             {/* 逐条失败：行号 + 列名 + 原值 + 原因，列表可滚动（行号可读） */}
             {failureLines.length > 0 && (
               <>
-                <div className="import-section-title" style={{ color: "var(--semantic-error)" }}>
+                <div className="import-section-title" style={{ color: "var(--danger)" }}>
                   转换失败 {failureLines.length} 处（整体拒绝，不会跳过这些行）
                 </div>
                 <div className="import-failures">
@@ -406,7 +406,7 @@ export function ImportDialog({ target, onClose, onImported }: Props) {
         )}
 
         {result && (
-          <div className="modal-hint" style={{ color: "var(--fg-primary)", marginTop: 10 }}>
+          <div className="modal-hint" style={{ color: "var(--fg)", marginTop: 10 }}>
             导入完成：影响 {result.affectedRows ?? "—"} 行
             {typeof result.elapsedMs === "number" ? `，${result.elapsedMs}ms` : ""}。
           </div>

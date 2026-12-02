@@ -209,7 +209,7 @@ export function QueryEditorPane({
           alignItems: "center",
           gap: 8,
           padding: "5px 8px",
-          borderBottom: "1px solid var(--border-light)",
+          borderBottom: "1px solid var(--border)",
           flexShrink: 0,
         }}
       >
@@ -255,7 +255,7 @@ export function QueryEditorPane({
             onChange={(e) => setUseTransaction(e.target.checked)}
           />
           包在事务里
-          <span style={{ color: "var(--fg-muted)" }}>（仅 MySQL；DDL 无效）</span>
+          <span style={{ color: "var(--fg-3)" }}>（仅 MySQL；DDL 无效）</span>
         </label>
         <button
           disabled={picking || fileBusy || !hasConnection}
@@ -268,7 +268,7 @@ export function QueryEditorPane({
         >
           {picking || fileBusy ? "打开中…" : "打开 .sql …"}
         </button>
-        <span style={{ fontSize: 11, color: "var(--fg-muted)" }}>
+        <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
           {fileMsg || (selection ? "将执行选中部分" : hint ?? "")}
         </span>
       </div>
