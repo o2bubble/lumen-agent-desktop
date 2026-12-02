@@ -4,6 +4,7 @@ import {
   type PolicyAction,
   type Tier,
 } from "../state/aiSafetyStore";
+import { EnginePolicySection } from "./EnginePolicySection";
 
 /**
  * AI 安全策略表（spec「面板 UI」节）：
@@ -157,6 +158,9 @@ export function AiSafetySettings() {
           )}
         </>
       )}
+
+      {/* 引擎全局档位：与上面的插件策略并列（两层同时生效），放末尾 */}
+      <EnginePolicySection />
     </div>
   );
 }
