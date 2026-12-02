@@ -52,12 +52,13 @@ function createRequestGuard() {
  *   status      状态字段名（默认 "status"）
  *   error       错误字段名（默认 "error"）
  *   value       成功数据写入的字段名；null = 不自动写（默认 null）
+ *   busyStatus  进行中状态字段的值（默认 "loading"；syncStore 的执行用 "running"）
  *   doneStatus  成功时状态字段的值（默认 "done"；historyStore 用 "idle"）
  *   guard       外部传入的守卫（syncStore 的预览/执行共用一个时用）；
  *               缺省新建一个
  *
  * load(set, fetcher, hooks)：
- *   · 进 loading 时写 `{ [status]: "loading", [error]: null, ...hooks.start }`
+ *   · 进 busy 时写 `{ [status]: busyStatus, [error]: null, ...hooks.start }`
  *   · 失败写 `{ [status]: "error", [error]: messageOf(e), [value]: null, ...hooks.fail }`
  *   · 成功写 `{ [status]: doneStatus, [error]: null, [value]: v, ...hooks.done(v) }`
  *   · **所有写入前都检查守卫** —— 被取代的响应一个字段都不写
@@ -68,6 +69,7 @@ function createAsyncResource({
   status = "status",
   error = "error",
   value = null,
+  busyStatus = "loading",
   doneStatus = "done",
   guard = createRequestGuard(),
 } = {}) {
@@ -92,7 +94,7 @@ function createAsyncResource({
 
     async load(set, fetcher, hooks = {}) {
       const token = guard.next();
-      set({ [status]: "loading", [error]: null, ...(hooks.start || {}) });
+      set({ [status]: busyStatus, [error]: null, ...(hooks.start || {}) });
 
       let v;
       try {

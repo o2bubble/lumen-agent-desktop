@@ -96,6 +96,13 @@ test("load：doneStatus 可定制（historyStore 成功后回 idle）", async ()
   assert.equal(r.last().status, "idle");
 });
 
+test("load：busyStatus 可定制（syncStore 的执行态叫 running）", async () => {
+  const r = recorder();
+  const res = createAsyncResource({ busyStatus: "running", status: "execStatus" });
+  await res.load(r.set, async () => 1);
+  assert.equal(r.writes[0].execStatus, "running");
+});
+
 // ── load：竞态 ──────────────────────────────────────────────────
 
 test("load：旧响应晚到 → 一个字都不写（连 error 也不写）", async () => {

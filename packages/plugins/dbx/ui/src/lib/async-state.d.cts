@@ -19,6 +19,8 @@ export interface AsyncResourceOptions {
   error?: string;
   /** 成功数据写入的字段名；null/省略 = 不自动写 */
   value?: string | null;
+  /** 进行中状态字段的值（默认 "loading"；syncStore 的执行用 "running"） */
+  busyStatus?: string;
   /** 成功时状态字段的值（默认 "done"） */
   doneStatus?: string;
   /** 外部传入的守卫（多个资源共用一个时用）；缺省新建 */

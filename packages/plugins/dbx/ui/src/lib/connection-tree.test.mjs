@@ -9,7 +9,6 @@ const {
   filterTables,
   pickDatabase,
   tableSelectSql,
-  createRequestGuard,
 } = require("./connection-tree.cjs");
 
 // ── 解析：两种文本形状都要认 ──
@@ -73,12 +72,4 @@ test("点表生成 SELECT * ... LIMIT 100，多库带前缀", () => {
   assert.strictEqual(tableSelectSql("users", null), "SELECT * FROM users LIMIT 100");
 });
 
-// ── 请求守卫：旧连接的响应不能覆盖新连接 ──
-
-test("旧请求的响应在切换后被丢弃", () => {
-  const g = createRequestGuard();
-  const oldToken = g.next();        // 连接 A 发起
-  const newToken = g.next();        // 切到连接 B 后发起
-  assert.strictEqual(g.isCurrent(oldToken), false, "A 的表不能落到 B 的树上");
-  assert.strictEqual(g.isCurrent(newToken), true);
-});
+// 请求守卫的用例已迁到 async-state.test.mjs（守卫本体也迁过去了）

@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { get, post } from "../api/client";
 import { useObjectStore } from "./objectStore";
-import { createRequestGuard, parseNameList, pickDatabase, tableSelectSql } from "../lib/connection-tree.cjs";
+import { createAsyncResource, messageOf } from "../lib/async-state.cjs";
+import { parseNameList, pickDatabase, tableSelectSql } from "../lib/connection-tree.cjs";
 
 /** `/api/connections` 的一行（字段名来自服务端解析 markdown 表头，原样保留）。 */
 export interface Connection {
@@ -76,14 +77,28 @@ export interface ConnectionState {
   clearPendingSql(): void;
 }
 
-// 守卫分开建：连接 switch 与库 switch 各自防乱序，互不干扰。
-const connGuard = createRequestGuard();
-const dbGuard = createRequestGuard();
-const tableGuard = createRequestGuard();
+// 三个资源各带自己的守卫：连接 switch 与库 switch 各自防乱序，互不干扰。
+//
+// 三处都不让失败清空数据字段（连接列表失败仍显示上一次的、库列表失败由
+// 切换连接时的整段 set 清掉）—— 所以用 done 钩子写字段，不用 value 的
+// 默认清理。
+const connResource = createAsyncResource<Connection[]>({
+  status: "connPhase",
+  error: "connError",
+  doneStatus: "ready",
+});
 
-function msg(e: unknown): string {
-  return (e as Error)?.message || String(e);
-}
+const dbResource = createAsyncResource<string[]>({
+  status: "dbPhase",
+  error: "dbError",
+  doneStatus: "ready",
+});
+
+const tableResource = createAsyncResource<string[]>({
+  status: "tablePhase",
+  error: "tableError",
+  doneStatus: "ready",
+});
 
 export const useConnectionStore = create<ConnectionState>((set, getState) => ({
   status: null,
@@ -111,22 +126,22 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
       const s = await get<StatusResult>("/api/status");
       set({ status: s, statusError: null });
     } catch (e) {
-      set({ status: null, statusError: msg(e) });
+      set({ status: null, statusError: messageOf(e) });
     }
   },
 
   async loadConnections(selectId) {
-    const token = connGuard.next();
-    set({ connPhase: "loading", connError: null });
-    let list: Connection[];
-    try {
-      const res = await get<{ connections?: Connection[] }>("/api/connections");
-      list = res.connections ?? [];
-    } catch (e) {
-      if (connGuard.isCurrent(token)) set({ connPhase: "error", connError: msg(e) });
-      return;
-    }
-    if (!connGuard.isCurrent(token)) return;
+    const r = await connResource.load(
+      set,
+      async () => {
+        const res = await get<{ connections?: Connection[] }>("/api/connections");
+        return res.connections ?? [];
+      },
+      // 失败时保留上一次的连接列表（面板不闪「没有连接」）
+      { done: (list) => ({ connections: list }) },
+    );
+    if (!r.ok) return;
+    const list = r.value as Connection[];
 
     const prev = getState().currentId;
     const keep = selectId ?? (prev && list.some((c) => c.id === prev) ? prev : null);
@@ -151,10 +166,10 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
     // 先把下游**全部清空**再发请求 —— 这是「切换连接不留上一个连接的表」
     // 的直接保证：即使新连接的请求失败或很慢，界面上也已经是空的。
     //
-    // 两个守卫各只推进**一次**，并且是这个请求自己的 token：推进两次会让
-    // 本次请求在发出去之前就变成「过期」，响应永远被丢弃（首屏空表就是这么来的）。
-    const token = dbGuard.next();
-    tableGuard.next();
+    // 两个守卫各只推进**一次**：推进两次会让本次请求在发出去之前就变成
+    // 「过期」，响应永远被丢弃（首屏空表就是这么来的）。
+    dbResource.cancel();
+    tableResource.cancel();
     set({
       currentId: conn?.id ?? null,
       databases: [],
@@ -169,20 +184,21 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
     useObjectStore.getState().clear();
     if (!conn) return;
 
-    let dbs: string[];
-    try {
-      // client 把 `{ok, text}` 信封**解包成裸字符串**（见 api/client.ts 的三种成功形状），
-      // 所以这里拿到的是文本本身，不是 `{text}` 对象。
-      const text = await post<string>("/api/databases", { connectionId: conn.id });
-      dbs = parseNameList(text);
-    } catch (e) {
-      if (!dbGuard.isCurrent(token)) return;
-      set({ dbPhase: "error", dbError: msg(e), tablePhase: "idle" });
-      return;
-    }
-    if (!dbGuard.isCurrent(token)) return;
-
-    set({ databases: dbs, dbPhase: "ready", dbError: null });
+    const r = await dbResource.load(
+      set,
+      async () => {
+        // client 把 `{ok, text}` 信封**解包成裸字符串**，所以这里拿到的是文本本身
+        const text = await post<string>("/api/databases", { connectionId: conn.id });
+        return parseNameList(text);
+      },
+      {
+        done: (dbs) => ({ databases: dbs }),
+        // 库列表失败 → 表列表回到 idle（没有库就没有表可列）
+        fail: { tablePhase: "idle" },
+      },
+    );
+    if (!r.ok) return;
+    const dbs = r.value as string[];
 
     const auto = pickDatabase(dbs, conn.database || null);
     if (auto) {
@@ -197,7 +213,6 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
     const { currentId } = getState();
     if (!currentId) return;
 
-    const token = tableGuard.next();
     // 切库：结构树的展开缓存绝不留上一个库的结构
     useObjectStore.getState().clear();
     set({
@@ -207,20 +222,17 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
       tableError: null,
     });
 
-    let tables: string[];
-    try {
-      const text = await post<string>("/api/tables", {
-        connectionId: currentId,
-        database: db || undefined,
-      });
-      tables = parseNameList(text);
-    } catch (e) {
-      if (!tableGuard.isCurrent(token)) return;
-      set({ tablePhase: "error", tableError: msg(e) });
-      return;
-    }
-    if (!tableGuard.isCurrent(token)) return;
-    set({ tables, tablePhase: "ready", tableError: null });
+    await tableResource.load(
+      set,
+      async () => {
+        const text = await post<string>("/api/tables", {
+          connectionId: currentId,
+          database: db || undefined,
+        });
+        return parseNameList(text);
+      },
+      { done: (tables) => ({ tables }) },
+    );
   },
 
   async addConnection(c) {

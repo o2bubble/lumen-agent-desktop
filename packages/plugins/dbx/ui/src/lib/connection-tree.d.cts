@@ -5,8 +5,4 @@ export function filterTables(tables: string[], query: string | null | undefined)
 export function pickDatabase(databases: string[] | null | undefined, preferred?: string | null): string | null;
 export function tableSelectSql(table: string, database: string | null | undefined): string;
 
-export interface RequestGuard {
-  next(): number;
-  isCurrent(token: number): boolean;
-}
-export function createRequestGuard(): RequestGuard;
+// createRequestGuard 已迁到 async-state.cjs（与「取数 → 状态」资源放在一起）

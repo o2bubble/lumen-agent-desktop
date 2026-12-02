@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { get, post, put } from "../api/client";
+import { createAsyncResource } from "../lib/async-state.cjs";
 import type { PendingItem, ResolveAction } from "../lib/approval-view.cjs";
 import { createPendingFetcher } from "../lib/ai-safety-view.cjs";
 
@@ -99,6 +100,13 @@ let noticeSeq = 0;
  */
 const pendingFetcher = createPendingFetcher();
 
+// 设置页原先没有守卫：连续重开设置页时旧响应可能晚到，覆盖较新的结果。
+// settings 不在失败时清空（保留上一次成功加载的表格，错误通过 settingsError 显示）。
+const settingsResource = createAsyncResource<SafetySettings>({
+  status: "settingsPhase",
+  error: "settingsError",
+});
+
 export const useAiSafetyStore = create<AiSafetyState>((set, getState) => {
   const setNotice = (text: string) => set({ notice: { text, seq: ++noticeSeq } });
 
@@ -116,19 +124,17 @@ export const useAiSafetyStore = create<AiSafetyState>((set, getState) => {
     },
 
     async loadSettings() {
-      set({ settingsPhase: "loading", settingsError: null });
-      try {
-        const res = await get<{ ok: boolean } & SafetySettings>("/api/ai-safety");
-        set({
-          settings: {
+      await settingsResource.load(
+        set,
+        async () => {
+          const res = await get<{ ok: boolean } & SafetySettings>("/api/ai-safety");
+          return {
             default: res.default,
             connections: Array.isArray(res.connections) ? res.connections : [],
-          },
-          settingsPhase: "done",
-        });
-      } catch (e) {
-        set({ settingsPhase: "error", settingsError: (e as Error).message });
-      }
+          };
+        },
+        { done: (settings) => ({ settings }) },
+      );
     },
 
     async resolve(id, action) {

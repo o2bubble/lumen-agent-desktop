@@ -66,23 +66,6 @@ function tableSelectSql(table, database) {
   return `SELECT * FROM ${prefix}${table} LIMIT 100`;
 }
 
-/**
- * 请求序号守卫。
- *
- * 切换连接的瞬间会并发发出「上一条连接的库/表」和「新连接的库/表」两组请求，
- * 响应可能乱序到达。只接受**最新序号**的响应，旧响应一律丢弃 —— 这就是
- * 「切换连接时表树清空重载、不留上一个连接的表」在逻辑层的落点。
- */
-function createRequestGuard() {
-  let seq = 0;
-  return {
-    next() {
-      return ++seq;
-    },
-    isCurrent(token) {
-      return token === seq;
-    },
-  };
-}
-
-module.exports = { parseNameList, filterTables, pickDatabase, tableSelectSql, createRequestGuard };
+// 请求序号守卫已迁到 ./async-state.cjs（与「取数 → 状态」资源放在一起）——
+// 它一开始只是借住在这里，跟解析表名没有关系。
+module.exports = { parseNameList, filterTables, pickDatabase, tableSelectSql };

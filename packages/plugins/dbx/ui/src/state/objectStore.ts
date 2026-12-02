@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { post } from "../api/client";
+import { createAsyncResource, messageOf } from "../lib/async-state.cjs";
 import { tableKey, type ObjectGroups } from "../lib/object-tree.cjs";
 
 /**
@@ -54,11 +55,12 @@ export interface ObjectState {
 
 // 对象列表的请求序号守卫：切库瞬间「上一条 / 新一条」两组请求乱序返回时只认最新。
 // 单表结构不需要守卫 —— 缓存按连接+库+表 的 key 写回，不会串到别的表。
-let groupSeq = 0;
-
-function msg(e: unknown): string {
-  return (e as Error)?.message || String(e);
-}
+const groupsResource = createAsyncResource<ObjectGroups | null>({
+  status: "phase",
+  error: "error",
+  value: "groups",
+  doneStatus: "ready",
+});
 
 export const useObjectStore = create<ObjectState>((set, getState) => {
   /** 取一张表的结构并入缓存。key 在发出请求前定好，响应回来按 key 覆盖。 */
@@ -75,7 +77,7 @@ export const useObjectStore = create<ObjectState>((set, getState) => {
       const detail = (res as TableDetail & { detail?: TableDetail }).detail ?? (res as TableDetail);
       set((s) => ({ expanded: { ...s.expanded, [key]: detail } }));
     } catch (e) {
-      set((s) => ({ expanded: { ...s.expanded, [key]: { error: msg(e) } } }));
+      set((s) => ({ expanded: { ...s.expanded, [key]: { error: messageOf(e) } } }));
     }
   }
 
@@ -86,19 +88,18 @@ export const useObjectStore = create<ObjectState>((set, getState) => {
     expanded: {},
 
     async load(connectionId, database) {
-      const token = ++groupSeq;
-      set({ groups: null, phase: "loading", error: null });
-      try {
-        const res = await post<{ groups?: ObjectGroups }>("/api/objects", {
-          connectionId,
-          database: database || undefined,
-        });
-        if (token !== groupSeq) return;
-        set({ groups: res.groups ?? null, phase: "ready", error: null });
-      } catch (e) {
-        if (token !== groupSeq) return;
-        set({ groups: null, phase: "error", error: msg(e) });
-      }
+      await groupsResource.load(
+        set,
+        async () => {
+          const res = await post<{ groups?: ObjectGroups }>("/api/objects", {
+            connectionId,
+            database: database || undefined,
+          });
+          return res.groups ?? null;
+        },
+        // 进 loading 时先清掉上一份分组（换库瞬间不能显示旧树）
+        { start: { groups: null } },
+      );
     },
 
     async toggleTable(connectionId, database, table) {
@@ -129,7 +130,7 @@ export const useObjectStore = create<ObjectState>((set, getState) => {
     },
 
     clear() {
-      groupSeq++;
+      groupsResource.cancel();
       set({ groups: null, phase: "idle", error: null, expanded: {} });
     },
   };
