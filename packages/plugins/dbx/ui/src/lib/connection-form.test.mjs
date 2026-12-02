@@ -32,8 +32,8 @@ test("每个引擎都有确定的形态：文件型无端口，网络型有合�
 
 test("默认端口取各引擎的公认值（不是随手编的）", () => {
   const expected = {
-    mysql: 3306, postgres: 5432, mariadb: 3306, sqlserver: 1433,
-    oracle: 1521, redis: 6379, mongodb: 27017, clickhouse: 8123,
+    mysql: 3306, postgres: 5432, sqlserver: 1433,
+    redis: 6379, mongodb: 27017, clickhouse: 8123,
   };
   for (const [id, port] of Object.entries(expected)) {
     assert.strictEqual(engineOf(id).defaultPort, port, `${id} 端口应为 ${port}`);
@@ -49,25 +49,38 @@ test("未知引擎 id 退回 MySQL —— 表单永远有确定形态，不进�
   assert.strictEqual(engineOf(undefined).id, "mysql");
 });
 
-test("文件型引擎被正确标记", () => {
+test("清单只含随包引擎真的能用的类型（2026-12-02 实测）", () => {
+  // mariadb → INVALID_CONNECTION_TYPE；oracle/duckdb → driver is not installed。
+  // 这三个**不许**回到清单里，除非重新编译/随包提供驱动后重新实测。
+  const ids = ENGINES.map((e) => e.id).sort();
+  assert.deepStrictEqual(ids, [
+    "clickhouse", "mongodb", "mysql", "postgres", "redis", "sqlite", "sqlserver",
+  ]);
+  for (const unsupported of ["mariadb", "oracle", "duckdb"]) {
+    assert.ok(!ids.includes(unsupported), `${unsupported} 引擎不可用，不能出现在网格里`);
+  }
+});
+
+test("文件型引擎被正确标记（目前只有 SQLite —— DuckDB 驱动不在包里）", () => {
   const fileEngines = ENGINES.filter((e) => e.file).map((e) => e.id).sort();
-  assert.deepStrictEqual(fileEngines, ["duckdb", "sqlite"]);
+  assert.deepStrictEqual(fileEngines, ["sqlite"]);
 });
 
 // ── 字段可见性 ──────────────────────────────────────────────
 
-test("网络型：端口、凭据、默认库、TLS、SSH 全部出现，主机标签是「主机」", () => {
+test("网络型：端口、凭据、默认库、SSH 全部出现，主机标签是「主机」", () => {
   const s = fieldState("postgres");
   assert.strictEqual(s.hostLabel, "主机");
   assert.strictEqual(s.showPort, true);
   assert.strictEqual(s.showCredentials, true);
   assert.strictEqual(s.showDefaultDatabase, true);
-  assert.strictEqual(s.showTls, true);
   assert.strictEqual(s.showSsh, true);
   assert.deepStrictEqual(s.disabled, []);
+  // 没有任何 TLS 控件：引擎的 ssl 参数没有从 server.cjs 透传，表单就不该假装有
+  assert.ok(!("showTls" in s), "TLS 是死字段，组件从未渲染它");
 });
 
-test("文件型：端口/凭据/默认库/TLS/SSH 全部不出现，标签改叫「文件路径」", () => {
+test("文件型：端口/凭据/默认库/SSH 全部不出现，标签改叫「文件路径」", () => {
   const s = fieldState("sqlite");
   assert.strictEqual(s.hostLabel, "文件路径");
   assert.strictEqual(s.showPort, false);
@@ -75,11 +88,7 @@ test("文件型：端口/凭据/默认库/TLS/SSH 全部不出现，标签改叫
   assert.strictEqual(s.showDefaultDatabase, false);
   assert.strictEqual(s.showSsh, false);
   // 被隐藏的字段同时要标记为 disabled —— 组件据此统一处理
-  assert.deepStrictEqual(s.disabled.sort(), ["database", "password", "port", "tls", "username"]);
-});
-
-test("DuckDB 与 SQLite 形态一致（都是文件型）", () => {
-  assert.deepStrictEqual(fieldState("duckdb"), fieldState("sqlite"));
+  assert.deepStrictEqual(s.disabled.sort(), ["database", "password", "port", "username"]);
 });
 
 // ── 切换引擎 ────────────────────────────────────────────────
@@ -118,6 +127,16 @@ test("网络型 → 文件型：清空主机/端口/用户名/密码/库（不�
   assert.strictEqual(next.database, "");
 });
 
+test("形态互切必须保留连接名（用户输入，不是形态相关字段）", () => {
+  const named = { ...emptyForm("mysql"), name: "线上主库" };
+  assert.strictEqual(applyEngineChange(named, "sqlite").name, "线上主库", "网络 → 文件丢了名称");
+  assert.strictEqual(
+    applyEngineChange({ ...emptyForm("sqlite"), name: "本地库" }, "postgres").name,
+    "本地库",
+    "文件 → 网络丢了名称",
+  );
+});
+
 test("文件型 → 网络型：带出新引擎的端口与默认用户", () => {
   const prev = { ...emptyForm("sqlite"), host: "D:/a.db" };
   const next = applyEngineChange(prev, "postgres");
@@ -127,17 +146,16 @@ test("文件型 → 网络型：带出新引擎的端口与默认用户", () => 
   assert.strictEqual(next.database, "postgres");
 });
 
-test("同形态互切（mysql → mariadb）保留主机，端口重置为 3306", () => {
+test("同形态互切（mysql → postgres）保留主机，端口重置为新引擎默认值", () => {
   const prev = { ...emptyForm("mysql"), host: "db.local", port: "9999" };
-  const next = applyEngineChange(prev, "mariadb");
+  const next = applyEngineChange(prev, "postgres");
   assert.strictEqual(next.host, "db.local");
-  assert.strictEqual(next.port, "3306");
+  assert.strictEqual(next.port, "5432");
 });
 
-test("切换引擎不会丢失其它无关字段（TLS、SSH 配置）", () => {
-  const prev = { ...emptyForm("mysql"), tls: "require", ssh: true, sshHost: "jump.local" };
+test("切换引擎不会丢失其它无关字段（SSH 配置）", () => {
+  const prev = { ...emptyForm("mysql"), ssh: true, sshHost: "jump.local" };
   const next = applyEngineChange(prev, "postgres");
-  assert.strictEqual(next.tls, "require");
   assert.strictEqual(next.ssh, true);
   assert.strictEqual(next.sshHost, "jump.local");
 });
@@ -254,6 +272,7 @@ test("空表单带出该引擎的默认端口/用户/库", () => {
   assert.strictEqual(f.name, "");
   assert.strictEqual(f.ssh, false);
   assert.strictEqual(f.sshPort, "22");
+  assert.ok(!("tls" in f), "TLS 是死字段（没有 UI 控件、请求体也不带），不该出现在表单状态里");
 });
 
 test("文件型的空表单没有端口与凭据", () => {

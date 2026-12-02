@@ -70,39 +70,46 @@ export function toggleTheme(): void {
 }
 
 /**
+ * 宿主的主题推送。形状是插件协议的一部分：`{source:"plugin:host",
+ * kind:"theme", payload:{theme}}`。只认这个形状，别猜别的字段名。
+ */
+function onHostTheme(ev: MessageEvent): void {
+  const d = ev.data as { source?: string; kind?: string; payload?: { theme?: unknown } } | null;
+  if (!d || d.source !== "plugin:host" || d.kind !== "theme") return;
+  // 宿主推送优先于本地状态：内嵌形态下主题永远归宿主
+  emit(normalize(d.payload?.theme));
+}
+
+/** 模块级只初始化一次 —— 逐个组件挂载时再初始化会把中途切的主题冲回去。 */
+let initialized = false;
+
+function ensureInitialized(): void {
+  if (initialized) return;
+  initialized = true;
+  if (hostControlsTheme()) emit(initialTheme());
+  else initStandalone();
+  window.addEventListener("message", onHostTheme);
+}
+
+/**
  * 主题跟随宿主 / 独立运行。
  *
- * 宿主的消息形状是插件协议的一部分：`{source:"plugin:host", kind:"theme",
- * payload:{theme}}`。只认这个形状，别猜别的字段名。
+ * 面板里**多个组件**都会读主题（主面板、图表、编辑器、审批浮窗），它们必须
+ * 始终一致。所以初始化与宿主监听都放在模块级、只做一次（`ensureInitialized`）：
+ * 早先每个 useHostTheme 各自跑一遍初始化，后挂载的组件（比如第一次打开图表
+ * 标签）会用 URL 里的**初始**主题覆盖掉宿主中途推过来的新主题。
  */
 export function useHostTheme(): Theme {
   const [theme, setTheme] = useState<Theme>(() => current);
 
   useEffect(() => {
-    // 挂载时同步一次（先挂载的组件负责跑初始化）
     listeners.add(setTheme);
+    ensureInitialized();
     setTheme(current);
     document.body.classList.toggle("theme-light", current === "light");
     return () => {
       listeners.delete(setTheme);
     };
-  }, []);
-
-  useEffect(() => {
-    if (hostControlsTheme()) {
-      emit(initialTheme());
-    } else {
-      initStandalone();
-    }
-
-    const onMessage = (ev: MessageEvent) => {
-      const d = ev.data as { source?: string; kind?: string; payload?: { theme?: unknown } } | null;
-      if (!d || d.source !== "plugin:host" || d.kind !== "theme") return;
-      // 宿主推送优先于本地状态：内嵌形态下主题永远归宿主
-      emit(normalize(d.payload?.theme));
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
   }, []);
 
   return theme;

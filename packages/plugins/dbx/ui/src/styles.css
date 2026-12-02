@@ -675,7 +675,7 @@ button.danger:hover:not(:disabled) {
 }
 
 /* ── 新建连接：引擎网格 ───────────────────────────────────────
-   用网格而不是下拉：10 个常用引擎一屏看全，不用展开找。
+   用网格而不是下拉：随包可用的引擎一屏看全，不用展开找。
    窄窗下自动落到每行 2–3 个。 */
 .engine-grid {
   display: grid;
@@ -883,8 +883,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 @media (max-width: 460px) {
   .app-header .brand-name { display: none; }
   .app-header .engine-status { display: none; }
-  .result-toolbar .btn-label { display: none; }
-  .result-toolbar > button { width: 30px; padding: 0; justify-content: center; }
+  /* 工具栏：按钮里**没有图标**，压成 30px 只会变成一排空白方块。
+     保持文字、允许横向滚动 —— 可用性优先于「看起来紧凑」。 */
+  .result-toolbar { overflow-x: auto; }
+  .result-toolbar > button,
+  .result-toolbar > .mode-badge { flex: 0 0 auto; white-space: nowrap; }
   .modal { padding: 12px; }
 }
 

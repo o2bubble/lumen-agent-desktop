@@ -133,6 +133,24 @@ export function App() {
 
   const resetSplit = () => setSplitPct(40);
 
+  /** 键盘调分隔条：方向键每次 2%，并把结果落盘（与松手时同一份格式）。 */
+  const onSplitKeyDown = (e: React.KeyboardEvent) => {
+    const next =
+      e.key === "ArrowLeft"
+        ? Math.min(80, splitPct + 2)
+        : e.key === "ArrowRight"
+          ? Math.max(20, splitPct - 2)
+          : null;
+    if (next === null) return;
+    e.preventDefault();
+    setSplitPct(next);
+    try {
+      localStorage.setItem("dbx-split-pct", String(next));
+    } catch {
+      /* 存不下不影响本次 */
+    }
+  };
+
   const openedTable = useConnectionStore((s) => s.openedTable);
   const prepareEdit = useEditStore((s) => s.prepare);
   const detachEdit = useEditStore((s) => s.detach);
@@ -152,6 +170,12 @@ export function App() {
 
   // AI 待批轮询：挂载启动、卸载停止（面板被宿主重载时不残留定时器）
   useEffect(() => startApprovalPolling(), []);
+
+  // 窄窗口：点到表名后把侧栏抽屉收起来 —— 抽屉是覆盖式的，不收就盖着
+  // 刚打开的 SQL 编辑器，用户会以为点了没反应。
+  useEffect(() => {
+    if (narrow && pendingSql) setSidebarCollapsed(true);
+  }, [narrow, pendingSql]);
 
   // 点表名 → 把生成的 SQL 填进当前标签，并绑定到当前连接/库。
   // **不自动执行**：自动跑会让人来不及看清将要执行什么。
@@ -423,10 +447,15 @@ export function App() {
           className="splitbar"
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖动调整编辑器与结果区宽度；双击复位"
-          title="拖动调整宽度 · 双击复位"
+          aria-label="调整编辑器与结果区宽度：拖动、左右方向键或双击复位"
+          aria-valuenow={Math.round(splitPct)}
+          aria-valuemin={20}
+          aria-valuemax={80}
+          tabIndex={0}
+          title="拖动调整宽度 · 方向键微调 · 双击复位"
           onMouseDown={onSplitMouseDown}
           onDoubleClick={resetSplit}
+          onKeyDown={onSplitKeyDown}
         />
 
         <section className="pane pane-result" style={{ flex: `1 1 ${splitPct}%` }}>

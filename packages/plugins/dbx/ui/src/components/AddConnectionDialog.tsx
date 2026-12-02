@@ -54,10 +54,40 @@ export function AddConnectionDialog(props: {
   /** 逐字段校验错误 —— 挂在各自输入框下面。 */
   const [fieldErrs, setFieldErrs] = useState<Record<string, string>>({});
 
-  const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+  const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm((f) => ({ ...f, [k]: e.target.value }));
-  const setT = (k: "host" | "port" | "user") => (e: ChangeEvent<HTMLInputElement>) =>
+    // 用户一开始改这一格，就把它的错误提示撤掉（别让红字挂着到下次提交）
+    setFieldErrs((prev) => {
+      if (!(k in prev)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
+  const setT = (k: "host" | "port" | "user") => (e: ChangeEvent<HTMLInputElement>) => {
     setTunnel((t) => ({ ...t, [k]: e.target.value }));
+    setTunnelErrs((prev) => {
+      if (!(k in prev)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
+
+  /** 弹窗根节点：校验失败后把焦点移到第一个标红的字段。 */
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  /** 关闭后把焦点归还给打开弹窗的按钮（键盘用户不该被丢回 body）。 */
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    return () => {
+      try {
+        opener?.focus();
+      } catch {
+        /* 触发按钮已经不在（例如列表刷新）—— 无处可还 */
+      }
+    };
+  }, []);
 
   /** 当前引擎决定的字段形态（可见性 / 标签 / 禁用项）。 */
   const fields = fieldState(form.engineId);
@@ -91,6 +121,10 @@ export function AddConnectionDialog(props: {
     if (Object.keys(connErrs).length > 0 || Object.keys(tErrs).length > 0) {
       const n = Object.keys(connErrs).length + Object.keys(tErrs).length;
       setError(`有 ${n} 处需要修正，请看标红的字段。`);
+      // 等这一轮渲染把 aria-invalid 挂上，再把焦点送到第一个出错的输入框
+      requestAnimationFrame(() => {
+        dialogRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      });
       return;
     }
 
@@ -170,8 +204,14 @@ export function AddConnectionDialog(props: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) props.onCancel();
-      // 没有 <form> 就没有隐式提交，回车要自己接（对话框里回车=确认是惯例）
-      if (e.key === "Enter" && !busy) void submitRef.current();
+      // 没有 <form> 就没有隐式提交，回车要自己接（对话框里回车=确认是惯例）。
+      // 但焦点在按钮/下拉上时，回车是「激活这个控件」—— 比如用键盘在引擎网格
+      // 里选类型，回车不该顺带把连接提交出去。
+      if (e.key === "Enter" && !busy) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA") return;
+        void submitRef.current();
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -182,7 +222,7 @@ export function AddConnectionDialog(props: {
 
   return (
     <div className="modal-mask">
-      <div className="modal" role="dialog" aria-label="添加数据库连接">
+      <div className="modal" role="dialog" aria-label="添加数据库连接" ref={dialogRef}>
         <div className="modal-title">添加数据库连接</div>
         <div className="modal-hint">
           密码会加密保存在插件目录，不落明文。选好引擎后，端口等字段会自动带出该引擎的默认值。
@@ -304,6 +344,7 @@ export function AddConnectionDialog(props: {
                     onChange={setT("host")}
                     placeholder="10.0.0.5"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("host")}
                   />
                   {errText("host") && <span className="form-field-error">{errText("host")}</span>}
                 </label>
@@ -315,6 +356,7 @@ export function AddConnectionDialog(props: {
                     placeholder="22"
                     inputMode="numeric"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("port")}
                   />
                   {errText("port") && <span className="form-field-error">{errText("port")}</span>}
                 </label>
@@ -326,6 +368,7 @@ export function AddConnectionDialog(props: {
                     placeholder="deploy"
                     autoComplete="off"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("user")}
                   />
                   {errText("user") && <span className="form-field-error">{errText("user")}</span>}
                 </label>
@@ -338,6 +381,7 @@ export function AddConnectionDialog(props: {
                       placeholder="点「选择文件…」"
                       disabled={!tunnelOn}
                       title={tunnel.keyPath}
+                      aria-invalid={!!errText("keyPath")}
                     />
                     <button
                       type="button"

@@ -18,12 +18,23 @@
  *
  * `file: true` 表示文件型数据库：没有主机/端口，`host` 字段填的是文件路径。
  * `note` 是给用户的一句提示，说明这个引擎容易踩的坑。
+ *
+ * ⚠️ **这份清单只列内嵌引擎真的能连的类型**（2026-12-02 对随包 `dbx-mcp.exe`
+ * 逐项实测，不是照抄上游 README）：
+ *   · `mariadb` → `INVALID_CONNECTION_TYPE: Unsupported database type: mariadb`
+ *     （引擎注册表里没有这个名字；MariaDB 只能按 mysql 类型连）
+ *   · `oracle`  → `oracle driver is not installed. Please install it from the Driver Manager.`
+ *   · `duckdb`  → `DuckDB driver is not installed. ... or set DBX_DUCKDB_DRIVER_PATH.`
+ * 后两者是外挂驱动（JDBC / 本地 dylib），插件不带 Driver Manager，选了也连不上。
+ * MySQL / PostgreSQL / SQL Server / ClickHouse 实测能走到 TCP 连接阶段；
+ * Redis / MongoDB 是驱动在、但查询走各自协议（见各自的 note）。
+ * **要加新引擎，先用真引擎连一次，再进这张表。**
  */
 const ENGINES = [
   {
     id: "mysql", name: "MySQL", defaultPort: 3306, defaultUser: "root",
     defaultDatabase: null, file: false,
-    note: "默认端口 3306。MySQL 8 默认要求 TLS，库端未开 SSL 时把 TLS 改成「关闭」再试。",
+    note: "默认端口 3306。与 MySQL 协议兼容的库（如 MariaDB）也选这一项。",
   },
   {
     id: "postgres", name: "PostgreSQL", defaultPort: 5432, defaultUser: "postgres",
@@ -31,29 +42,9 @@ const ENGINES = [
     note: "默认端口 5432，默认库 postgres。连不上时先确认 pg_hba.conf 是否允许该主机。",
   },
   {
-    id: "mariadb", name: "MariaDB", defaultPort: 3306, defaultUser: "root",
-    defaultDatabase: null, file: false,
-    note: "与 MySQL 协议兼容，默认端口 3306。",
-  },
-  {
     id: "sqlserver", name: "SQL Server", defaultPort: 1433, defaultUser: "sa",
     defaultDatabase: null, file: false,
     note: "默认端口 1433。命名实例的端口可能被改写，请填实际监听端口。",
-  },
-  {
-    id: "oracle", name: "Oracle", defaultPort: 1521, defaultUser: "system",
-    defaultDatabase: "ORCL", file: false,
-    note: "默认端口 1521。默认库填服务名或 SID（如 ORCL / XEPDB1）。",
-  },
-  {
-    id: "redis", name: "Redis", defaultPort: 6379, defaultUser: "",
-    defaultDatabase: "0", file: false,
-    note: "默认端口 6379。逻辑库是 0–15 的数字，填在「默认数据库」里，不需要发 SELECT。",
-  },
-  {
-    id: "mongodb", name: "MongoDB", defaultPort: 27017, defaultUser: "root",
-    defaultDatabase: "admin", file: false,
-    note: "默认端口 27017。建议先用 admin 库里的账号认证。",
   },
   {
     id: "clickhouse", name: "ClickHouse", defaultPort: 8123, defaultUser: "default",
@@ -61,14 +52,19 @@ const ENGINES = [
     note: "HTTP 接口默认 8123（原生 TCP 是 9000）。默认用户 default、默认库 default。",
   },
   {
+    id: "redis", name: "Redis", defaultPort: 6379, defaultUser: "",
+    defaultDatabase: "0", file: false,
+    note: "默认端口 6379。面板的 SQL 编辑器不执行 Redis 命令 —— 这个连接是给 AI 的 dbx_redis_command 用的。",
+  },
+  {
+    id: "mongodb", name: "MongoDB", defaultPort: 27017, defaultUser: "root",
+    defaultDatabase: "admin", file: false,
+    note: "默认端口 27017，建议用 admin 库的账号认证。面板里要用 MongoDB 语法查询（如 db.users.find({})），不支持 SQL。",
+  },
+  {
     id: "sqlite", name: "SQLite", defaultPort: null, defaultUser: "",
     defaultDatabase: null, file: true,
     note: "文件型数据库：无需主机与端口。填绝对文件路径，文件必须已存在。",
-  },
-  {
-    id: "duckdb", name: "DuckDB", defaultPort: null, defaultUser: "",
-    defaultDatabase: null, file: true,
-    note: "文件型数据库：填 .duckdb 文件路径，文件必须已存在。",
   },
 ];
 
@@ -94,12 +90,9 @@ function fieldState(engineId) {
     showPort: !e.file,
     showCredentials: !e.file,
     showDefaultDatabase: !e.file,
-    showTls: !e.file,
     showSsh: !e.file,
     /** 被禁用的字段（渲染成 disabled，而不是隐藏 —— 让人看清为什么不适用）。 */
-    disabled: e.file
-      ? ["port", "username", "password", "database", "tls"]
-      : [],
+    disabled: e.file ? ["port", "username", "password", "database"] : [],
   };
 }
 
@@ -117,8 +110,11 @@ function applyEngineChange(prev, engineId) {
   const nowFile = e.file;
 
   if (wasFile !== nowFile) {
-    // 形态变了：主机含义都不同了，必须清空，不能拿文件路径当主机名
+    // 形态变了：主机含义都不同了，必须清空，不能拿文件路径当主机名。
+    // **连接名与 SSH 配置不是形态相关字段** —— 必须保留，否则用户填好的名字
+    // 会被「换个引擎」这个动作静默清掉（早先版本就是这样）。
     return {
+      ...prev,
       engineId,
       host: "",
       port: nowFile ? "" : String(e.defaultPort),
@@ -220,7 +216,6 @@ function emptyForm(engineId) {
     username: e.file ? "" : e.defaultUser,
     password: "",
     database: e.file ? "" : (e.defaultDatabase || ""),
-    tls: "prefer",
     ssh: false,
     sshHost: "",
     sshPort: "22",
