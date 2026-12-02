@@ -45,6 +45,7 @@ const enginePolicy = require("./lib/engine-policy.cjs");
 const dataDirLib = require("./lib/data-dir.cjs");
 const { createRouter, HttpError } = require("./lib/http-router.cjs");
 const tunnelConfig = require("./lib/tunnel-config.cjs");
+const engineAdapter = require("./lib/engine-adapter.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
@@ -529,26 +530,45 @@ class DbxClient {
   }
 
   /**
-   * 调工具，返回**完整 MCP 结果**（content + structuredContent）。
+   * 调工具，返回**完整 MCP 结果**（content + structuredContent），
+   * **不因 isError 抛错**。
    *
-   * 为什么要 structuredContent：引擎把原始 `QueryResult` 以 JSON 放在
-   * `structuredContent.result` 里（columns / rows / affected_rows /
-   * execution_time_ms / truncated …）。用它就不用解析 markdown 表格 ——
-   * 那种解析是从文本反推：数字会变字符串、NULL 和字面量 "NULL" 分不开、
-   * 单元格里含 `|` 会把列切断。结构化输出没有这些问题。
+   * 为什么需要不抛的那一层：面板的 batch 单条报错是 `isError:true` 且
+   * **没有 structuredContent** —— 它恰恰要把这条报错归一成一条 error 结果
+   * 展示给用户。经过会抛的 callToolRaw 就拿不到「第几条、错误原文」。
+   *
+   * 响应形状的解析一律走 lib/engine-adapter.cjs，不在调用点各写一遍。
+   */
+  async callToolResult(name, args) {
+    await this.start();
+    return this._rpc("tools/call", { name, arguments: args || {} });
+  }
+
+  /**
+   * 同 callToolResult，但 isError 时抛（带引擎原文）。
    *
    * 需要字符串的调用方用 callTool()（仍取 content[0].text）。
    */
   async callToolRaw(name, args) {
-    await this.start();
-    const r = await this._rpc("tools/call", { name, arguments: args || {} });
-    if (r?.isError) {
-      const text = (r?.content || [])
-        .map((c) => (c.type === "text" ? c.text : ""))
-        .join("\n");
-      throw new Error(text || "数据库引擎返回错误");
-    }
+    const r = await this.callToolResult(name, args);
+    if (r?.isError) throw new Error(engineAdapter.textOf(r) || "数据库引擎返回错误");
     return r;
+  }
+
+  /** 查询类调用 → 归一化载荷（`result`/`results` 已收敛成 `statements[]`）。 */
+  async query(args) {
+    return engineAdapter.queryPayload(await this.callToolResult("dbx_execute_query", args));
+  }
+
+  /** 多语句脚本 → 归一化载荷（单条报错的 isError 响应也原样带出）。 */
+  async batch(args) {
+    return engineAdapter.queryPayload(await this.callToolResult("dbx_execute_batch", args));
+  }
+
+  /** 表结构 → 列定义（结构化优先，markdown 兜底）；isError 仍抛。 */
+  async describe(args) {
+    const raw = await this.callToolRaw("dbx_describe_table", args);
+    return { text: engineAdapter.textOf(raw), columns: engineAdapter.describeColumns(raw) };
   }
 
   async callTool(name, args) {
@@ -596,10 +616,7 @@ async function listConnections(force = false) {
       // 结构化输出更可靠：连接名里含 `|` 也不会把表格解析切错
       list = struct.map((c) => ({ ...c, type: c.db_type ?? c.type ?? "" }));
     } else {
-      const text = (raw?.content || [])
-        .map((c) => (c.type === "text" ? c.text : ""))
-        .join("\n");
-      list = parseConnectionTable(text);
+      list = parseConnectionTable(engineAdapter.textOf(raw));
     }
   } catch (e) {
     // 策略重启等瞬间引擎不可用 —— 不要因此把已有缓存清空（面板会闪一下"没有连接"）
@@ -858,7 +875,7 @@ const SCRIPT_ROW_CAP = 100;
 function toStatementResult(r) {
   const index = r?.statement_index ?? 0;
   const elapsedMs = Number(r?.execution_time_ms) || 0;
-  if (r?.execution_error === true) {
+  if (engineAdapter.isStatementError(r)) {
     // 此处 error_message **就是**错误文本（与「成功语句里它存原文片段」是两种用法）。
     // 错误码从文本里提出来 —— 面板的错误块要显示它，空着用户就没法拿码去搜。
     const message = String(r?.error_message ?? "") || "执行出错";
@@ -1125,41 +1142,35 @@ const TOOLS = {
     // 两个可选开关只 `execute_batch` 支持（`execute_query` 没有这两个参数）。
     // **这是唯一的 API 选择依据**，不是「是不是多条」：单条也可能想包事务。
     const wantBatch = !!(a?.continueOnError || a?.useTransaction);
+    const args = {
+      connection_id: id,
+      sql: a.sql,
+      ...(a?.database ? { database: a.database } : {}),
+    };
 
-    let raw;
-    if (wantBatch) {
-      // `callToolRaw` 遇到 isError 会抛（丢掉 content 与错误码）。但 batch 的单条报错
-      // 是 isError:true 且**没有 structuredContent** —— 我们恰恰要把它归一成一条
-      // error 结果，所以直接走 _rpc 拿原始响应，不经过那层抛错。
-      raw = await dbx._rpc("tools/call", {
-        name: "dbx_execute_batch",
-        arguments: {
-          connection_id: id,
-          sql: a.sql,
-          ...(a?.database ? { database: a.database } : {}),
+    // `result`（单数）/ `results`（复数）的差异由 engine adapter 收敛：
+    // 这里只看 statements[]，以及一个 `multi` 事实（引擎按多语句路径执行
+    // → 面板展示成脚本标签）。
+    const payload = wantBatch
+      ? await dbx.batch({
+          ...args,
           ...(a?.continueOnError ? { continue_on_error: true } : {}),
           ...(a?.useTransaction ? { use_transaction: true } : {}),
-        },
-      });
-    } else {
-      // 默认走 execute_query：单条返回 `result`、多条由引擎自动路由 batch 返回 `results`。
-      raw = await dbx.callToolRaw("dbx_execute_query", {
-        connection_id: id,
-        sql: a.sql,
-        ...(a?.database ? { database: a.database } : {}),
-        max_rows: PANEL_MAX_ROWS,
-      });
-    }
+        })
+      : await dbx.query({ ...args, max_rows: PANEL_MAX_ROWS });
 
-    // 多语句 → 引擎给的是 `results`（**复数**）数组，不是 `result`。
-    // 之前只读单数 → 多条时取到 undefined → 落进文本回退，用户看到一坨 markdown。
-    const results = raw?.structuredContent?.results;
-    if (Array.isArray(results)) {
+    // 非 batch 路径的 isError 按失败处理（与改造前 callToolRaw 抛错一致）：
+    // /api/query 要 ok:false，查询历史才记得上失败。batch 的 isError 则要
+    // 归一成一条 error 结果 —— 那是下面 `payload.isError` 分支的事。
+    if (!wantBatch && payload.isError) throw new Error(payload.text || "执行出错");
+
+    if (payload.multi) {
+      const results = payload.statements;
       const elapsed = results.reduce((sum, r) => sum + (Number(r?.execution_time_ms) || 0), 0);
       // 「停在第几条」= 失败的那条是**最后**返回的一条（后面没再执行）。
       // 勾了 continue_on_error 时失败条后面还有结果，说明没停 → 不设 stoppedAtIndex。
       const lastIdx = results.length - 1;
-      const stopped = results[lastIdx]?.execution_error === true ? lastIdx : undefined;
+      const stopped = engineAdapter.isStatementError(results[lastIdx]) ? lastIdx : undefined;
       return {
         kind: "script",
         statements: results.map(toStatementResult),
@@ -1172,12 +1183,9 @@ const TOOLS = {
     }
 
     // batch 的单条报错：isError:true 且没有 structuredContent → 归一成一条 error，
-    // 否则面板拿到空白。走 execute_query 时不会到这（它会抛出，调用方按失败处理）。
-    if (raw?.isError) {
-      const text = (raw?.content || [])
-        .map((c) => (c.type === "text" ? c.text : ""))
-        .join("\n");
-      const message = text || "执行出错";
+    // 否则面板拿到空白。走 execute_query 时同样可能是 isError（无结构化结果）。
+    if (payload.isError) {
+      const message = payload.text || "执行出错";
       return {
         kind: "script",
         // 错误码从文本里提（引擎把它埋在 `ERROR 1146 (42S02)` 这类串里）。
@@ -1188,15 +1196,12 @@ const TOOLS = {
       };
     }
 
-    const qr = raw?.structuredContent?.result;
+    const qr = engineAdapter.singleStatement(payload);
     if (!qr || !Array.isArray(qr.rows)) {
       // 没有结构化结果（DDL / 写入语句等）→ 回退到文本，仍给面板可用信息
-      const text = (raw?.content || [])
-        .map((c) => (c.type === "text" ? c.text : ""))
-        .join("\n");
       return {
         kind: "message",
-        text,
+        text: payload.text,
         affectedRows: qr?.affected_rows ?? null,
         elapsedMs: Date.now() - started,
       };
@@ -1206,12 +1211,9 @@ const TOOLS = {
     // `result`，但 rows 为空、columns 为空。按表格返回会让结果区变成一张空表，
     // 用户看不到「影响了几行」。这类语句按 message 返回，把影响行数带上。
     if (qr.rows.length === 0 && !(qr.columns || []).length) {
-      const text = (raw?.content || [])
-        .map((c) => (c.type === "text" ? c.text : ""))
-        .join("\n");
       return {
         kind: "message",
-        text,
+        text: payload.text,
         affectedRows: qr.affected_rows ?? null,
         elapsedMs: qr.execution_time_ms ?? Date.now() - started,
       };
@@ -1263,9 +1265,14 @@ const TOOLS = {
     const started = Date.now();
 
     const sql = buildPageSql({ userSql, sort: a?.sort, filters: a?.filters, page: pageNo, pageSize, dialect });
-    let raw;
+    // 包装失败（UPDATE / DDL / FOR UPDATE / INTO OUTFILE …）：原样返回库的错误，
+    // 再说清「这条语句不能分页」和出路（自己写 LIMIT）。
+    const notPageable = (detail) =>
+      new Error(`这条语句不能分页，建议在 SQL 里加 LIMIT。\n${detail}`);
+
+    let payload;
     try {
-      raw = await dbx.callToolRaw("dbx_execute_query", {
+      payload = await dbx.query({
         connection_id: id,
         sql,
         ...(a?.database ? { database: a.database } : {}),
@@ -1273,16 +1280,13 @@ const TOOLS = {
         max_rows: PANEL_MAX_ROWS,
       });
     } catch (e) {
-      // 包装失败（UPDATE / DDL / FOR UPDATE / INTO OUTFILE …）：原样返回库的错误，
-      // 再说清「这条语句不能分页」和出路（自己写 LIMIT）。
-      throw new Error(
-        `这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库返回：${String(e?.message || e)}`,
-      );
+      throw notPageable(`数据库返回：${String(e?.message || e)}`);
     }
+    if (payload.isError) throw notPageable(`数据库返回：${payload.text || "执行出错"}`);
 
-    const qr = raw?.structuredContent?.result;
+    const qr = engineAdapter.singleStatement(payload);
     if (!qr || !Array.isArray(qr.rows)) {
-      throw new Error("这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库没有返回结果集。");
+      throw notPageable("数据库没有返回结果集。");
     }
     const columns = (qr.columns || []).map((name, i) => ({ name, type: qr.column_types?.[i] ?? null }));
     return {
@@ -1314,20 +1318,23 @@ const TOOLS = {
     const { id, dialect } = await connectionDialect(a?.connectionId);
 
     const sql = buildCountSql({ userSql, filters: a?.filters, dialect });
-    let raw;
+    const notPageable = (detail) =>
+      new Error(`这条语句不能分页，建议在 SQL 里加 LIMIT。\n${detail}`);
+
+    let payload;
     try {
-      raw = await dbx.callToolRaw("dbx_execute_query", {
+      payload = await dbx.query({
         connection_id: id,
         sql,
         ...(a?.database ? { database: a.database } : {}),
         max_rows: 1,
       });
     } catch (e) {
-      throw new Error(
-        `这条语句不能分页，建议在 SQL 里加 LIMIT。\n数据库返回：${String(e?.message || e)}`,
-      );
+      throw notPageable(`数据库返回：${String(e?.message || e)}`);
     }
-    const qr = raw?.structuredContent?.result;
+    if (payload.isError) throw notPageable(`数据库返回：${payload.text || "执行出错"}`);
+
+    const qr = engineAdapter.singleStatement(payload);
     const first = qr?.rows?.[0];
     const total = Array.isArray(first) ? Number(first[0]) : Number.NaN;
     if (!Number.isFinite(total)) {
@@ -1477,32 +1484,13 @@ async function tableSchema({ connectionId, database, schema, table }) {
   if (!table) throw new Error("table 必填");
   const { id, dialect } = await connectionDialect(connectionId);
 
-  const raw = await dbx.callToolRaw("dbx_describe_table", {
+  // 结构化输出优先；引擎没给时 adapter 会从 markdown 表格兜底（主键标 PRI）
+  const { columns: cols } = await dbx.describe({
     connection_id: id,
     table: String(table),
     ...(database ? { database } : {}),
     ...(schema ? { schema } : {}),
   });
-  let cols = raw?.structuredContent?.columns;
-  if (!Array.isArray(cols)) {
-    // 引擎没给结构化输出（旧版/异常）→ 从 markdown 表格读，主键列标为 `id (PK)`
-    const text = (raw?.content || []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
-    cols = text
-      .split("\n")
-      .filter((l) => l.trim().startsWith("|"))
-      .slice(2)
-      .map((l) => {
-        const cells = l.split("|").slice(1, -1).map((c) => c.trim());
-        const m = /^(.*?)\s*\(PK\)$/i.exec(cells[0] || "");
-        return {
-          name: m ? m[1] : cells[0],
-          type: cells[1] ?? "",
-          nullable: /^yes$/i.test(cells[2] ?? ""),
-          key: m ? "PRI" : "",
-        };
-      })
-      .filter((c) => c.name);
-  }
 
   const columns = cols.map((c) => {
     const type = String(c.type ?? "");
@@ -1649,16 +1637,21 @@ async function buildMutation({ connectionId, database, table, changes }) {
  */
 async function executeMutation({ database }, plan) {
   const started = Date.now();
-  const raw = await dbx.callToolRaw("dbx_execute_batch", {
+  const payload = await dbx.batch({
     connection_id: plan.id,
     sql: plan.sql,
     use_transaction: true,
     ...(database ? { database } : {}),
   });
-  const affected = raw?.structuredContent?.results?.reduce(
-    (sum, r) => sum + (Number(r?.affected_rows) || 0),
-    0,
-  ) ?? 0;
+  // 失败必须让整次提交报错：isError 之外，单条 execution_error 也要拦
+  // （以前只求和，失败条被静默计成「影响 0 行」）。
+  if (payload.isError) throw new Error(payload.text || "执行失败");
+  const failed = engineAdapter.firstStatementError(payload.statements);
+  if (failed) throw new Error(failed.message);
+  if (payload.statements.length === 0) {
+    throw new Error("数据库没有返回执行回执，无法确认变更是否生效");
+  }
+  const affected = engineAdapter.sumAffected(payload.statements);
   return {
     affectedRows: affected,
     elapsedMs: Date.now() - started,
@@ -2797,47 +2790,25 @@ async function buildSchemaSyncPlan({ left, right, direction }, deps = resolveSyn
 }
 
 /**
- * 把引擎的原始响应翻译成「成功 / 失败」。
- *
- * 单抽出来是为了能被测试直接喂各种形状 —— 尤其是 `results`（复数）与空回执，
- * 那两种正是「失败被当成成功」的高危形状。
- *
- * 规则：
- *   · `results`（复数）里任一条 `execution_error === true` → 抛
- *   · 两种形状都没有 → 抛（拿不到回执不猜「应该成功了」）
- *   · 否则取最后一条的 affected/time
- */
-function interpretSchemaExecuteResult(raw, started) {
-  const sc = raw?.structuredContent;
-  const rows = Array.isArray(sc?.results) ? sc.results : sc?.result ? [sc.result] : [];
-  for (const r of rows) {
-    if (r && r.execution_error === true) throw new Error(String(r.error_message || "执行失败"));
-  }
-  if (rows.length === 0) {
-    throw new Error("数据库没有返回执行回执，无法确认这条语句是否生效");
-  }
-  const last = rows[rows.length - 1];
-  return {
-    affected_rows: last?.affected_rows ?? null,
-    execution_time_ms: last?.execution_time_ms ?? Date.now() - started,
-  };
-}
-
-/**
  * 执行一条 DDL。**不包事务**（DDL 隐式提交）、**不 continue_on_error**（遇错即停
  * 由调用方保证 —— 这里每条单独调用一次，失败会抛）。
  *
  * 单独抽成函数是为了测试能经 deps.execute 在「第 N 条」注入失败，观察调用方
  * 是否真的遇错即停。
+ *
+ * 回执判定（`execution_error` / 空回执）由 engine adapter 统一做：
+ * 2026-11-30 这里只读 `structuredContent.result`（单数），引擎回 `results`
+ * 复数时读到 undefined → 失败被静默计成成功。
  */
 async function executeSchemaStatement(engine, sql) {
   const started = Date.now();
-  const raw = await dbx.callToolRaw("dbx_execute_query", {
+  const payload = await dbx.query({
     connection_id: engine.connectionId,
     sql,
     ...(engine.database ? { database: engine.database } : {}),
   });
-  return interpretSchemaExecuteResult(raw, started);
+  if (payload.isError) throw new Error(payload.text || "执行失败");
+  return engineAdapter.interpretExecute(payload, started);
 }
 
 
@@ -2879,7 +2850,7 @@ async function executeSchemaSync({ left, right, direction, confirmed }, deps = r
         kind: st.kind,
         table: st.table,
         ok: true,
-        elapsedMs: Number(r?.execution_time_ms) || Date.now() - started,
+        elapsedMs: Number(r?.elapsedMs) || Date.now() - started,
       });
     } catch (e) {
       executed.push({
@@ -3659,8 +3630,6 @@ process.on("SIGTERM", () => { shutdown(); process.exit(0); });
     executeSchemaSync,
     runSchemaSyncTool,
     resolveSyncDeps,
-    // 引擎回执 → 成功/失败的翻译（`results` 复数与空回执两种高危形状）
-    interpretSchemaExecuteResult,
     // Redis 工具（03）：参数编排是纯函数；闸门分流抽出来便于变异验证
     buildRedisToolCall,
     guardTierOf,
