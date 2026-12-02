@@ -3,9 +3,33 @@ import { TabBar } from "./TabBar";
 import { SqlEditor } from "./SqlEditor";
 import { DangerSqlConfirm } from "./DangerSqlConfirm";
 import { findDangerousStatements, type DangerousStatement } from "../lib/danger-sql.cjs";
+import {
+  buildPickFileRequest,
+  createPickFileWaiter,
+  toDangerStatements,
+  TIMEOUT_MESSAGE,
+} from "../lib/sql-file-ui.cjs";
+import { post } from "../api/client";
 import { useEditorStore, type Dialect } from "../state/editorStore";
-import { useResultStore, type RunOptions } from "../state/resultStore";
+import { useResultStore, type QueryResult, type RunOptions } from "../state/resultStore";
 import { useHostTheme } from "../theme";
+
+/** `/api/sql-file/preview` 的 result（见 server.cjs 同名端点）。 */
+interface SqlFilePreview {
+  path: string;
+  size: number;
+  sha256: string;
+  head: string;
+  statementCount: number;
+  dangerous: { keyword: string; text: string }[];
+}
+
+/** 已预览、等待用户确认（或直接执行）的 .sql 文件。 */
+interface PendingFile {
+  preview: SqlFilePreview;
+  /** 有危险语句时才弹 DangerSqlConfirm；无危险直接执行。 */
+  dangerous: DangerousStatement[];
+}
 
 /**
  * 编辑区：标签栏 + 编辑器 + 执行 / 执行计划按钮。
@@ -42,6 +66,10 @@ export function QueryEditorPane({
   const setSql = useEditorStore((s) => s.setSql);
   const theme = useHostTheme();
   const active = tabs.find((t) => t.id === activeId);
+  const adopt = useResultStore((s) => s.adopt);
+  // 弹窗确认/超时期间用户可能切标签 —— 执行时取「当时」的标签上下文
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   // 执行时的"选中内容"：空表示跑整段。编辑器把它写在这里，按钮读取。
   const [selection, setSelection] = useState("");
@@ -85,6 +113,86 @@ export function QueryEditorPane({
     const tabId = activeIdRef.current;
     if (!tabId) return;
     doRun(tabId, p.sql, p.selected);
+  };
+
+  // ── 打开 .sql 文件（票 01）────────────────────────────────────
+  //
+  // iframe 读不了本地文件 → 让宿主弹原生对话框（pick-open-file）。
+  // 老版本宿主不认这个 kind 会**静默丢弃**，所以必须有超时把按钮恢复，
+  // 否则就是「点了没反应」。危险判定由服务端 preview 返回，这里只展示。
+  const [picking, setPicking] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileMsg, setFileMsg] = useState<string>("");
+  const [pendingFile, setPendingFile] = useState<PendingFile | null>(null);
+  const waiterRef = useRef<ReturnType<typeof createPickFileWaiter> | null>(null);
+  // 卸载时把在等的 waiter 收尾（否则定时器还挂着，resolve 到已卸载的组件）
+  useEffect(() => () => { waiterRef.current?.cancel(); waiterRef.current = null; }, []);
+
+  const executeFile = async (p: PendingFile) => {
+    // 与 onRun 同一判据：标签自己绑的连接优先（active 在上面已判非空）
+    const { connectionId, database } = activeRef.current ?? {};
+    if (!connectionId) {
+      setFileMsg("当前标签还没有可用连接");
+      return;
+    }
+    setFileBusy(true);
+    setFileMsg("");
+    try {
+      // 服务端会重算 sha256 并与 preview 的比对；不符时**不执行**
+      const result = await post<QueryResult>("/api/sql-file/execute", {
+        connectionId,
+        database: database ?? undefined,
+        path: p.preview.path,
+        expectedHash: p.preview.sha256,
+        continueOnError: useResultStore.getState().continueOnError || undefined,
+        useTransaction: useResultStore.getState().useTransaction || undefined,
+      });
+      adopt(result);
+      setFileMsg(`已执行 ${p.preview.statementCount} 条语句（${p.preview.path}）`);
+    } catch (e) {
+      setFileMsg((e as Error).message);
+    } finally {
+      setFileBusy(false);
+    }
+  };
+
+  const openSqlFile = async () => {
+    if (picking || !hasConnection) return;
+    setFileMsg("");
+    setPicking(true);
+    const waiter = createPickFileWaiter();
+    waiterRef.current = waiter;
+    const onMessage = (ev: MessageEvent) => waiter.handle(ev);
+    window.addEventListener("message", onMessage);
+    try {
+      try {
+        window.parent.postMessage(buildPickFileRequest({ requestId: waiter.requestId }), "*");
+      } catch {
+        // 父窗口不在（独立打开面板）→ 走超时分支给出统一的「不支持」提示
+      }
+      const outcome = await waiter.promise;
+      if ("timeout" in outcome) {
+        setFileMsg(TIMEOUT_MESSAGE);
+        return;
+      }
+      if ("cancelled" in outcome) return;
+      const path = outcome.path;
+      if (!path) return; // 用户取消 —— 静默
+      const preview = await post<SqlFilePreview>("/api/sql-file/preview", { path });
+      const dangerous = toDangerStatements(preview.dangerous);
+      const pending: PendingFile = { preview, dangerous };
+      if (dangerous.length > 0) {
+        setPendingFile(pending);
+      } else {
+        await executeFile(pending);
+      }
+    } catch (e) {
+      setFileMsg((e as Error).message);
+    } finally {
+      window.removeEventListener("message", onMessage);
+      if (waiterRef.current === waiter) waiterRef.current = null;
+      setPicking(false);
+    }
   };
 
   if (!active) return null;
@@ -148,8 +256,19 @@ export function QueryEditorPane({
           包在事务里
           <span style={{ color: "var(--fg-muted)" }}>（仅 MySQL；DDL 无效）</span>
         </label>
+        <button
+          disabled={picking || fileBusy || !hasConnection}
+          onClick={() => void openSqlFile()}
+          title={
+            !hasConnection
+              ? "当前标签还没有可用连接"
+              : "打开一个 .sql 文件并执行整份脚本（先预览，危险语句会再确认）"
+          }
+        >
+          {picking || fileBusy ? "打开中…" : "打开 .sql …"}
+        </button>
         <span style={{ fontSize: 11, color: "var(--fg-muted)" }}>
-          {selection ? "将执行选中部分" : hint ?? ""}
+          {fileMsg || (selection ? "将执行选中部分" : hint ?? "")}
         </span>
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
@@ -172,6 +291,18 @@ export function QueryEditorPane({
           sql={pendingRun.sql}
           onConfirm={confirmPending}
           onCancel={() => setPendingRun(null)}
+        />
+      ) : null}
+      {pendingFile ? (
+        <DangerSqlConfirm
+          statements={pendingFile.dangerous}
+          sql={pendingFile.preview.head}
+          onConfirm={() => {
+            const p = pendingFile;
+            setPendingFile(null);
+            void executeFile(p);
+          }}
+          onCancel={() => setPendingFile(null)}
         />
       ) : null}
     </div>
