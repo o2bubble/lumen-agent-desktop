@@ -69,7 +69,8 @@ export interface ConnectionState {
   loadConnections(selectId?: string): Promise<void>;
   selectConnection(id: string): Promise<void>;
   selectDatabase(db: string): Promise<void>;
-  addConnection(c: NewConnection): Promise<void>;
+  /** 添加连接，**返回新连接 id** —— 隧道配置是第二步，需要它。（id 从新增前后的列表差集里取。） */
+  addConnection(c: NewConnection): Promise<string>;
   removeConnection(id: string): Promise<void>;
   openTable(table: string): void;
   clearPendingSql(): void;
@@ -223,8 +224,16 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
   },
 
   async addConnection(c) {
+    const before = new Set(getState().connections.map((x) => x.id));
     await post<string>("/api/connections/add", c);
     await getState().loadConnections();
+    // 新增回执只有文本，id 从「新增后多出来的那条」里取。找不到 → 报错而不是
+    // 猜个空 id 去写隧道（那会得到「缺少 connectionId」，用户看不出是哪一步的问题）。
+    const fresh = getState().connections.find((x) => !before.has(x.id));
+    if (!fresh) {
+      throw new Error("连接已提交，但刷新列表后没找到新连接（可能被并发删除）。请确认后在「引擎权限」页设置隧道。");
+    }
+    return fresh.id;
   },
 
   async removeConnection(id) {

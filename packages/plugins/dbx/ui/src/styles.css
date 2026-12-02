@@ -611,6 +611,59 @@ button.danger:hover:not(:disabled) {
   white-space: pre-wrap;
 }
 
+/* ── 添加连接：SSH 隧道区（可折叠）── */
+.tunnel-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border-medium);
+  padding-top: 8px;
+}
+.tunnel-toggle {
+  justify-content: flex-start;
+  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+  background: transparent;
+  border: none;
+}
+.tunnel-toggle:hover:not(:disabled) { background: transparent; color: var(--accent); }
+.tunnel-body { margin-top: 8px; }
+.tunnel-enable {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  margin-bottom: 8px;
+}
+.tunnel-key-row { display: flex; gap: 6px; align-items: center; }
+.tunnel-key-row input { flex: 1; min-width: 0; }
+.tunnel-auth-disabled {
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  border: 1px dashed var(--border-medium);
+  border-radius: 4px;
+}
+.form-field-error {
+  font-size: 11.5px;
+  color: var(--semantic-error);
+}
+.form-hint-error {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--semantic-error);
+}
+.side-notice {
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--semantic-success);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ── 导入对话框 ── */
 .import-section-title {
   font-size: 12px;

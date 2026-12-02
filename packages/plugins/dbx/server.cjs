@@ -41,7 +41,9 @@ const {
   MAX_CHANGES,
 } = require("./lib/sql-escape.cjs");
 const aiSafety = require("./lib/ai-safety.cjs");
+const enginePolicy = require("./lib/engine-policy.cjs");
 const dataDirLib = require("./lib/data-dir.cjs");
+const tunnelConfig = require("./lib/tunnel-config.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
@@ -201,15 +203,12 @@ function ensureWritePolicy() {
     const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
     if (row && row.settings_json) {
       const parsed = JSON.parse(row.settings_json);
-      if (parsed && parsed.mcp_access_policy) return;   // 已有策略，尊重它
+      // 已有策略，尊重它 —— 用户通过「AI 引擎权限」设了 read 后，
+      // 下次启动这里直接返回，绝不写回 full（ticket 03 的保证）。
+      if (parsed && parsed.mcp_access_policy) return;
     }
-    const policy = {
-      version: 2,
-      defaultAccess: "full",
-      visibility: "all",
-      rules: [],
-      pluginToolsMode: "auto",
-    };
+    // 默认对象只在 lib/engine-policy.cjs 定义一份，UI 补全时用的是同一份
+    const policy = enginePolicy.defaultAccessPolicy();
     db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)")
       .run(JSON.stringify({ mcp_access_policy: policy }));
     log("已写入默认访问策略（允许写）");
@@ -220,6 +219,52 @@ function ensureWritePolicy() {
     return false;
   } finally {
     try { db?.close(); } catch { /* 已经关了 */ }
+  }
+}
+
+// ── 引擎访问策略读写（ticket 03；纯逻辑在 lib/engine-policy.cjs）─────
+
+/** 读 `app_settings.settings_json` 原文；库/行不存在 → null（交给纯逻辑回落 full）。 */
+function readEngineSettingsJson() {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  let db = null;
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+    return row?.settings_json ?? null;
+  } catch {
+    // 引擎还没建库（首次运行）/ 没有表 → 按「没设置过」处理
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* 已经关了 */ }
+  }
+}
+
+/** 引擎当前档位（none/read/write/full）。 */
+function readEngineDefaultAccess() {
+  return enginePolicy.readDefaultAccess(readEngineSettingsJson());
+}
+
+/**
+ * 写档位：只改 `mcp_access_policy.defaultAccess`，其余原样回写。
+ *
+ * 读-改-写在同一个连接里做；首次运行引擎还没建库时先建表（与
+ * ensureWritePolicy 同形状），因为用户也可能先打开设置页再连库。
+ * 写失败就抛 —— 端点据此返回错误，绝不假装保存成功。
+ */
+function writeEngineDefaultAccess(level) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, settings_json TEXT)`);
+    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+    const nextJson = enginePolicy.withDefaultAccess(row?.settings_json ?? null, level);
+    db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)").run(nextJson);
+  } finally {
+    try { db.close(); } catch { /* 已经关了 */ }
   }
 }
 
@@ -238,6 +283,96 @@ function ensureSecretKey() {
   return key;
 }
 
+// ── SSH 隧道：写引擎连接配置 ──────────────────────────────────────
+//
+// 隧道是 `connections.config_json` 的 `transport_layers[0]`（纯逻辑在
+// lib/tunnel-config.cjs）。**直接写引擎库是本档最大的风险**：
+//
+//   · 只改 `transport_layers`，其余键原样回写（见 applyTunnelToConfig）
+//   · 写前备份 `dbx.db` → `dbx.db.bak-<ts>`，只留最近 3 份
+//   · 改完 `dbx.stop()`，下一次调用自动 start() —— 引擎**只在启动时**读配置，
+//     不重启的话内存里还是旧连接
+//
+// 为什么要先 stop 再读写：引擎（dbx-mcp）用 WAL 模式开着 dbx.db。`stop()` 是
+// kill 子进程，退出时 SQLite 会 checkpoint 并清掉 -wal；**必须等它真的退出**
+// （见 stopDbxAndWait），否则我们复制的备份里没有 WAL 里最新的连接配置，
+// 用 DatabaseSync 写回时也可能与引擎的写入交错。写完之后不急着 start：
+// 端点返回的数据都来自我们自己刚写的内容，下次任何 RPC 会重新拉起引擎并读新配置。
+
+const TUNNEL_BACKUP_KEEP = 3;
+
+/**
+ * stop 引擎并等子进程真的退出（stop 只是 kill，不等 exit）。
+ *
+ * 备份要先于「停下」不可行（引擎还在写盘时复制 = 拿到半个 WAL 快照），
+ * 所以顺序固定为：stop → 等退出 → 备份 → 读改写。
+ */
+function stopDbxAndWait(timeoutMs = 5000) {
+  const child = dbx.child;
+  if (!child) { dbx.stop(); return Promise.resolve(); }
+  const exited = new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once("exit", () => resolve());
+  });
+  dbx.stop();
+  return Promise.race([exited, new Promise((r) => setTimeout(r, timeoutMs).unref())]);
+}
+
+/** 把 dbx.db 复制成 dbx.db.bak-<ts>，只留最近 TUNNEL_BACKUP_KEEP 份。 */
+function backupEngineDb() {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const bak = `${dbPath}.bak-${ts}`;
+  fs.copyFileSync(dbPath, bak);
+  const baks = fs.readdirSync(DATA_DIR)
+    .filter((f) => f.startsWith("dbx.db.bak-"))
+    .sort()
+    .map((f) => path.join(DATA_DIR, f));
+  for (const old of baks.slice(0, Math.max(0, baks.length - TUNNEL_BACKUP_KEEP))) {
+    try { fs.unlinkSync(old); } catch { /* 已删 */ }
+  }
+  return bak;
+}
+
+/** 从引擎库读一个连接的 config_json；没有这个连接返回 null。 */
+function readConnectionConfig(connectionId) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const row = db.prepare("SELECT config_json FROM connections WHERE id = ?").get(connectionId);
+    return row ? String(row.config_json) : null;
+  } finally {
+    db.close();
+  }
+}
+
+/** 取当前 ssh 层（没有 → null）。坏 JSON 当「没有」，不让 get 端点报错。 */
+function currentTunnelLayer(connectionId) {
+  let cfg;
+  try { cfg = JSON.parse(readConnectionConfig(connectionId) ?? "null"); } catch { return null; }
+  const layers = cfg && Array.isArray(cfg.transport_layers) ? cfg.transport_layers : [];
+  return layers.find((l) => l && l.type === "ssh") || null;
+}
+
+/** 写回 config_json。用事务包住单条 UPDATE —— 失败不留半截。 */
+function writeConnectionConfig(connectionId, configJson) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const info = db.prepare("UPDATE connections SET config_json = ? WHERE id = ?").run(configJson, connectionId);
+    db.exec("COMMIT");
+    return Number(info.changes) > 0;
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch { /* 事务没开成 */ }
+    throw e;
+  } finally {
+    db.close();
+  }
+}
+
 // ── dbx-mcp 子进程（stdio MCP 客户端）─────────────────────────────
 //
 // 协议：JSON-RPC 2.0，每行一条消息。只实现我们需要的：initialize / tools/list /
@@ -251,6 +386,7 @@ class DbxClient {
     this.nextId = 0;
     this.ready = null;
     this.ensuredPolicy = false;   // 每次 launch 最多写/检查一次策略（见 _start）
+    this.policyManaged = false;   // 用户经界面设过档位（ticket 03）：首启补写让位
   }
 
   /** 启动并握手。重复调用复用同一个 Promise。 */
@@ -321,7 +457,10 @@ class DbxClient {
     //   · 写成功 → 锁存，重启一次；此后不再重复重启
     //   · 写失败（引擎还没建库等）→ 不锁存，下次握手仍可重试
     // 顺序很重要：先置位再调用的写法会让「一次失败」永久放弃写策略。
-    if (!this.ensuredPolicy && ensureWritePolicy()) {
+    //
+    // ticket 03：用户经界面改过档位后（this.policyManaged）就不再走这一步 ——
+    // 用户设定的档位就是最终状态，不因为「顺便启动引擎」而被改写/重启。
+    if (!this.ensuredPolicy && !this.policyManaged && ensureWritePolicy()) {
       this.ensuredPolicy = true;
       // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
       log("访问策略已更新，重启引擎使其生效");
@@ -2946,6 +3085,52 @@ async function handle(req, res) {
     } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
   }
 
+  // ── 引擎访问策略（ticket 03）──
+  if (url.pathname === "/api/engine-policy" && req.method === "GET") {
+    try {
+      return json(res, 200, {
+        ok: true,
+        result: {
+          defaultAccess: readEngineDefaultAccess(),
+          // 插件自己的审批策略：两层关系要在界面上一起解释
+          pluginPolicy: readAiPolicy().default,
+        },
+      });
+    } catch (e) { return json(res, 200, { ok: false, error: String(e?.message || e) }); }
+  }
+
+  if (url.pathname === "/api/engine-policy" && req.method === "PUT") {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const level = body?.defaultAccess;
+    if (!enginePolicy.validateLevel(level)) {
+      return json(res, 400, {
+        ok: false,
+        error: `defaultAccess 只能是 ${enginePolicy.LEVELS.join(" / ")}，收到 ${JSON.stringify(level)}`,
+      });
+    }
+    try {
+      writeEngineDefaultAccess(level);
+    } catch (e) {
+      return json(res, 200, { ok: false, error: `写入引擎策略失败：${e?.message || e}` });
+    }
+    // 引擎只在启动时读策略 → 必须重启。stop() 后下一次调用自动 start()。
+    dbx.policyManaged = true;
+    dbx.stop();
+    // 等引擎起来再回（用户点「保存」后马上看到「已重启」）；起不来如实报错，
+    // 档位已经落库，用户可重试。
+    try {
+      await dbx.start();
+      return json(res, 200, { ok: true, result: { restarted: true } });
+    } catch (e) {
+      return json(res, 200, {
+        ok: false,
+        result: { restarted: false },
+        error: `档位已保存，但引擎重启失败：${e?.message || e}`,
+      });
+    }
+  }
+
   if (url.pathname === "/api/ai-safety" && req.method === "PUT") {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
@@ -3004,6 +3189,73 @@ async function handle(req, res) {
       const a = JSON.parse(await readBody(req));
       const text = await TOOLS.dbx_add_source(a);
       return json(res, 200, { ok: true, text });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── SSH 隧道（票 01，spec 阶段 4）──────────────────────────────
+  //
+  // set：校验 → 停引擎并等退出 → 备份 dbx.db → 读改写 connections.config_json
+  //      → 下次调用自动拉起引擎（它启动时才会读 新配置）
+  // get：读当前 ssh 层（读之前不保证引擎在跑；我们自己开 DatabaseSync 读库）
+  if (url.pathname === "/api/connection-tunnel/get" && req.method === "POST") {
+    let a;
+    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const connectionId = String(a?.connectionId ?? "").trim();
+    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
+    try {
+      // 引擎可能还没建库（首次运行）—— start() 会等预热结束或重新拉起
+      await dbx.start();
+      return json(res, 200, { ok: true, result: { tunnel: currentTunnelLayer(connectionId) } });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  if (url.pathname === "/api/connection-tunnel/set" && req.method === "POST") {
+    let a;
+    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const connectionId = String(a?.connectionId ?? "").trim();
+    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
+
+    try {
+      await dbx.start();   // 确保 dbx.db 存在（首次运行时引擎才建库）
+
+      // 关掉隧道有**两种写法**：`{ layer: null }`（服务端原生形状）与
+      // `{ enabled: false }`（票据与 UI 用的形状）。早先只认前者 —— 按票据传
+      // `enabled:false` 会落进「启用」分支去校验空 host → 报错且关不掉
+      // （真机验收踩到）。两种都认，其余字段照旧。
+      // 校验**先于任何写入**（含备份），失败时库里一个字节都不动。
+      let layer;
+      const disableRequested =
+        (a?.layer === null || a?.enabled === false) && a?.host === undefined;
+      if (disableRequested) {
+        layer = null;
+      } else {
+        const keyPath = typeof a?.keyPath === "string" ? a.keyPath.trim() : "";
+        const exists = !!keyPath && fs.existsSync(keyPath);
+        const isFile = exists && fs.statSync(keyPath).isFile();
+        const err = tunnelConfig.validateTunnelInput({
+          host: a?.host, port: a?.port, user: a?.user, keyPath, exists, isFile,
+        });
+        if (err) return json(res, 200, { ok: false, error: err });
+        layer = tunnelConfig.buildTransportLayer({
+          host: a.host.trim(), port: a.port, user: a.user.trim(), keyPath,
+        });
+      }
+
+      await stopDbxAndWait();
+      const original = readConnectionConfig(connectionId);
+      if (original == null) return json(res, 200, { ok: false, error: `没有连接 ${connectionId}` });
+      const next = tunnelConfig.applyTunnelToConfig(original, layer);
+
+      backupEngineDb();
+      if (!writeConnectionConfig(connectionId, next)) {
+        return json(res, 200, { ok: false, error: `写入连接 ${connectionId} 失败（连接不存在？）` });
+      }
+      // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
+      return json(res, 200, { ok: true, result: { applied: true } });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
