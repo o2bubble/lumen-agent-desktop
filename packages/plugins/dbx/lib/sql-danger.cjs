@@ -116,4 +116,9 @@ function findDangerousStatements(sql) {
   return out;
 }
 
-module.exports = { findDangerousStatements };
+module.exports = {
+  findDangerousStatements,
+  // 供「执行 .sql 文件」数语句条数复用折叠/切分（票 01），保持同一套语义
+  maskSql: foldLiteralsAndComments,
+  splitStatements: (folded) => folded.split(";"),
+};

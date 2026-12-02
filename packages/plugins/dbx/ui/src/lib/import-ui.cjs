@@ -8,8 +8,10 @@
 /**
  * 按文件后缀判导入格式。**不做内容嗅探** —— 后端要 `format` 字段来选
  * parseCsv / parseJson，嗅探出错会把 JSON 当 CSV 解析出乱七八糟的列。
+ * `.xlsx` 也在这里认：面板内解析成 JSON 文本后，仍以 `format: "json"` 发给后端
+ * （后端只认 csv/json，见 `xlsxFormat()`）。
  * @param {string} name 文件名
- * @returns {"csv" | "json" | null}
+ * @returns {"csv" | "json" | "xlsx" | null}
  */
 function formatOfFile(name) {
   const m = /\.([^./\\]+)$/.exec(String(name || ""));
@@ -17,7 +19,17 @@ function formatOfFile(name) {
   const ext = m[1].toLowerCase();
   if (ext === "csv") return "csv";
   if (ext === "json") return "json";
+  if (ext === "xlsx") return "xlsx";
   return null;
+}
+
+/**
+ * 发给后端的 format：xlsx 在面板里已转成 JSON 文本，后端按 `json` 解析。
+ * @param {"csv" | "json" | "xlsx"} fmt
+ * @returns {"csv" | "json"}
+ */
+function uploadFormat(fmt) {
+  return fmt === "xlsx" ? "json" : fmt;
 }
 
 /**
@@ -66,4 +78,4 @@ function failureRowLines(failures) {
   }));
 }
 
-module.exports = { formatOfFile, importDisabledReason, sampleHeaders, failureRowLines };
+module.exports = { formatOfFile, uploadFormat, importDisabledReason, sampleHeaders, failureRowLines };

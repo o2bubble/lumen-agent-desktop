@@ -6,6 +6,7 @@ import {
   toCsv,
   toPlainValue,
   toJson,
+  toMarkdown,
   toSqlInsert,
   toSqlUpdate,
   toSqlWhere,
@@ -88,6 +89,46 @@ describe("toJson", () => {
   test("中文不被转义", () => {
     const out = toJson([{ name: "n" }], [["中文"]]);
     assert.ok(out.includes("中文"), "不该出现 \\u4e2d 这类转义");
+  });
+});
+
+describe("toMarkdown", () => {
+  test("基础表：表头 + 分隔行 + 数据行", () => {
+    const out = toMarkdown([{ name: "id" }, { name: "name" }], [[1, "alice"], [2, "bob"]]);
+    assert.equal(
+      out,
+      "| id | name |\n| --- | --- |\n| 1 | alice |\n| 2 | bob |",
+    );
+  });
+
+  test("`|` 被转义成 `\\|`，不撑破表格", () => {
+    const out = toMarkdown([{ name: "a" }], [["x | y"]]);
+    assert.equal(out, "| a |\n| --- |\n| x \\| y |");
+  });
+
+  test("换行（CRLF / LF / CR）变成 <br>", () => {
+    const out = toMarkdown([{ name: "a" }], [["l1\r\nl2"], ["l3\nl4"], ["l5\rl6"]]);
+    assert.equal(out, "| a |\n| --- |\n| l1<br>l2 |\n| l3<br>l4 |\n| l5<br>l6 |");
+  });
+
+  test("null / undefined 输出空串（不是字面量 null）", () => {
+    const out = toMarkdown([{ name: "a" }, { name: "b" }], [[null, undefined]]);
+    assert.equal(out, "| a | b |\n| --- | --- |\n|  |  |");
+  });
+
+  test("空 columns → 空串", () => {
+    assert.equal(toMarkdown([], []), "");
+    assert.equal(toMarkdown([], [[1, 2]]), "");
+  });
+
+  test("单列", () => {
+    const out = toMarkdown([{ name: "唯一" }], [["v"]]);
+    assert.equal(out, "| 唯一 |\n| --- |\n| v |");
+  });
+
+  test("中文原样（不转义、不编码）", () => {
+    const out = toMarkdown([{ name: "姓名" }], [["张三"]]);
+    assert.equal(out, "| 姓名 |\n| --- |\n| 张三 |");
   });
 });
 

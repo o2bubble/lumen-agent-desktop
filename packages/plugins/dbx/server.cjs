@@ -31,6 +31,8 @@ const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
 const { buildSqlitePlan, PLAN_COLS } = require("./lib/plan-sqlite.cjs");
 const { buildMysqlPlan } = require("./lib/plan-mysql.cjs");
 const importParse = require("./lib/import-parse.cjs");
+const sqlFile = require("./lib/sql-file.cjs");
+const { findDangerousStatements } = require("./lib/sql-danger.cjs");
 const { buildPageSql, buildCountSql, isProbablySelect } = require("./lib/page-sql.cjs");
 const {
   dialectOf,
@@ -1882,13 +1884,16 @@ async function runPanelQuery(a) {
       result.kind === "table" && result.columns.length > 0
         ? result.rows.length
         : Number(result.affectedRows) || 0;
+    // `.sql 文件` 执行时用摘要代替整份脚本（票 01）；面板编辑框路径不传它，逐字节不变
+    if (a?.historySql) base.sql = a.historySql;
     await recordHistory({ ...base, elapsedMs: Date.now() - started, rowCount, ok: true });
     return result;
   } catch (e) {
     const message = String(e?.message || e);
     await recordHistory({
       // 连「解析连接」都失败时 base 还没建好 —— 仍然记一条失败，SQL 照抄
-      ...(base ?? { sql: a?.sql, connectionId: a?.connectionId ?? null, connectionName: null, database: a?.database ?? null }),
+      // （.sql 文件路径传了 historySql 时同样用摘要，别把整份脚本写进历史）
+      ...(base ?? { sql: a?.historySql ?? a?.sql, connectionId: a?.connectionId ?? null, connectionName: null, database: a?.database ?? null }),
       elapsedMs: Date.now() - started,
       rowCount: 0,
       ok: false,
@@ -3030,6 +3035,75 @@ async function handle(req, res) {
       return json(res, 200, {
         ok: true,
         result: { ...result, canPage: isProbablySelect(a?.sql) },
+      });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 执行 .sql 文件（票 01）──────────────────────────────────────
+  //
+  // 预览与执行是**两次独立读文件**：执行时重算 sha256 与预览时给的一致才放行
+  // （TOCTOU）。危险判定只在服务端做，用与 AI 闸门同一份 `lib/sql-danger.cjs`；
+  // 面板只负责展示清单与确认，永远不发「我确认过了」这种无法验证的断言。
+  if (url.pathname === "/api/sql-file/preview" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const read = sqlFile.readSqlFileSync(a?.path, fs);
+      if (!read.ok) return json(res, 200, { ok: false, error: read.error });
+      const dec = sqlFile.decodeSqlFile(read.buffer);
+      if (!dec.ok) return json(res, 200, { ok: false, error: dec.error });
+      const sum = sqlFile.summarizeSqlFile(dec.text);
+      return json(res, 200, {
+        ok: true,
+        result: {
+          path: a.path,
+          size: read.buffer.length,
+          sha256: crypto.createHash("sha256").update(read.buffer).digest("hex"),
+          head: sum.head,
+          statementCount: sum.statementCount,
+          dangerous: findDangerousStatements(dec.text),
+        },
+      });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  if (url.pathname === "/api/sql-file/execute" && req.method === "POST") {
+    let a;
+    try {
+      a = JSON.parse(await readBody(req));
+    } catch {
+      return json(res, 200, { ok: false, error: "invalid JSON" });
+    }
+    const expected = String(a?.expectedHash ?? "").trim().toLowerCase();
+    if (!expected) {
+      return json(res, 200, { ok: false, error: "缺少 expectedHash —— 请先预览文件" });
+    }
+    // 文件校验放在 try 外面，**失败时直接返回，不进入执行包装**（不会记失败历史）
+    const read = sqlFile.readSqlFileSync(a?.path, fs);
+    if (!read.ok) return json(res, 200, { ok: false, error: read.error });
+    const actual = crypto.createHash("sha256").update(read.buffer).digest("hex");
+    if (actual !== expected) {
+      return json(res, 200, { ok: false, error: "文件在确认之后被修改过，请重新预览" });
+    }
+    const dec = sqlFile.decodeSqlFile(read.buffer);
+    if (!dec.ok) return json(res, 200, { ok: false, error: dec.error });
+    const sum = sqlFile.summarizeSqlFile(dec.text);
+    try {
+      const result = await runPanelQuery({
+        connectionId: a?.connectionId,
+        database: a?.database,
+        sql: dec.text,
+        continueOnError: !!a?.continueOnError,
+        useTransaction: !!a?.useTransaction,
+        // 历史里不存整份脚本；sql 字段换成摘要（见 spec「历史记录」）
+        historySql: `-- 文件: ${path.basename(a.path)}（${read.buffer.length}，${sum.statementCount} 条语句；sha256 ${actual.slice(0, 8)}）`,
+      });
+      return json(res, 200, {
+        ok: true,
+        result: { ...result, canPage: false },
       });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });

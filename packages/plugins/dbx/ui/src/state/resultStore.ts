@@ -138,6 +138,15 @@ interface ResultState {
     database?: string | null,
     opts?: RunOptions,
   ): Promise<void>;
+  /**
+   * 直接采纳一份**不在编辑框里**的查询结果（.sql 文件执行，票 01）。
+   *
+   * 为什么不复用 `run()`：run 的入参是 SQL 文本、并且会自己发 `/api/query`；
+   * .sql 文件的执行走 `/api/sql-file/execute`（带哈希校验），结果已经在手上。
+   * 这里只做「写结果 + 状态收敛」，让 `ScriptResultView` 照常渲染。
+   * `lastRun` 置空：这份结果不对应任何可重新下推的 SQL。
+   */
+  adopt(result: QueryResult): void;
   gotoPage(page: number): Promise<void>;
   setPageSize(size: number): Promise<void>;
   setSort(sort: SortSpec[]): Promise<void>;
@@ -313,6 +322,21 @@ export const useResultStore = create<ResultState>((set, getState) => {
       } catch (e) {
         set({ error: (e as Error).message, phase: "error", result: null });
       }
+    },
+
+    adopt(result) {
+      set({
+        result,
+        phase: "done",
+        error: null,
+        mode: "local",
+        paging: false,
+        counting: false,
+        countError: null,
+        lastRun: null,
+        sort: [],
+        filters: [],
+      });
     },
 
     async gotoPage(page) {
