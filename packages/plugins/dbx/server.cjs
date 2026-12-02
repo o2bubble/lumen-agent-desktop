@@ -42,6 +42,7 @@ const {
 } = require("./lib/sql-escape.cjs");
 const aiSafety = require("./lib/ai-safety.cjs");
 const dataDirLib = require("./lib/data-dir.cjs");
+const tunnelConfig = require("./lib/tunnel-config.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
@@ -236,6 +237,96 @@ function ensureSecretKey() {
   fs.writeFileSync(KEY_FILE, key, { mode: 0o600 });
   try { fs.chmodSync(KEY_FILE, 0o600); } catch { /* Windows 上 chmod 有限，忽略 */ }
   return key;
+}
+
+// ── SSH 隧道：写引擎连接配置 ──────────────────────────────────────
+//
+// 隧道是 `connections.config_json` 的 `transport_layers[0]`（纯逻辑在
+// lib/tunnel-config.cjs）。**直接写引擎库是本档最大的风险**：
+//
+//   · 只改 `transport_layers`，其余键原样回写（见 applyTunnelToConfig）
+//   · 写前备份 `dbx.db` → `dbx.db.bak-<ts>`，只留最近 3 份
+//   · 改完 `dbx.stop()`，下一次调用自动 start() —— 引擎**只在启动时**读配置，
+//     不重启的话内存里还是旧连接
+//
+// 为什么要先 stop 再读写：引擎（dbx-mcp）用 WAL 模式开着 dbx.db。`stop()` 是
+// kill 子进程，退出时 SQLite 会 checkpoint 并清掉 -wal；**必须等它真的退出**
+// （见 stopDbxAndWait），否则我们复制的备份里没有 WAL 里最新的连接配置，
+// 用 DatabaseSync 写回时也可能与引擎的写入交错。写完之后不急着 start：
+// 端点返回的数据都来自我们自己刚写的内容，下次任何 RPC 会重新拉起引擎并读新配置。
+
+const TUNNEL_BACKUP_KEEP = 3;
+
+/**
+ * stop 引擎并等子进程真的退出（stop 只是 kill，不等 exit）。
+ *
+ * 备份要先于「停下」不可行（引擎还在写盘时复制 = 拿到半个 WAL 快照），
+ * 所以顺序固定为：stop → 等退出 → 备份 → 读改写。
+ */
+function stopDbxAndWait(timeoutMs = 5000) {
+  const child = dbx.child;
+  if (!child) { dbx.stop(); return Promise.resolve(); }
+  const exited = new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once("exit", () => resolve());
+  });
+  dbx.stop();
+  return Promise.race([exited, new Promise((r) => setTimeout(r, timeoutMs).unref())]);
+}
+
+/** 把 dbx.db 复制成 dbx.db.bak-<ts>，只留最近 TUNNEL_BACKUP_KEEP 份。 */
+function backupEngineDb() {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const bak = `${dbPath}.bak-${ts}`;
+  fs.copyFileSync(dbPath, bak);
+  const baks = fs.readdirSync(DATA_DIR)
+    .filter((f) => f.startsWith("dbx.db.bak-"))
+    .sort()
+    .map((f) => path.join(DATA_DIR, f));
+  for (const old of baks.slice(0, Math.max(0, baks.length - TUNNEL_BACKUP_KEEP))) {
+    try { fs.unlinkSync(old); } catch { /* 已删 */ }
+  }
+  return bak;
+}
+
+/** 从引擎库读一个连接的 config_json；没有这个连接返回 null。 */
+function readConnectionConfig(connectionId) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    const row = db.prepare("SELECT config_json FROM connections WHERE id = ?").get(connectionId);
+    return row ? String(row.config_json) : null;
+  } finally {
+    db.close();
+  }
+}
+
+/** 取当前 ssh 层（没有 → null）。坏 JSON 当「没有」，不让 get 端点报错。 */
+function currentTunnelLayer(connectionId) {
+  let cfg;
+  try { cfg = JSON.parse(readConnectionConfig(connectionId) ?? "null"); } catch { return null; }
+  const layers = cfg && Array.isArray(cfg.transport_layers) ? cfg.transport_layers : [];
+  return layers.find((l) => l && l.type === "ssh") || null;
+}
+
+/** 写回 config_json。用事务包住单条 UPDATE —— 失败不留半截。 */
+function writeConnectionConfig(connectionId, configJson) {
+  const dbPath = path.join(DATA_DIR, "dbx.db");
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const info = db.prepare("UPDATE connections SET config_json = ? WHERE id = ?").run(configJson, connectionId);
+    db.exec("COMMIT");
+    return Number(info.changes) > 0;
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch { /* 事务没开成 */ }
+    throw e;
+  } finally {
+    db.close();
+  }
 }
 
 // ── dbx-mcp 子进程（stdio MCP 客户端）─────────────────────────────
@@ -3004,6 +3095,68 @@ async function handle(req, res) {
       const a = JSON.parse(await readBody(req));
       const text = await TOOLS.dbx_add_source(a);
       return json(res, 200, { ok: true, text });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── SSH 隧道（票 01，spec 阶段 4）──────────────────────────────
+  //
+  // set：校验 → 停引擎并等退出 → 备份 dbx.db → 读改写 connections.config_json
+  //      → 下次调用自动拉起引擎（它启动时才会读 新配置）
+  // get：读当前 ssh 层（读之前不保证引擎在跑；我们自己开 DatabaseSync 读库）
+  if (url.pathname === "/api/connection-tunnel/get" && req.method === "POST") {
+    let a;
+    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const connectionId = String(a?.connectionId ?? "").trim();
+    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
+    try {
+      // 引擎可能还没建库（首次运行）—— start() 会等预热结束或重新拉起
+      await dbx.start();
+      return json(res, 200, { ok: true, result: { tunnel: currentTunnelLayer(connectionId) } });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  if (url.pathname === "/api/connection-tunnel/set" && req.method === "POST") {
+    let a;
+    try { a = JSON.parse(await readBody(req)); } catch { return json(res, 400, { ok: false, error: "invalid JSON" }); }
+    const connectionId = String(a?.connectionId ?? "").trim();
+    if (!connectionId) return json(res, 200, { ok: false, error: "缺少 connectionId" });
+
+    try {
+      await dbx.start();   // 确保 dbx.db 存在（首次运行时引擎才建库）
+
+      // layer:null = 关掉隧道；给了字段 = 启用。校验**先于任何写入**（含备份），
+      // 失败时库里一个字节都不动。
+      let layer;
+      if (a?.layer === null && a?.host === undefined) {
+        layer = null;
+      } else {
+        const keyPath = typeof a?.keyPath === "string" ? a.keyPath.trim() : "";
+        const exists = !!keyPath && fs.existsSync(keyPath);
+        const isFile = exists && fs.statSync(keyPath).isFile();
+        const err = tunnelConfig.validateTunnelInput({
+          host: a?.host, port: a?.port, user: a?.user, keyPath, exists, isFile,
+        });
+        if (err) return json(res, 200, { ok: false, error: err });
+        layer = tunnelConfig.buildTransportLayer({
+          host: a.host.trim(), port: a.port, user: a.user.trim(), keyPath,
+        });
+      }
+
+      await stopDbxAndWait();
+      const original = readConnectionConfig(connectionId);
+      if (original == null) return json(res, 200, { ok: false, error: `没有连接 ${connectionId}` });
+      const next = tunnelConfig.applyTunnelToConfig(original, layer);
+
+      backupEngineDb();
+      if (!writeConnectionConfig(connectionId, next)) {
+        return json(res, 200, { ok: false, error: `写入连接 ${connectionId} 失败（连接不存在？）` });
+      }
+      // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
+      return json(res, 200, { ok: true, result: { applied: true } });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
