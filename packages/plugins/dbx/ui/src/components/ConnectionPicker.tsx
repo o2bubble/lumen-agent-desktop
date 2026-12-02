@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useConnectionStore } from "../state/connectionStore";
 import { AddConnectionDialog } from "./AddConnectionDialog";
 import { Confirm } from "./Confirm";
+import { post } from "../api/client";
+import type { TunnelSetPayload } from "../lib/tunnel-ui.cjs";
 
 /** 顶部工具栏：连接下拉 + 新增 + 删除。新增/删除后都重新拉列表，无需刷新面板。 */
 export function ConnectionPicker() {
@@ -16,6 +18,7 @@ export function ConnectionPicker() {
   const [adding, setAdding] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const current = connections.find((c) => c.id === currentId) ?? null;
 
@@ -57,13 +60,20 @@ export function ConnectionPicker() {
         <div className="side-empty">还没有连接。点「+ 连接」添加第一个数据库。</div>
       )}
       {actionError && <div className="side-error">{actionError}</div>}
+      {notice && <div className="side-notice">{notice}</div>}
 
       {adding && (
         <AddConnectionDialog
           onCancel={() => setAdding(false)}
-          onSubmit={async (c) => {
-            await addConnection(c);
+          onSubmit={(c) => addConnection(c)}
+          onSetTunnel={async (payload: TunnelSetPayload) => {
+            // 失败时 api/client 抛 ApiError（带后端的 error 文案）—— 交给对话框
+            // 按「两步分开报错」显示；这里不吞、不改写。
+            await post<{ applied: boolean }>("/api/connection-tunnel/set", payload);
+          }}
+          onDone={(message) => {
             setAdding(false);
+            setNotice(message);
           }}
         />
       )}
