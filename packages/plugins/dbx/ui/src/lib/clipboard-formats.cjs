@@ -51,6 +51,22 @@ function toJson(columns, rows) {
   return JSON.stringify(rows.map((r) => rowToObject(columns, r)), null, 2);
 }
 
+/** Markdown 单元格：null/undefined 空串，`|` 转义，换行压成 `<br>`（否则表格会被撑破）。 */
+function mdCell(v) {
+  if (v === null || v === undefined) return "";
+  const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+  return s.replace(/\|/g, "\\|").replace(/\r\n|\n|\r/g, "<br>");
+}
+
+/** 多行 → Markdown 表格。空列没有表头可写，返回空串。 */
+function toMarkdown(columns, rows) {
+  if (!columns.length) return "";
+  const line = (cells) => "| " + cells.join(" | ") + " |";
+  const head = line(columns.map((c) => mdCell(c.name)));
+  const sep = line(columns.map(() => "---"));
+  return [head, sep, ...rows.map((r) => line(r.map(mdCell)))].join("\n");
+}
+
 /** 单行 → `(v1, v2)`，用于拼 SQL 值列表。 */
 function valuesTuple(row, dialect) {
   return "(" + row.map((v) => sqlLiteral(v, dialect)).join(", ") + ")";
@@ -142,6 +158,7 @@ module.exports = {
   toCsv,
   toPlainValue,
   toJson,
+  toMarkdown,
   toSqlInsert,
   toSqlUpdate,
   toSqlWhere,

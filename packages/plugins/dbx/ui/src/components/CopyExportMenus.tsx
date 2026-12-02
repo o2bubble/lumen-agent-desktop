@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   toCsv,
   toJson,
+  toMarkdown,
   toSqlInsert,
   toSqlUpdate,
   toSqlWhere,
@@ -113,6 +114,13 @@ export function CopyMenu({ ctx }: { ctx: CopyExportContext }) {
           </button>
           <button style={ITEM_STYLE} onClick={() => copy(" JSON", () => toJson(ctx.columns, ctx.rows))}>
             JSON
+          </button>
+          <button
+            style={ITEM_STYLE}
+            title="标准 Markdown 表格，可直接贴进 PR / issue / 笔记"
+            onClick={() => copy(" Markdown", () => toMarkdown(ctx.columns, ctx.rows))}
+          >
+            Markdown
           </button>
           <button
             style={{ ...ITEM_STYLE, opacity: hasTable ? 1 : 0.4 }}
