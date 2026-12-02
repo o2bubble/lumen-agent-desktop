@@ -309,6 +309,163 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   flex-shrink: 0;
 }
 
+/* ── 结构树（对象分组 + 单表展开）────────────────────────────────
+   行高与 .table-item 一致；缩进一律用 padding，别用 margin（命中区会错位）。 */
+.tree-groups {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+.tree-group + .tree-group {
+  border-top: 1px solid var(--border-light);
+  margin-top: 4px;
+}
+.tree-group-head {
+  padding-bottom: 3px;
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tree-row-open {
+  background: var(--bg-hover);
+}
+.tree-expander,
+.tree-row-gap {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+}
+.tree-expander:hover {
+  color: var(--fg-primary);
+  background: transparent;
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-retry {
+  margin-left: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.tree-detail {
+  padding: 4px 8px 6px 26px; /* 左缩进对齐在箭头右侧 */
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.tree-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-bottom: 2px;
+}
+.tree-detail-actions button {
+  padding: 0 6px;
+  font-size: 11px;
+}
+.tree-detail-sec {
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.03em;
+}
+.tree-detail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tree-detail-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 0;
+  word-break: break-word;
+}
+.tree-col-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-primary);
+}
+.tree-col-type {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+.tree-col-default {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--fg-secondary);
+}
+/* PK 沿用 ER 图的金色点语义（--semantic-warning），不另造配色 */
+.tree-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+}
+.tree-badge-pk {
+  color: var(--semantic-warning);
+  border: 1px solid var(--semantic-warning);
+}
+.tree-badge-uq {
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.tree-badge-nn {
+  color: var(--fg-secondary);
+  border: 1px solid var(--border-medium);
+}
+.tree-detail-empty {
+  padding: 0 2px;
+  font-size: 11px;
+}
+
+/* 源码弹窗：比确认框宽，正文是等宽可滚动的代码块 */
+.modal.source-modal {
+  width: min(900px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.source-code {
+  flex: 1;
+  min-height: 120px;
+  max-height: calc(100vh - 140px);
+  overflow: auto;
+  margin: 10px 0 0;
+  padding: 10px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-primary);
+  white-space: pre;
+  tab-size: 2;
+  user-select: text;
+}
+
 .side-empty,
 .side-error {
   padding: 6px 10px;

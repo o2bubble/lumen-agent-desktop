@@ -1,26 +1,57 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useConnectionStore } from "../state/connectionStore";
-import { filterTables } from "../lib/connection-tree.cjs";
+import { useObjectStore, type ExpandedEntry, type TableDetail } from "../state/objectStore";
+import {
+  buildTreeView,
+  columnBadges,
+  defaultValueText,
+  fkPairText,
+  routineMeta,
+  sectionTitle,
+  sourceKindOf,
+  tableKey,
+  triggerMeta,
+  type ObjectItem,
+  type TreeSection,
+} from "../lib/object-tree.cjs";
+import { ObjectSourceDialog, type SourceTarget } from "./ObjectSourceDialog";
 
 /**
- * 表一级。过滤是**输入即筛**（本地过滤，不发请求）。
+ * 结构树：表 / 视图 / 过程与函数 / 触发器 四块，表可展开列·索引·外键。
  *
- * 显示规则：
- *   · 没选连接 / 库列表出错 → 什么都不显示（错误已由上一层给出）
- *   · 多库未选库 → 提示先选库，**不去请求**（引擎会报 No database selected）
- *   · 加载中 / 出错 → 各自的明确状态，出错时绝不留在「加载中」
+ * 命中区的分工（spec，必须守住）：
+ *   · 点表名 → `openTable`（打开查询），与改造前完全一样
+ *   · 点左侧箭头 → 展开/收起，`stopPropagation`，绝不让它顺带打开查询
+ *   · 视图/例程/触发器 → 打开源码弹窗
+ *
+ * 过滤是**输入即筛**（本地过滤，不发请求），同时筛表与视图，计数取过滤后。
+ * 展开缓存与对象分组在 `objectStore`；切连接/切库时由连接 store 调 `clear()`。
  */
 export function TableTree() {
   const currentId = useConnectionStore((s) => s.currentId);
   const databases = useConnectionStore((s) => s.databases);
   const currentDb = useConnectionStore((s) => s.currentDb);
-  const tables = useConnectionStore((s) => s.tables);
-  const tablePhase = useConnectionStore((s) => s.tablePhase);
-  const tableError = useConnectionStore((s) => s.tableError);
   const openTable = useConnectionStore((s) => s.openTable);
 
+  const groups = useObjectStore((s) => s.groups);
+  const phase = useObjectStore((s) => s.phase);
+  const error = useObjectStore((s) => s.error);
+  const load = useObjectStore((s) => s.load);
+  const expanded = useObjectStore((s) => s.expanded);
+  const toggleTable = useObjectStore((s) => s.toggleTable);
+  const refreshTable = useObjectStore((s) => s.refreshTable);
+
   const [query, setQuery] = useState("");
-  const shown = useMemo(() => filterTables(tables, query), [tables, query]);
+  const [source, setSource] = useState<SourceTarget | null>(null);
+
+  // 连接与库都确定后才拉对象；连接/库变化 → 重拉（连接 store 已先 clear）
+  useEffect(() => {
+    if (!currentId) return;
+    if (databases.length > 1 && !currentDb) return;
+    void load(currentId, currentDb);
+  }, [currentId, currentDb, databases.length, load]);
+
+  const view = useMemo(() => buildTreeView(groups, query), [groups, query]);
 
   if (!currentId) return null;
 
@@ -28,44 +59,283 @@ export function TableTree() {
 
   return (
     <section className="tree-section tree-section-table">
-      <div className="tree-head">表{tablePhase === "ready" ? ` · ${tables.length}` : ""}</div>
+      <div className="tree-head">对象</div>
 
       {needDbPick ? (
         <div className="side-empty">先在上方选择一个数据库。</div>
-      ) : tablePhase === "loading" ? (
-        <div className="side-empty">读取表…</div>
-      ) : tablePhase === "error" ? (
-        <div className="side-error">读取表失败：{tableError}</div>
-      ) : tablePhase === "idle" ? (
-        <div className="side-empty">选择数据库后列出表。</div>
-      ) : tables.length === 0 ? (
-        <div className="side-empty">这个库下没有表。</div>
+      ) : phase === "loading" && !groups ? (
+        <div className="side-empty">读取对象…</div>
+      ) : phase === "error" ? (
+        <div className="side-error">
+          读取对象失败：{error}
+          <button type="button" className="tree-retry" onClick={() => void load(currentId, currentDb)}>
+            重试
+          </button>
+        </div>
+      ) : !groups ? (
+        <div className="side-empty">选择数据库后列出对象。</div>
       ) : (
         <>
           <input
             className="table-filter"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`过滤表名（共 ${tables.length} 张）`}
+            placeholder="过滤表 / 视图 / 例程 / 触发器"
           />
-          {shown.length === 0 ? (
-            <div className="side-empty">没有匹配「{query.trim()}」的表。</div>
-          ) : (
-            <ul className="table-list">
-              {shown.map((t) => (
-                <li
-                  key={t}
-                  className="table-item"
-                  onClick={() => openTable(t)}
-                  title={`SELECT * FROM ${currentDb ? `${currentDb}.` : ""}${t} LIMIT 100`}
-                >
-                  {t}
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="tree-groups">
+            <GroupBlock section={view.table} query={query}>
+              {(item) => (
+                <TableRow
+                  key={item.name}
+                  item={item}
+                  currentId={currentId}
+                  currentDb={currentDb}
+                  expanded={expanded}
+                  onOpen={() => openTable(item.name)}
+                  onToggle={() => void toggleTable(currentId, currentDb, item.name)}
+                  onRefresh={() => void refreshTable(currentId, currentDb, item.name)}
+                  onSource={() => setSource({ kind: "table", name: item.name })}
+                />
+              )}
+            </GroupBlock>
+
+            <GroupBlock section={view.view} query={query}>
+              {(item) => (
+                <PlainRow
+                  key={item.name}
+                  item={item}
+                  hint="点击查看视图源码"
+                  onClick={() => setSource({ kind: "view", name: item.name })}
+                />
+              )}
+            </GroupBlock>
+
+            <GroupBlock section={view.routines} query={query}>
+              {(item) => (
+                <PlainRow
+                  key={`${item.name}|${item.signature ?? ""}`}
+                  item={item}
+                  meta={routineMeta(item)}
+                  hint="点击查看例程源码"
+                  onClick={() =>
+                    setSource({
+                      kind: "routine",
+                      name: item.name,
+                      objectType: item.objectType,
+                      signature: item.signature,
+                    })
+                  }
+                />
+              )}
+            </GroupBlock>
+
+            <GroupBlock section={view.triggers} query={query}>
+              {(item) => (
+                <PlainRow
+                  key={item.name}
+                  item={item}
+                  meta={triggerMeta(item)}
+                  hint="点击查看触发器源码"
+                  onClick={() => setSource({ kind: "trigger", name: item.name })}
+                />
+              )}
+            </GroupBlock>
+          </div>
         </>
       )}
+
+      {source && (
+        <ObjectSourceDialog
+          connectionId={currentId}
+          database={currentDb}
+          target={source}
+          onClose={() => setSource(null)}
+        />
+      )}
     </section>
+  );
+}
+
+/** 一组：标题带过滤后计数；失败显示错误；空且带 note 显示说明；空无 note 显示「无…」行。 */
+function GroupBlock(props: {
+  section: TreeSection;
+  query: string;
+  children: (item: ObjectItem) => ReactNode;
+}) {
+  const { section, query, children } = props;
+  return (
+    <div className="tree-group">
+      <div className="tree-head tree-group-head">{sectionTitle(section)}</div>
+      {!section.ok ? (
+        <div className="side-error">{section.error ?? "读取失败"}</div>
+      ) : section.total === 0 ? (
+        <div className="side-empty">{section.note ?? emptyText(section)}</div>
+      ) : section.items.length === 0 ? (
+        <div className="side-empty">
+          没有匹配「{query.trim()}」的{section.title}。
+        </div>
+      ) : section.note ? (
+        <div className="side-empty">{section.note}</div>
+      ) : (
+        <ul className="table-list">{section.items.map((item) => children(item))}</ul>
+      )}
+    </div>
+  );
+}
+
+function emptyText(section: TreeSection): string {
+  switch (section.title) {
+    case "表":
+      return "这个库下没有表。";
+    case "视图":
+      return "这个库下没有视图。";
+    case "过程与函数":
+      return "这个库下没有过程或函数。";
+    case "触发器":
+      return "这个库下没有触发器。";
+    default:
+      return "没有对象。";
+  }
+}
+
+function TableRow(props: {
+  item: ObjectItem;
+  currentId: string;
+  currentDb: string | null;
+  expanded: Record<string, ExpandedEntry>;
+  onOpen: () => void;
+  onToggle: () => void;
+  onRefresh: () => void;
+  onSource: () => void;
+}) {
+  const { item, currentId, currentDb, expanded, onOpen, onToggle, onRefresh, onSource } = props;
+  const entry = expanded[tableKey(currentId, currentDb, item.name)];
+  const open = entry !== undefined;
+
+  return (
+    <>
+      <li className={`table-item tree-row${open ? " tree-row-open" : ""}`} onClick={onOpen} title={item.name}>
+        <button
+          type="button"
+          className="tree-expander"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle();
+          }}
+          title={open ? "收起结构" : "展开列 / 索引 / 外键"}
+          aria-label={open ? "收起结构" : "展开结构"}
+        >
+          {open ? "▾" : "▸"}
+        </button>
+        <span className="tree-name">{item.name}</span>
+      </li>
+      {open && <TableDetailPane entry={entry} onRefresh={onRefresh} onSource={onSource} />}
+    </>
+  );
+}
+
+function isDetail(entry: ExpandedEntry): entry is TableDetail {
+  return entry !== "loading" && Array.isArray((entry as TableDetail).columns);
+}
+
+function TableDetailPane(props: { entry: ExpandedEntry; onRefresh: () => void; onSource: () => void }) {
+  const { entry, onRefresh, onSource } = props;
+  if (entry === "loading") {
+    return <div className="tree-detail side-empty">读取中…</div>;
+  }
+  if (!isDetail(entry)) {
+    return (
+      <div className="tree-detail side-error">
+        {entry.error}
+        <button type="button" className="tree-retry" onClick={onRefresh}>
+          重试
+        </button>
+      </div>
+    );
+  }
+  const detail = entry;
+  return (
+    <div className="tree-detail">
+      <div className="tree-detail-actions">
+        <button type="button" onClick={onSource} title="查看 DDL">
+          DDL
+        </button>
+        <button type="button" onClick={onRefresh} title="重新读取这张表的结构">
+          刷新
+        </button>
+      </div>
+
+      <div className="tree-detail-sec">列</div>
+      <ul className="tree-detail-list">
+        {detail.columns.map((c) => {
+          const def = defaultValueText(c);
+          return (
+            <li key={c.name} className="tree-detail-item">
+              <span className="tree-col-name">{c.name}</span>
+              <span className="tree-col-type">{c.type}</span>
+              {columnBadges(c).map((b) => (
+                <span key={b} className={`tree-badge tree-badge-${badgeClass(b)}`}>
+                  {b}
+                </span>
+              ))}
+              {def !== null && <span className="tree-col-default">默认 {def}</span>}
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="tree-detail-sec">索引</div>
+      {detail.indexes.length === 0 ? (
+        <div className="side-empty tree-detail-empty">无索引</div>
+      ) : (
+        <ul className="tree-detail-list">
+          {detail.indexes.map((ix) => (
+            <li key={ix.name} className="tree-detail-item">
+              <span className="tree-col-name">{ix.name}</span>
+              {ix.unique && <span className="tree-badge tree-badge-uq">UNIQUE</span>}
+              <span className="tree-col-type">({ix.columns.join(", ")})</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="tree-detail-sec">外键</div>
+      {detail.foreignKeys.length === 0 ? (
+        <div className="side-empty tree-detail-empty">无外键</div>
+      ) : (
+        <ul className="tree-detail-list">
+          {detail.foreignKeys.map((fk) => {
+            const pair = fkPairText(fk);
+            return (
+              <li key={fk.name} className="tree-detail-item">
+                <span className="tree-col-name">{fk.name}</span>
+                <span className="tree-col-type">
+                  {pair.from} → {pair.to}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function badgeClass(b: string): string {
+  if (b === "PK") return "pk";
+  if (b === "UQ") return "uq";
+  return "nn";
+}
+
+function PlainRow(props: { item: ObjectItem; meta?: string; hint: string; onClick: () => void }) {
+  const { item, meta, hint, onClick } = props;
+  // 行的来源类型决定弹窗 kind（视图 → kind=view …），与源码弹窗共用一份映射
+  const kind = sourceKindOf(item);
+  return (
+    <li className={`table-item tree-row tree-row-${kind}`} onClick={onClick} title={`${item.name} · ${hint}`}>
+      <span className="tree-row-gap" />
+      <span className="tree-name">{item.name}</span>
+      {meta && <span className="tree-col-type">{meta}</span>}
+    </li>
   );
 }
