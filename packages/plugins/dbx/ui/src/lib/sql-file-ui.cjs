@@ -84,21 +84,11 @@ function createPickFileWaiter({ timeoutMs = PICK_TIMEOUT_MS, requestId } = {}) {
   };
 }
 
-/** 服务端危险清单 `{ keyword, text }` → `DangerSqlConfirm` 的 `{ reason, sql }`。 */
-function toDangerStatements(list) {
-  if (!Array.isArray(list)) return [];
-  return list.map((d) => ({
-    reason: String(d?.keyword ?? ""),
-    sql: String(d?.text ?? ""),
-  }));
-}
-
 module.exports = {
   buildPickFileRequest,
   parsePickFileResult,
   createPickFileWaiter,
   newRequestId,
-  toDangerStatements,
   PICK_TIMEOUT_MS,
   TIMEOUT_MESSAGE,
 };

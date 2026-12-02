@@ -1,8 +1,18 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * 面板从 `ui/` 之外**引入的共享模块**（真相源在插件根的 `lib/`）。
+ *
+ * 它们变了 dist 就过期，必须一起算进源指纹 —— 否则改了 `lib/sql-danger.cjs`
+ * 而面板的那份没重建，打包脚本看不出来（这里正好是安全判定，不能漏）。
+ * 路径相对 `ui/` 根；`pack-plugins.py` 的 SOURCE_STAMP 用同一份清单。
+ */
+const SHARED_SOURCES = ["../lib/sql-danger.cjs"];
 
 /**
  * 源文件指纹 —— `ui/` 下除 `node_modules` 之外的一切。
@@ -29,6 +39,10 @@ function computeSourceHash(root: string): { hash: string; fileCount: number } {
     }
   };
   walk(root);
+  for (const rel of SHARED_SOURCES) {
+    const abs = join(root, rel);
+    if (existsSync(abs)) files.push(abs);
+  }
 
   const relOf = (abs: string): string => relative(root, abs).split(sep).join("/");
   files.sort((a, b) =>
@@ -76,6 +90,10 @@ function stampDist(): Plugin {
 // 会解析到那个 host 的根，而不是插件目录。
 export default defineConfig({
   base: "./",
+  resolve: {
+    // 面板与服务端共用同一份纯逻辑（危险 SQL 判定）—— 别在 ui/ 里再抄一份
+    alias: { "@shared": fileURLToPath(new URL("../lib", import.meta.url)) },
+  },
   plugins: [react(), stampDist()],
   build: {
     outDir: "../dist",

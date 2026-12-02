@@ -29,25 +29,12 @@ const DANGER_REDIS = new Set([
 
 const READ_SQL = new Set(["SELECT", "SHOW", "EXPLAIN", "DESC", "DESCRIBE", "WITH"]);
 
-// 第一组：破坏数据/结构的常规危险词。
-const DANGER_SQL = new Set(["DROP", "TRUNCATE", "ALTER"]);
-
-// 第二组：提权与服务控制（0.9.0 code review 补）。此前 classifySql 对未列出的
-// 首关键字一律兜底 write，`GRANT ALL PRIVILEGES`、`CREATE USER`、`SET GLOBAL`、
-// `LOAD DATA INFILE`、`KILL` 这些能被 AI 无审批执行。与上面 DANGER_SQL 合并使用。
-//
-// ⚠️ **这是明知代价的取舍**：名单按首词匹配、不做子句解析，所以 AI 的
-//   `CREATE TABLE ...`、`SET @var = 1` 也会被问一次（面板上多点一下「允许」）。
-// 用户已明确接受「宁可多问一句」—— 提权语句漏问一次是不可逆的；
-// 别看到 CREATE/SET 在这里就以为漏改，也别为了少问去猜子命令（DROP INDEX 与
-// DROP TABLE 同险，SET @x 与 SET GLOBAL 不同险，但按首词分不开）。
-// 普通写（INSERT / 带 WHERE 的 UPDATE / MERGE / COPY）不受影响，仍是 write。
-const DANGER_SQL_EXTRA = new Set([
-  "GRANT", "REVOKE", "CREATE", "RENAME", "SET", "LOAD", "KILL", "PURGE",
-  "INSTALL", "UNINSTALL", "RESET", "SHUTDOWN", "FLUSH", "LOCK", "UNLOCK",
-  "HANDLER", "CALL", "EXECUTE", "PREPARE", "DEALLOCATE", "ANALYZE", "OPTIMIZE",
-  "REPAIR", "CHECK", "CHECKSUM",
-]);
+// 危险 SQL 的两份名单住在 lib/sql-danger.cjs（面板确认框与服务端扫描共用那一份，
+// 名单不许各抄一份）。这里只是沿用旧名 re-export，供本模块与既有测试使用。
+const {
+  DANGER_KEYWORDS: DANGER_SQL,
+  DANGER_KEYWORDS_EXTRA: DANGER_SQL_EXTRA,
+} = require("./sql-danger.cjs");
 
 // 严重度排序：批量取最大值
 const SEVERITY = { read: 0, write: 1, danger: 2 };

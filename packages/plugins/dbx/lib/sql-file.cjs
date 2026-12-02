@@ -53,7 +53,7 @@ function countStatements(text) {
   let n = 0;
   for (const s of spans) {
     // 纯注释段 mask 后为空 —— 不算语句（与确认弹窗「不是语句」同口径）
-    if (String(s).trim()) n += 1;
+    if (String(s.text).trim()) n += 1;
   }
   return n;
 }

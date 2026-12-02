@@ -1,7 +1,5 @@
 // 给 TS 侧的类型声明（实现见 sql-file-ui.cjs，测试见 sql-file-ui.test.mjs）
 
-import type { DangerousStatement } from "./danger-sql.cjs";
-
 export interface PickFileRequestMessage {
   source: "plugin:viewer:dbx";
   kind: "pick-open-file";
@@ -24,7 +22,6 @@ export function buildPickFileRequest(opts?: { requestId?: string; plugin?: strin
 export function parsePickFileResult(msgOrEvent: unknown, requestId: string): { path: string | null } | null;
 export function createPickFileWaiter(opts?: { timeoutMs?: number; requestId?: string }): PickFileWaiter;
 export function newRequestId(): string;
-export function toDangerStatements(list: { keyword: string; text: string }[] | undefined): DangerousStatement[];
 
 export const PICK_TIMEOUT_MS: number;
 export const TIMEOUT_MESSAGE: string;

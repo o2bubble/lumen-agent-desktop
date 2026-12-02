@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { DangerousStatement } from "../lib/danger-sql.cjs";
+import type { DangerousStatement } from "@shared/sql-danger.cjs";
 
 /**
  * 手动执行危险 SQL 前的确认弹窗（自绘）。
@@ -79,7 +79,7 @@ export function DangerSqlConfirm(props: {
                 <code style={{ color: "var(--semantic-error)" }}>{s.reason}</code>
                 <span style={{ margin: "0 6px", color: "var(--fg-muted)" }}>·</span>
                 <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-                  {firstLine(s.sql)}
+                  {firstLine(s.text)}
                 </span>
               </li>
             ))}

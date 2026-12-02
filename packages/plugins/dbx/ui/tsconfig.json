@@ -12,7 +12,10 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": []
+    "types": [],
+    "paths": {
+      "@shared/*": ["../lib/*"]
+    }
   },
   "include": ["src"]
 }
