@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { get, post } from "../api/client";
+import { useObjectStore } from "./objectStore";
 import { createRequestGuard, parseNameList, pickDatabase, tableSelectSql } from "../lib/connection-tree.cjs";
 
 /** `/api/connections` 的一行（字段名来自服务端解析 markdown 表头，原样保留）。 */
@@ -138,6 +139,7 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
     } else {
       // 没有可用连接：把下游清成「空」而不是「加载中」
       set({ currentId: null, databases: [], dbPhase: "idle", dbError: null, currentDb: null, tables: [], tablePhase: "idle", tableError: null });
+      useObjectStore.getState().clear();
     }
   },
 
@@ -162,6 +164,8 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
       tablePhase: "idle",
       tableError: null,
     });
+    // 结构树的展开缓存与对象分组同属「上一个连接的」，一并清掉
+    useObjectStore.getState().clear();
     if (!conn) return;
 
     let dbs: string[];
@@ -193,6 +197,8 @@ export const useConnectionStore = create<ConnectionState>((set, getState) => ({
     if (!currentId) return;
 
     const token = tableGuard.next();
+    // 切库：结构树的展开缓存绝不留上一个库的结构
+    useObjectStore.getState().clear();
     set({
       currentDb: db,
       tables: [],

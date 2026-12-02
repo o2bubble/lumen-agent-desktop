@@ -305,4 +305,9 @@ module.exports = {
   classifySql,
   classifyBatch,
   createApprovalQueue,
+  // 面板手动执行的危险判定（lib/sql-danger.cjs）复用这两份名单：AI 闸门与
+  // 面板必须问同一批语句，各写一份必然漂移。只读导出，别拿去改。
+  DANGER_SQL,
+  DANGER_SQL_EXTRA,
+  stripLeadingComments,
 };

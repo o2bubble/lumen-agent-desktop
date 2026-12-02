@@ -23,6 +23,8 @@ const { spawn } = require("node:child_process");
 const { applyQueryView } = require("./lib/sort-filter.cjs");
 const erSql = require("./lib/er-sql.cjs");
 const { buildGraph } = require("./lib/er-graph.cjs");
+const { parseObjectList } = require("./lib/object-list.cjs");
+const { buildTableDetail } = require("./lib/table-detail.cjs");
 const schemaDiff = require("./lib/schema-diff.cjs");
 const { buildSyncPlan } = require("./lib/schema-sync.cjs");
 const { validateExplainTarget, planStatement } = require("./lib/plan-sql.cjs");
@@ -358,12 +360,15 @@ class DbxClient {
         reject(e);
         return;
       }
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           reject(new Error(`数据库引擎响应超时（${method}）`));
         }
       }, timeoutMs);
+      // 不 unref 的话这条 60s 定时器会把事件循环钉住：请求早就返回了，进程却要等
+      // 它烧完才退出（测试里表现为用例全绿但 `node --test` 挂到超时）。
+      if (timer.unref) timer.unref();
     });
   }
 
@@ -1998,6 +2003,300 @@ function erQueryChannel(connectionId, database) {
   return { runQuery, fetchPage };
 }
 
+// ── 结构浏览（spec「看得见结构」，ticket 02）──────────────────────
+//
+// 三个面板端点：对象列表 / 单表结构 / 对象源码。与 ER 图共用同一条查询通道
+// （erQueryChannel：同一缓存、同一套 9000 行预算、同样串行）。
+//
+// 降级原则与 ER 图一致但更细：/api/objects 的**三组各自取数、各自降级** ——
+// 一个 information_schema 权限不足不该让整棵树消失；/api/table-detail 则相反，
+// 任一条失败就整份失败（半份结构会让人以为「这张表没有索引」）。
+
+const OBJECT_GROUP_ERROR = (e) => String(e?.message || e || "未知错误");
+
+/** 一次查询拿全部行（走面板通道 + 翻页）；失败抛。 */
+async function queryRows(connectionId, database, sql) {
+  const { runQuery, fetchPage } = erQueryChannel(connectionId, database);
+  return (await fetchAllRows(runQuery, fetchPage, sql)).rows;
+}
+
+/**
+ * 触发器列表。三种方言的 SQL 统一输出 [name, table, timing, event]，
+ * 与列表端点的 `{ name, kind: "trigger", table }` 形状对上；取不到的位留空串。
+ * 引擎没有触发器工具（spec：自己查系统表），所以这里手写。
+ */
+function triggersSql(dialect, db, table) {
+  const dbLit = sqlLiteral(db == null ? "" : String(db), dialect);
+  switch (dialect) {
+    case "mysql":
+      return (
+        "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION " +
+        "FROM information_schema.TRIGGERS " +
+        `WHERE TRIGGER_SCHEMA = ${dbLit} ` +
+        "ORDER BY EVENT_OBJECT_TABLE, TRIGGER_NAME"
+      );
+    case "sqlite":
+      // 不按库名过滤（同 er-sql 的理由：SQLite 的库是文件）；给的库名是别名/路径，
+      // 按它过滤会把触发器滤空 —— 宁可多给，不可漏。
+      return (
+        "SELECT name AS trigger_name, tbl_name AS table_name, '' AS timing, '' AS event " +
+        "FROM sqlite_master WHERE type = 'trigger' ORDER BY tbl_name, name"
+      );
+    case "pg":
+      if (table) {
+        return (
+          "SELECT t.tgname AS trigger_name, c.relname AS table_name, '' AS timing, '' AS event " +
+          "FROM pg_catalog.pg_trigger t " +
+          "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid " +
+          "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+          `WHERE NOT t.tgisinternal AND n.nspname = ${dbLit} AND c.relname = ${sqlLiteral(String(table), "pg")} ` +
+          "ORDER BY c.relname, t.tgname"
+        );
+      }
+      return (
+        "SELECT t.tgname AS trigger_name, c.relname AS table_name, '' AS timing, '' AS event " +
+        "FROM pg_catalog.pg_trigger t " +
+        "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid " +
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace " +
+        `WHERE NOT t.tgisinternal AND n.nspname = ${dbLit} ` +
+        "ORDER BY c.relname, t.tgname"
+      );
+    default:
+      return null;
+  }
+}
+
+/**
+ * `/api/objects` 的三组取数。每组**独立 try**：表组失败只让表组 ok:false。
+ * 返回 `{ tables, routines, triggers }`，每组 `{ ok, items, error? | note? }`。
+ */
+async function buildObjectGroups({ connectionId, database, dialect, dbType, table }) {
+  // ── 表与视图 ──
+  const tables = await (async () => {
+    try {
+      const text = await TOOLS.dbx_list_tables({ connectionId, database });
+      return { ok: true, items: parseObjectList(text) };
+    } catch (e) {
+      return { ok: false, items: [], error: OBJECT_GROUP_ERROR(e) };
+    }
+  })();
+
+  // ── 例程 ──
+  // SQLite 没有存储过程/函数：**根本不去调引擎**（调了也只会报错），直接给说明。
+  // 这是「说明」不是「错误」：ok:true + note，界面显示灰字而不是红字。
+  const routines = await (async () => {
+    if (dialect === "sqlite") {
+      return { ok: true, items: [], note: "SQLite 不支持存储过程/函数" };
+    }
+    try {
+      const id = await resolveId(connectionId);
+      const text = await dbx.callTool("dbx_list_routines", {
+        connection_id: id,
+        ...(database ? { database } : {}),
+      });
+      return { ok: true, items: parseRoutineList(text) };
+    } catch (e) {
+      return { ok: false, items: [], error: OBJECT_GROUP_ERROR(e) };
+    }
+  })();
+
+  // ── 触发器 ──
+  const triggers = await (async () => {
+    const sql = triggersSql(dialect, database, table);
+    if (!sql) {
+      return {
+        ok: false,
+        items: [],
+        error: `数据库类型 ${JSON.stringify(dbType ?? dialect)} 的触发器浏览暂不支持`,
+      };
+    }
+    try {
+      const rows = await queryRows(connectionId, database, sql);
+      const items = rows.map((r) => ({
+        name: String(r[0] ?? ""),
+        kind: "trigger",
+        table: String(r[1] ?? ""),
+        timing: String(r[2] ?? ""),
+        event: String(r[3] ?? ""),
+      })).filter((t) => t.name !== "");
+      return { ok: true, items };
+    } catch (e) {
+      return { ok: false, items: [], error: OBJECT_GROUP_ERROR(e) };
+    }
+  })();
+
+  return { tables, routines, triggers };
+}
+
+/**
+ * 引擎 `dbx_list_routines` 的文本 → `{ name, kind, objectType?, signature? }`。
+ * 认三种常见形状（引擎版本间不统一，按 name/type/signature 之类的列名读）：
+ *   markdown 表（`| name | type |`）、列表式（`- p_x (PROCEDURE)`）、JSON 数组。
+ * 认不出就退化成 `parseObjectList` 的名字/类型语义 —— 宁可少点字段也别丢条目。
+ */
+function parseRoutineList(text) {
+  const raw = String(text == null ? "" : text).trim();
+  if (raw === "") return [];
+  if (raw.startsWith("[") || raw.startsWith("{")) {
+    try {
+      const j = JSON.parse(raw);
+      const arr = Array.isArray(j) ? j : Array.isArray(j?.routines) ? j.routines : [];
+      const out = arr
+        .map((o) => ({
+          name: String(o?.name ?? o?.object_name ?? o?.routine_name ?? "").trim(),
+          kind: "routine",
+          objectType: String(o?.type ?? o?.object_type ?? o?.routine_type ?? "").toUpperCase() || undefined,
+          signature: o?.signature == null ? undefined : String(o.signature),
+        }))
+        .filter((o) => o.name);
+      if (out.length || arr.length === 0) return out;
+    } catch { /* 不是 JSON，往下走文本分支 */ }
+  }
+  const lines = raw.split("\n").filter((l) => l.trim().startsWith("|"));
+  if (lines.length >= 2) {
+    const cells = (l) => l.split("|").slice(1, -1).map((c) => c.trim());
+    const head = cells(lines[0]).map((h) => h.toLowerCase());
+    const col = (...names) => head.findIndex((h) => names.includes(h));
+    const iName = col("name", "routine_name", "object_name", "名称");
+    const iType = col("type", "routine_type", "object_type", "类型");
+    const iSig = col("signature", "arguments", "参数");
+    if (iName >= 0) {
+      const out = [];
+      for (const line of lines.slice(2)) {
+        const c2 = cells(line);
+        const name = c2[iName] || "";
+        if (!name) continue;
+        out.push({
+          name,
+          kind: "routine",
+          ...(iType >= 0 && c2[iType] ? { objectType: c2[iType].toUpperCase() } : {}),
+          ...(iSig >= 0 && c2[iSig] ? { signature: c2[iSig] } : {}),
+        });
+      }
+      return out;
+    }
+  }
+  return parseObjectList(raw).map((o) => ({ name: o.name, kind: "routine" }));
+}
+
+/**
+ * `/api/table-detail`：三条单表 SQL **串行**取全 → buildTableDetail 装配。
+ *
+ * 串行不是性能考虑：结果缓存只留 3 份，并行会让正在翻页的那条被挤掉
+ * （与 ER 图同一理由，见 erQueryChannel 注释）。
+ *
+ * 任一条失败 → 抛。**绝不返回半份**：只剩列、索引查询失败时，面板会把
+ * 「查不到索引」画成「没有索引」，用户据此判断查询走不走索引，误导比报错糟。
+ */
+async function buildTableStructure({ connectionId, database, dialect, table }) {
+  const sqls = [
+    erSql.columnsSqlForTable(dialect, { database }, table),
+    erSql.indexesSqlForTable(dialect, { database }, table),
+    erSql.fksSqlForTable(dialect, { database }, table),
+  ];
+  if (sqls.some((s) => !s)) {
+    throw new Error(`数据库类型 ${JSON.stringify(dialect)} 暂不支持表结构展开`);
+  }
+  const runs = [];
+  for (const [label, sql] of [["列", sqls[0]], ["索引", sqls[1]], ["外键", sqls[2]]]) {
+    try {
+      runs.push(await queryRows(connectionId, database, sql));
+    } catch (e) {
+      // 哪一段失败要写出来：用户看到「索引查询失败」才知道不是这张表没有索引
+      throw new Error(`读取表 ${table} 的${label}失败：${OBJECT_GROUP_ERROR(e)}`);
+    }
+  }
+  const detail = buildTableDetail({ table, columnRows: runs[0], indexRows: runs[1], fkRows: runs[2] });
+  // 零列 = 这张表不存在（或过滤没生效）。SQLite 的 pragma 函数对不存在的表
+  // **不报错、返回空**，三条 SQL 全绿 —— 不在这里判，就会回一份「空表结构」，
+  // 面板把它画成「这张表没有列也没有索引」，比报错糟得多（spec：失败不返回半份）。
+  // 视图也会走成零列：视图的结构是对象源码那件事，这里明确拒绝。
+  if (detail.columns.length === 0) {
+    throw new Error(`找不到表 ${table}，或它是视图（视图请看对象源码）`);
+  }
+  return detail;
+}
+
+/**
+ * `/api/object-source`：DDL / 源码。
+ *   kind=table|view   MySQL 走 showCreateTable（结构同步那份，别复制），
+ *                     SQLite 读 sqlite_master.sql，PG 明确「暂不支持」
+ *   kind=trigger      MySQL 读 information_schema.TRIGGERS.ACTION_STATEMENT，
+ *                     SQLite 读 sqlite_master.sql，PG「暂不支持」
+ *   kind=routine      转发引擎 dbx_get_routine_source（objectType / signature 透传）
+ * 返回 `{ text, language }`；失败一律抛，由端点转成 ok:false。
+ */
+async function readObjectSource({ connectionId, database, kind, name, objectType, signature }, ctx) {
+  const { id, dialect, dbType } = ctx;
+  const notSupported = (what) => {
+    throw new Error(`${JSON.stringify(dbType ?? dialect)} 暂不支持查看${what}`);
+  };
+  const KINDS = new Set(["table", "view", "routine", "trigger"]);
+  if (!KINDS.has(kind)) {
+    throw new Error(`kind 必须是 ${[...KINDS].join(" / ")} 之一，实得 ${JSON.stringify(kind)}`);
+  }
+  if (!name) throw new Error("name 必填");
+
+  if (kind === "routine") {
+    if (dialect === "sqlite") throw new Error("SQLite 不支持存储过程/函数");
+    const text = await dbx.callTool("dbx_get_routine_source", {
+      connection_id: id,
+      ...(database ? { database } : {}),
+      name: String(name),
+      ...(objectType ? { object_type: String(objectType).toUpperCase() } : {}),
+      ...(signature ? { signature: String(signature) } : {}),
+    });
+    // 引擎可能返回 JSON（{source: ...}）或纯文本 —— 统一成字符串
+    let out = String(text ?? "");
+    try {
+      const j = JSON.parse(out);
+      const src = j?.source ?? j?.definition ?? j?.body ?? j?.sql;
+      if (typeof src === "string") out = src;
+    } catch { /* 纯文本 */ }
+    if (out.trim() === "") throw new Error(`例程 ${name} 没有返回源码`);
+    return { text: out, language: "sql" };
+  }
+
+  if (dialect === "mysql") {
+    if (kind === "trigger") {
+      const rows = await queryRows(
+        id,
+        database,
+        "SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS " +
+          `WHERE TRIGGER_SCHEMA = ${sqlLiteral(String(database ?? ""), "mysql")} ` +
+          `AND TRIGGER_NAME = ${sqlLiteral(String(name), "mysql")}`,
+      );
+      const body = rows[0]?.[0];
+      if (typeof body !== "string" || body.trim() === "") {
+        throw new Error(`触发器 ${name} 没有找到定义`);
+      }
+      return { text: body, language: "sql" };
+    }
+    // table / view：复用结构同步的 SHOW CREATE TABLE（同一取数、同一报错文案）
+    const channel = erQueryChannel(id, database);
+    const { ddl } = await showCreateTable(channel, database, String(name));
+    return { text: ddl, language: "sql" };
+  }
+
+  if (dialect === "sqlite") {
+    // sqlite_master 里 table/view/trigger 的源码都在 sql 列。type 用参数里的 kind，
+    // 防止「拿一个视图的名字去按表查」这类错配悄悄返回别的对象。
+    const rows = await queryRows(
+      id,
+      database,
+      "SELECT sql FROM sqlite_master " +
+        `WHERE type = ${sqlLiteral(kind, "sqlite")} AND name = ${sqlLiteral(String(name), "sqlite")}`,
+    );
+    const sqlText = rows[0]?.[0];
+    if (typeof sqlText !== "string" || sqlText.trim() === "") {
+      throw new Error(`找不到${kind === "view" ? "视图" : kind === "trigger" ? "触发器" : "表"} ${name} 的定义`);
+    }
+    return { text: sqlText, language: "sql" };
+  }
+
+  return notSupported(kind === "view" ? "视图" : "表");
+}
+
 // ── 执行计划（spec D6/D7）─────────────────────────────────────────
 //
 // EXPLAIN 前缀是拼在用户 SQL 前面的，所以**校验先行**（D7）：端点可被直接调用，
@@ -2849,6 +3148,65 @@ async function handle(req, res) {
         });
       }
       return json(res, 200, { ok: true, graph });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 对象列表：表与视图 / 例程 / 触发器，三组独立降级（spec 结构浏览）──
+  if (url.pathname === "/api/objects" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const { id, dialect, dbType } = await connectionDialect(a?.connectionId);
+      const groups = await buildObjectGroups({
+        connectionId: id,
+        database: a?.database,
+        dialect,
+        dbType,
+        table: a?.table,
+      });
+      // 整请求 ok:true：组级失败在各组里报告。界面据此逐组显示，一棵失败不拖垮全树。
+      return json(res, 200, { ok: true, groups });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 单表结构：三条单表 SQL 串行取全 → 装配（任一条失败即整份失败）──
+  if (url.pathname === "/api/table-detail" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      if (!a?.table) throw new Error("table 必填");
+      const { id, dialect } = await connectionDialect(a.connectionId);
+      const detail = await buildTableStructure({
+        connectionId: id,
+        database: a.database,
+        dialect,
+        table: String(a.table),
+      });
+      return json(res, 200, { ok: true, detail });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  // ── 对象源码：表的 DDL / 视图 / 例程 / 触发器的定义 ──
+  if (url.pathname === "/api/object-source" && req.method === "POST") {
+    try {
+      const a = JSON.parse(await readBody(req));
+      const ctx = await connectionDialect(a?.connectionId);
+      const src = await readObjectSource(
+        {
+          connectionId: ctx.id,
+          database: a?.database,
+          kind: a?.kind,
+          name: a?.name,
+          objectType: a?.objectType,
+          signature: a?.signature,
+        },
+        ctx,
+      );
+      return json(res, 200, { ok: true, ...src });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e?.message || e) });
     }
