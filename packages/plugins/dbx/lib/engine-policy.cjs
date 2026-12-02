@@ -92,6 +92,28 @@ function withDefaultAccess(settingsJson, level) {
   return JSON.stringify(next);
 }
 
+/**
+ * 首启补策略的决策（纯函数）：settings_json 里**已有** `mcp_access_policy`
+ * → 不动（尊重用户档位）；否则合并写入默认档位。
+ *
+ * ⚠️ 「合并」不是修饰词：engine 自己的 `app_settings.settings_json` 里还有
+ * 别的顶层键（引擎维护）。早先 ensureWritePolicy 直接 INSERT 一个只含
+ * `{mcp_access_policy}` 的新对象 —— 把引擎的其它设置静默丢了。
+ */
+function planInitialPolicy(settingsJson) {
+  const settings = parseSettings(settingsJson);
+  if (settings && settings.mcp_access_policy) {
+    return {
+      write: false,
+      settingsJson: typeof settingsJson === "string" ? settingsJson : null,
+    };
+  }
+  return {
+    write: true,
+    settingsJson: withDefaultAccess(settingsJson, defaultAccessPolicy().defaultAccess),
+  };
+}
+
 module.exports = {
   LEVELS,
   defaultAccessPolicy,
@@ -99,4 +121,5 @@ module.exports = {
   parseSettings,
   readDefaultAccess,
   withDefaultAccess,
+  planInitialPolicy,
 };

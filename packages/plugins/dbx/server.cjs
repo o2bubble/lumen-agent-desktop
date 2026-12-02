@@ -46,6 +46,7 @@ const dataDirLib = require("./lib/data-dir.cjs");
 const { createRouter, HttpError } = require("./lib/http-router.cjs");
 const tunnelConfig = require("./lib/tunnel-config.cjs");
 const engineAdapter = require("./lib/engine-adapter.cjs");
+const engineDbLib = require("./lib/engine-db.cjs");
 
 const PLUGIN_ROOT = __dirname;
 /**
@@ -194,33 +195,35 @@ function log(...args) {
  * 和「AI 能不能写」分开是更好的设计，但那需要引擎支持 per-caller 策略 ——
  * 当前版本没有。第一版先用 full，并在插件说明里讲清楚。
  */
-function ensureWritePolicy() {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  let db = null;
+async function ensureWritePolicy() {
+  // 先只读看一眼（不停引擎）：绝大多数启动都是「策略已存在」，不该为此
+  // 每次都停一次引擎、多一份备份。库/表还没建时 read 会抛，按「没有策略」处理。
+  let existing = null;
+  try { existing = readEngineSettingsJson(); } catch { existing = null; }
+  if (!enginePolicy.planInitialPolicy(existing).write) return false;
+
   try {
-    // better-sqlite3 不在插件依赖里；用 node 内置的 sqlite（Node 22+）
-    const { DatabaseSync } = require("node:sqlite");
-    db = new DatabaseSync(dbPath);
-    db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, settings_json TEXT)`);
-    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
-    if (row && row.settings_json) {
-      const parsed = JSON.parse(row.settings_json);
+    // 改写走统一协议：停引擎 → 等退出 → 备份 → 事务内改。
+    // 用 startup 变体：这里是握手过程内部，不能清 ready（见其注释）。
+    return await startupEngineDbStore.withDb((db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, settings_json TEXT)`);
+      const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+      // 以**库里的最新值**再判一次（只读检查与写入之间可能被重入）
+      const plan = enginePolicy.planInitialPolicy(row?.settings_json ?? null);
       // 已有策略，尊重它 —— 用户通过「AI 引擎权限」设了 read 后，
       // 下次启动这里直接返回，绝不写回 full（ticket 03 的保证）。
-      if (parsed && parsed.mcp_access_policy) return;
-    }
-    // 默认对象只在 lib/engine-policy.cjs 定义一份，UI 补全时用的是同一份
-    const policy = enginePolicy.defaultAccessPolicy();
-    db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)")
-      .run(JSON.stringify({ mcp_access_policy: policy }));
-    log("已写入默认访问策略（允许写）");
-    return true;         // 调用方据此重启引擎让策略生效
+      if (!plan.write) return false;
+      // planInitialPolicy 会**合并**其它顶层键；早先这里直接 INSERT 一个只含
+      // mcp_access_policy 的新对象，把引擎自己的设置静默丢了。
+      db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)")
+        .run(plan.settingsJson);
+      log("已写入默认访问策略（允许写）");
+      return true;         // 调用方据此重启引擎让策略生效
+    });
   } catch (e) {
-    // 引擎还没建库（首次运行）时 dbx.db 不存在 —— 等它自己建好再写
+    // 引擎还没建库（首次运行）时写入会失败 —— 下次握手仍可重试
     log("设置访问策略失败（引擎可能还没建库）:", e?.message);
     return false;
-  } finally {
-    try { db?.close(); } catch { /* 已经关了 */ }
   }
 }
 
@@ -228,18 +231,14 @@ function ensureWritePolicy() {
 
 /** 读 `app_settings.settings_json` 原文；库/行不存在 → null（交给纯逻辑回落 full）。 */
 function readEngineSettingsJson() {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  let db = null;
   try {
-    const { DatabaseSync } = require("node:sqlite");
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
-    return row?.settings_json ?? null;
+    return engineDbStore.read((db) => {
+      const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
+      return row?.settings_json ?? null;
+    });
   } catch {
     // 引擎还没建库（首次运行）/ 没有表 → 按「没设置过」处理
     return null;
-  } finally {
-    try { db?.close(); } catch { /* 已经关了 */ }
   }
 }
 
@@ -251,23 +250,20 @@ function readEngineDefaultAccess() {
 /**
  * 写档位：只改 `mcp_access_policy.defaultAccess`，其余原样回写。
  *
- * 读-改-写在同一个连接里做；首次运行引擎还没建库时先建表（与
+ * 读-改-写在同一个事务里做；首次运行引擎还没建库时先建表（与
  * ensureWritePolicy 同形状），因为用户也可能先打开设置页再连库。
  * 写失败就抛 —— 端点据此返回错误，绝不假装保存成功。
+ *
+ * 走统一协议（停引擎 → 备份 → 事务）：引擎以 WAL 模式开着库，
+ * 边跑边写拿不到一致的备份，也可能与引擎自己的写入交错。
  */
-function writeEngineDefaultAccess(level) {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(dbPath);
-  try {
+async function writeEngineDefaultAccess(level) {
+  await engineDbStore.withDb((db) => {
     db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, settings_json TEXT)`);
     const row = db.prepare("SELECT settings_json FROM app_settings WHERE id = 1").get();
     const nextJson = enginePolicy.withDefaultAccess(row?.settings_json ?? null, level);
     db.prepare("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?)").run(nextJson);
-  } finally {
-    try { db.close(); } catch { /* 已经关了 */ }
-  }
+  });
 }
 
 function ensureSecretKey() {
@@ -285,23 +281,18 @@ function ensureSecretKey() {
   return key;
 }
 
-// ── SSH 隧道：写引擎连接配置 ──────────────────────────────────────
+// ── 引擎库访问（协议在 lib/engine-db.cjs）──────────────────────────
 //
-// 隧道是 `connections.config_json` 的 `transport_layers[0]`（纯逻辑在
-// lib/tunnel-config.cjs）。**直接写引擎库是本档最大的风险**：
+// **直接写引擎库是本插件最大的风险**。三处写路径（SSH 隧道、引擎档位、
+// 首启补策略）过去各写各的防护，现在统一走 engineDbStore.withDb：
 //
-//   · 只改 `transport_layers`，其余键原样回写（见 applyTunnelToConfig）
-//   · 写前备份 `dbx.db` → `dbx.db.bak-<ts>`，只留最近 3 份
-//   · 改完 `dbx.stop()`，下一次调用自动 start() —— 引擎**只在启动时**读配置，
-//     不重启的话内存里还是旧连接
+//   停引擎 → 等子进程真的退出 → 备份（留 3 份）→ 打开 → 事务 → 关
 //
-// 为什么要先 stop 再读写：引擎（dbx-mcp）用 WAL 模式开着 dbx.db。`stop()` 是
-// kill 子进程，退出时 SQLite 会 checkpoint 并清掉 -wal；**必须等它真的退出**
-// （见 stopDbxAndWait），否则我们复制的备份里没有 WAL 里最新的连接配置，
-// 用 DatabaseSync 写回时也可能与引擎的写入交错。写完之后不急着 start：
-// 端点返回的数据都来自我们自己刚写的内容，下次任何 RPC 会重新拉起引擎并读新配置。
-
-const TUNNEL_BACKUP_KEEP = 3;
+// 为什么必须先停：引擎（dbx-mcp）用 WAL 模式开着 dbx.db。运行中复制出的
+// 备份可能缺 -wal 里最新的数据，读-改-写也可能与引擎自己的写入交错。
+//
+// 重启不归协议管：隧道希望延迟到下一次 RPC 自动拉起，档位端点希望立刻
+// 重启并确认成功 —— 两种语义不同，由端点自己决定。
 
 /**
  * stop 引擎并等子进程真的退出（stop 只是 kill，不等 exit）。
@@ -309,70 +300,38 @@ const TUNNEL_BACKUP_KEEP = 3;
  * 备份要先于「停下」不可行（引擎还在写盘时复制 = 拿到半个 WAL 快照），
  * 所以顺序固定为：stop → 等退出 → 备份 → 读改写。
  */
-function stopDbxAndWait(timeoutMs = 5000) {
+function stopDbxAndWait({ keepReady = false, timeoutMs = 5000 } = {}) {
   const child = dbx.child;
-  if (!child) { dbx.stop(); return Promise.resolve(); }
+  if (!child) {
+    if (!keepReady) dbx.stop();
+    return Promise.resolve();
+  }
   const exited = new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();
     child.once("exit", () => resolve());
   });
-  dbx.stop();
+  if (keepReady) {
+    // 握手期间用：kill + 清 pending，但**不清 ready**。清掉 ready 会让外层
+    // start() 的 promise 与 this.ready 脱钩，下一次 start() 再拉起一个引擎。
+    dbx._hardRestart();
+  } else {
+    dbx.stop();
+  }
   return Promise.race([exited, new Promise((r) => setTimeout(r, timeoutMs).unref())]);
-}
-
-/** 把 dbx.db 复制成 dbx.db.bak-<ts>，只留最近 TUNNEL_BACKUP_KEEP 份。 */
-function backupEngineDb() {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const bak = `${dbPath}.bak-${ts}`;
-  fs.copyFileSync(dbPath, bak);
-  const baks = fs.readdirSync(DATA_DIR)
-    .filter((f) => f.startsWith("dbx.db.bak-"))
-    .sort()
-    .map((f) => path.join(DATA_DIR, f));
-  for (const old of baks.slice(0, Math.max(0, baks.length - TUNNEL_BACKUP_KEEP))) {
-    try { fs.unlinkSync(old); } catch { /* 已删 */ }
-  }
-  return bak;
-}
-
-/** 从引擎库读一个连接的 config_json；没有这个连接返回 null。 */
-function readConnectionConfig(connectionId) {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(dbPath);
-  try {
-    const row = db.prepare("SELECT config_json FROM connections WHERE id = ?").get(connectionId);
-    return row ? String(row.config_json) : null;
-  } finally {
-    db.close();
-  }
 }
 
 /** 取当前 ssh 层（没有 → null）。坏 JSON 当「没有」，不让 get 端点报错。 */
 function currentTunnelLayer(connectionId) {
   let cfg;
-  try { cfg = JSON.parse(readConnectionConfig(connectionId) ?? "null"); } catch { return null; }
+  try {
+    const raw = engineDbStore.read((db) => {
+      const row = db.prepare("SELECT config_json FROM connections WHERE id = ?").get(connectionId);
+      return row ? String(row.config_json) : null;
+    });
+    cfg = JSON.parse(raw ?? "null");
+  } catch { return null; }
   const layers = cfg && Array.isArray(cfg.transport_layers) ? cfg.transport_layers : [];
   return layers.find((l) => l && l.type === "ssh") || null;
-}
-
-/** 写回 config_json。用事务包住单条 UPDATE —— 失败不留半截。 */
-function writeConnectionConfig(connectionId, configJson) {
-  const dbPath = path.join(DATA_DIR, "dbx.db");
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(dbPath);
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    const info = db.prepare("UPDATE connections SET config_json = ? WHERE id = ?").run(configJson, connectionId);
-    db.exec("COMMIT");
-    return Number(info.changes) > 0;
-  } catch (e) {
-    try { db.exec("ROLLBACK"); } catch { /* 事务没开成 */ }
-    throw e;
-  } finally {
-    db.close();
-  }
 }
 
 // ── dbx-mcp 子进程（stdio MCP 客户端）─────────────────────────────
@@ -462,7 +421,7 @@ class DbxClient {
     //
     // ticket 03：用户经界面改过档位后（this.policyManaged）就不再走这一步 ——
     // 用户设定的档位就是最终状态，不因为「顺便启动引擎」而被改写/重启。
-    if (!this.ensuredPolicy && !this.policyManaged && ensureWritePolicy()) {
+    if (!this.ensuredPolicy && !this.policyManaged && (await ensureWritePolicy())) {
       this.ensuredPolicy = true;
       // 策略刚写进去，引擎进程里的旧值不会自己刷新 → 重启一次让它重新读
       log("访问策略已更新，重启引擎使其生效");
@@ -592,6 +551,28 @@ class DbxClient {
 }
 
 const dbx = new DbxClient();
+
+/**
+ * 引擎库访问器。stopEngine 用闭包引用 stopDbxAndWait（函数声明已提升），
+ * 初始化阶段不会调用它 —— 只有真正写库时才停引擎。
+ */
+const engineDbStore = engineDbLib.createEngineDb({
+  dir: DATA_DIR,
+  stopEngine: () => stopDbxAndWait(),
+  log,
+});
+
+/**
+ * 启动握手期间（`_start` 里补策略）专用的引擎库访问器。
+ *
+ * 唯一区别是停引擎时**保留 ready**：此时 `start()` 的 promise 正在执行，
+ * 清掉 ready 会让它脱钩，下一次 start() 会拉起第二个引擎进程。
+ */
+const startupEngineDbStore = engineDbLib.createEngineDb({
+  dir: DATA_DIR,
+  stopEngine: () => stopDbxAndWait({ keepReady: true }),
+  log,
+});
 
 // ── 连接缓存 ──────────────────────────────────────────────────────
 //
@@ -3086,7 +3067,8 @@ function registerPanelRoutes() {
       throw new HttpError(400, `defaultAccess 只能是 ${enginePolicy.LEVELS.join(" / ")}，收到 ${JSON.stringify(level)}`);
     }
     try {
-      writeEngineDefaultAccess(level);
+      // 内部已停引擎 → 等退出 → 备份 → 事务写入
+      await writeEngineDefaultAccess(level);
     } catch (e) {
       throw new Error(`写入引擎策略失败：${e?.message || e}`);
     }
@@ -3145,17 +3127,17 @@ function registerPanelRoutes() {
       });
     }
 
-    await stopDbxAndWait();
-    const original = readConnectionConfig(connectionId);
-    if (original == null) throw new Error(`没有连接 ${connectionId}`);
-    const next = tunnelConfig.applyTunnelToConfig(original, layer);
-
-    backupEngineDb();
-    if (!writeConnectionConfig(connectionId, next)) {
-      throw new Error(`写入连接 ${connectionId} 失败（连接不存在？）`);
-    }
-    // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
-    return { applied: true };
+    // 统一协议：停引擎 → 等退出 → 备份 → 事务内读改写。
+    // 连接不存在时在事务里抛 → 整体回滚（备份已建，是改动前的快照）。
+    return engineDbStore.withDb((db) => {
+      const row = db.prepare("SELECT config_json FROM connections WHERE id = ?").get(connectionId);
+      if (!row) throw new Error(`没有连接 ${connectionId}`);
+      const next = tunnelConfig.applyTunnelToConfig(String(row.config_json), layer);
+      const info = db.prepare("UPDATE connections SET config_json = ? WHERE id = ?").run(next, connectionId);
+      if (!Number(info.changes)) throw new Error(`写入连接 ${connectionId} 失败（连接不存在？）`);
+      // 引擎已停且不在这里重启 —— 下一次 RPC 自动 start() 并读新配置
+      return { applied: true };
+    });
   });
 
   // ── 查询与结果 ──────────────────────────────────────────────

@@ -13,6 +13,7 @@ const {
   validateLevel,
   readDefaultAccess,
   withDefaultAccess,
+  planInitialPolicy,
 } = require("./engine-policy.cjs");
 
 // ── 四档校验 ──
@@ -130,5 +131,38 @@ test("withDefaultAccess 的结果能被 readDefaultAccess 读回（往返）", (
   const base = JSON.stringify({ mcp_access_policy: defaultAccessPolicy() });
   for (const l of LEVELS) {
     assert.equal(readDefaultAccess(withDefaultAccess(base, l)), l, l);
+  }
+});
+
+// ── planInitialPolicy：首启补策略的决策 ──
+
+test("planInitialPolicy：已有 mcp_access_policy → 不写，原文返回（尊重用户档位）", () => {
+  const json = JSON.stringify({
+    mcp_access_policy: { ...defaultAccessPolicy(), defaultAccess: "read" },
+    theme: "dark",
+  });
+  const plan = planInitialPolicy(json);
+  assert.equal(plan.write, false);
+  assert.equal(plan.settingsJson, json);
+});
+
+test("planInitialPolicy：没有策略 → 写，且**保留其它顶层键**（曾把整份 settings 覆盖掉）", () => {
+  const json = JSON.stringify({
+    theme: "dark",
+    future_key: { nested: [1, 2, 3] },
+  });
+  const plan = planInitialPolicy(json);
+  assert.equal(plan.write, true);
+  const out = JSON.parse(plan.settingsJson);
+  assert.deepEqual(out.mcp_access_policy, defaultAccessPolicy());
+  assert.equal(out.theme, "dark", "引擎维护的其它键不能丢");
+  assert.deepEqual(out.future_key, { nested: [1, 2, 3] });
+});
+
+test("planInitialPolicy：null / 坏 JSON → 写默认 full（坏文本无法保留）", () => {
+  for (const raw of [null, undefined, "", "{broken"]) {
+    const plan = planInitialPolicy(raw);
+    assert.equal(plan.write, true, String(raw));
+    assert.equal(readDefaultAccess(plan.settingsJson), "full", String(raw));
   }
 });
