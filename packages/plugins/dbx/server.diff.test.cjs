@@ -14,7 +14,7 @@ process.env.DBX_NO_LISTEN = "1";   // 必须在 require server.cjs 之前（见 
 const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { makeDbFile, startServer, request, addSqliteSource } = require("./test-helpers.cjs");
+const { makeDbFile, startServer, request, call, addSqliteSource } = require("./test-helpers.cjs");
 
 const srv = require("./server.cjs");
 
@@ -95,8 +95,7 @@ describe("真机：两个 SQLite 库的差异", () => {
   });
 
   async function getDiff(left = { connectionId: connA }, right = { connectionId: connB }) {
-    const r = await request(server.port, "POST", "/api/schema-diff", { left, right });
-    assert.equal(r.ok, true, r.error);
+    const r = await call(server.port, "POST", "/api/schema-diff", { left, right });
     return r.diff;
   }
 

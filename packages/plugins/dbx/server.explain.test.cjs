@@ -15,6 +15,7 @@ const {
   makeDbFile,
   startServer,
   request,
+  call,
   addSqliteSource,
 } = require("./test-helpers.cjs");
 
@@ -56,14 +57,15 @@ after(() => {
   }
 });
 
-const explain = (body) => request(port, "POST", "/api/explain", body);
+const explain = (body) => call(port, "POST", "/api/explain", body);
+/** 失败路径看原始形状（ok:false / error），不用 call。 */
+const explainRaw = (body) => request(port, "POST", "/api/explain", body);
 
 test("走索引的查询：ok、root 非空、dialect=sqlite", async () => {
   const r = await explain({
     connectionId: connId,
     sql: "SELECT * FROM orders WHERE user_id = 1",
   });
-  assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.plan.dialect, "sqlite");
   assert.ok(r.plan.root, "root 不应为空");
 });
@@ -73,31 +75,29 @@ test("走索引的查询不带 full-scan 警告", async () => {
     connectionId: connId,
     sql: "SELECT * FROM orders WHERE user_id = 1",
   });
-  assert.equal(r.ok, true);
   assert.ok(!walkWarnings(r.plan.root).includes("full-scan"));
 });
 
 test("全表扫：树上出现 full-scan 警告", async () => {
   const r = await explain({ connectionId: connId, sql: "SELECT * FROM orders" });
-  assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(r.plan.root, "root 不应为空");
   assert.ok(walkWarnings(r.plan.root).includes("full-scan"), `warnings=${walkWarnings(r.plan.root)}`);
 });
 
 test("多语句被拒（安全边界）", async () => {
-  const r = await explain({ connectionId: connId, sql: "SELECT 1; DROP TABLE users" });
+  const r = await explainRaw({ connectionId: connId, sql: "SELECT 1; DROP TABLE users" });
   assert.equal(r.ok, false, JSON.stringify(r));
   assert.match(r.error, /单条语句/);
 });
 
 test("DDL 被拒", async () => {
-  const r = await explain({ connectionId: connId, sql: "DROP TABLE users" });
+  const r = await explainRaw({ connectionId: connId, sql: "DROP TABLE users" });
   assert.equal(r.ok, false, JSON.stringify(r));
   assert.ok(r.error.length > 0);
 });
 
 test("连接不存在 → ok:false", async () => {
-  const r = await explain({
+  const r = await explainRaw({
     connectionId: "00000000-0000-0000-0000-000000000000",
     sql: "SELECT * FROM orders",
   });
@@ -107,7 +107,6 @@ test("连接不存在 → ok:false", async () => {
 
 test("raw 是非空字符串", async () => {
   const r = await explain({ connectionId: connId, sql: "SELECT * FROM orders WHERE user_id = 1" });
-  assert.equal(r.ok, true);
   assert.equal(typeof r.plan.raw, "string");
   assert.ok(r.plan.raw.length > 0);
 });

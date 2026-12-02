@@ -18,7 +18,7 @@ const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
-const { makeDbFile, startServer, request, addSqliteSource } = require("./test-helpers.cjs");
+const { makeDbFile, startServer, request, call, addSqliteSource } = require("./test-helpers.cjs");
 
 // 建表语句（存下来做「逐字一致」的期望值 —— 期望来自 sqlite_master，不是重算）
 const T_DDL = [
@@ -154,8 +154,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
 
   describe("/api/objects：三组独立取数、独立降级", () => {
     test("表与视图分组正确：t / detail 是表，v_detail 是视图（与 sqlite_master 一致）", async () => {
-      const r = await request(server.port, "POST", "/api/objects", { connectionId });
-      assert.equal(r.ok, true, r.error);
+      const r = await call(server.port, "POST", "/api/objects", { connectionId });
       const g = r.groups;
       assert.ok(g, "应有 groups");
       assert.equal(g.tables.ok, true, JSON.stringify(g.tables));
@@ -179,7 +178,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("SQLite 的例程组是**说明**不是错误：ok:true、items 空、带 note", async () => {
-      const r = await request(server.port, "POST", "/api/objects", { connectionId });
+      const r = await call(server.port, "POST", "/api/objects", { connectionId });
       const g = r.groups.routines;
       assert.equal(g.ok, true, "例程空是正常情况，不是失败");
       assert.deepEqual(g.items, []);
@@ -188,7 +187,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("触发器组能列出刚建的触发器，并带上所属表", async () => {
-      const r = await request(server.port, "POST", "/api/objects", { connectionId });
+      const r = await call(server.port, "POST", "/api/objects", { connectionId });
       const g = r.groups.triggers;
       assert.equal(g.ok, true, JSON.stringify(g));
       const hit = g.items.find((o) => o.name === "trg_detail_ai");
@@ -208,7 +207,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
         const bad = await post("/api/objects", { connectionId });
         assert.equal(bad.status, 200);
         assert.equal(bad.body.ok, true, "整请求仍 ok —— 组级失败在组里报告：" + JSON.stringify(bad.body).slice(0, 300));
-        const g = bad.body.groups;
+        const g = bad.body.result.groups;
         for (const k of ["tables", "routines", "triggers"]) {
           assert.ok(g[k] && Array.isArray(g[k].items), `${k} 组必须存在且 items 是数组`);
         }
@@ -227,11 +226,10 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
 
   describe("/api/table-detail：单表结构（列/索引/外键）", () => {
     test("detail 表的列：名字/类型/可空/主键/默认值 与建表语句逐项一致", async () => {
-      const r = await request(server.port, "POST", "/api/table-detail", {
+      const r = await call(server.port, "POST", "/api/table-detail", {
         connectionId,
         table: "detail",
       });
-      assert.equal(r.ok, true, r.error);
       const d = r.detail;
       assert.deepEqual(
         d.columns.map((c) => c.name),
@@ -255,11 +253,10 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("detail 表的索引：复合唯一 (x,y) 是一组且 unique；单列唯一 email 单独一条", async () => {
-      const r = await request(server.port, "POST", "/api/table-detail", {
+      const r = await call(server.port, "POST", "/api/table-detail", {
         connectionId,
         table: "detail",
       });
-      assert.equal(r.ok, true, r.error);
       const idx = Object.fromEntries(r.detail.indexes.map((i) => [i.name, i]));
       const ux = idx.ux_detail_xy;
       assert.ok(ux, `索引里应有 ux_detail_xy，实得 ${Object.keys(idx)}`);
@@ -273,11 +270,10 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("detail 表的复合外键：一个约束、两列，按 ordinal 成组且指向 t(a,b)", async () => {
-      const r = await request(server.port, "POST", "/api/table-detail", {
+      const r = await call(server.port, "POST", "/api/table-detail", {
         connectionId,
         table: "detail",
       });
-      assert.equal(r.ok, true, r.error);
       const fks = r.detail.foreignKeys;
       assert.equal(fks.length, 1, `复合外键必须是一个约束，不能拆成两条假外键：${JSON.stringify(fks)}`);
       const f = fks[0];
@@ -288,11 +284,10 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("t 表的复合主键：a 与 b **都**标 pk；q 有默认值；索引里是整组唯一的 (a,b)", async () => {
-      const r = await request(server.port, "POST", "/api/table-detail", {
+      const r = await call(server.port, "POST", "/api/table-detail", {
         connectionId,
         table: "t",
       });
-      assert.equal(r.ok, true, r.error);
       const by = Object.fromEntries(r.detail.columns.map((c) => [c.name, c]));
       assert.equal(by.a.pk, true, "复合主键的第一列");
       assert.equal(by.b.pk, true, "复合主键的第二列也必须标 pk");
@@ -318,7 +313,7 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
       });
       assert.equal(r.ok, false, `不存在的表不能回 ok:true：${JSON.stringify(r).slice(0, 300)}`);
       assert.ok(r.error && r.error.length > 0, "失败要带原因");
-      assert.equal(r.detail, undefined, "失败时不能返回 detail —— 半份结构会让人以为表没有索引/外键");
+      assert.equal(r.result, undefined, "失败时不能返回 detail —— 半份结构会让人以为表没有索引/外键");
     });
 
     test("缺表名 → ok:false，不抛未捕获异常", async () => {
@@ -347,12 +342,11 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
     });
 
     test("表：返回的 DDL 与 sqlite_master.sql **逐字相同**", async () => {
-      const r = await request(server.port, "POST", "/api/object-source", {
+      const r = await call(server.port, "POST", "/api/object-source", {
         connectionId,
         kind: "table",
         name: "detail",
       });
-      assert.equal(r.ok, true, r.error);
       const raw = new DatabaseSync(fixture.dbPath, { readOnly: true });
       let stored;
       try {
@@ -360,28 +354,26 @@ describe("结构浏览端点（真 server + 临时 SQLite）", () => {
       } finally {
         raw.close();
       }
-      assert.equal(r.result.text, stored);
-      assert.equal(r.result.language, "sql");
+      assert.equal(r.text, stored);
+      assert.equal(r.language, "sql");
     });
 
     test("视图：返回它的定义（sqlite_master 里 type='view' 的 sql）", async () => {
-      const r = await request(server.port, "POST", "/api/object-source", {
+      const r = await call(server.port, "POST", "/api/object-source", {
         connectionId,
         kind: "view",
         name: "v_detail",
       });
-      assert.equal(r.ok, true, r.error);
-      assert.equal(r.result.text, VIEW_DDL);
+      assert.equal(r.text, VIEW_DDL);
     });
 
     test("触发器：返回它的定义", async () => {
-      const r = await request(server.port, "POST", "/api/object-source", {
+      const r = await call(server.port, "POST", "/api/object-source", {
         connectionId,
         kind: "trigger",
         name: "trg_detail_ai",
       });
-      assert.equal(r.ok, true, r.error);
-      assert.equal(r.result.text, TRIGGER_DDL);
+      assert.equal(r.text, TRIGGER_DDL);
     });
 
     test("找不到对象 / 非法 kind → ok:false + 原因", async () => {

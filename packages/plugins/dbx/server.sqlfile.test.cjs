@@ -15,7 +15,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { makeDbFile, startServer, request, addSqliteSource } = require("./test-helpers.cjs");
+const { makeDbFile, startServer, request, call, addSqliteSource } = require("./test-helpers.cjs");
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
@@ -197,8 +197,7 @@ describe("执行 .sql 文件端点", () => {
         const r = await execute({ connectionId: cid, path: p, expectedHash: pv.result.sha256 });
         assert.equal(r.ok, true, r.error);
 
-        const hist = await request(server.port, "GET", "/api/history");
-        assert.equal(hist.ok, true, hist.error);
+        const hist = await call(server.port, "GET", "/api/history");
         const entry = (hist.history ?? []).find((h) => h.connectionId === cid);
         assert.ok(entry, "应有该连接的历史记录");
         assert.match(entry.sql, /-- 文件: hist\.sql/);
