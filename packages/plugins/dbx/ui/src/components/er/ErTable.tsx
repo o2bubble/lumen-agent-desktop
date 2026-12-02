@@ -50,8 +50,8 @@ export function ErTable({ table, x, y, dimmed, fkMarks, referencedColumns, onOpe
         width={TABLE_WIDTH}
         height={h}
         rx={6}
-        fill="var(--bg-surface)"
-        stroke="var(--border-medium)"
+        fill="var(--surface)"
+        stroke="var(--border-strong)"
         strokeWidth={1}
       />
       {/* 表名：点击跳回数据。stopPropagation 防止同时触发拖动 */}
@@ -63,12 +63,12 @@ export function ErTable({ table, x, y, dimmed, fkMarks, referencedColumns, onOpe
         style={{ cursor: "pointer" }}
       >
         <title>{`打开 ${table.name}`}</title>
-        <rect width={TABLE_WIDTH} height={HEADER_HEIGHT} rx={6} fill="var(--bg-hover)" />
-        <rect y={HEADER_HEIGHT - 6} width={TABLE_WIDTH} height={6} fill="var(--bg-hover)" />
+        <rect width={TABLE_WIDTH} height={HEADER_HEIGHT} rx={6} fill="var(--surface-2)" />
+        <rect y={HEADER_HEIGHT - 6} width={TABLE_WIDTH} height={6} fill="var(--surface-2)" />
         <text
           x={10}
           y={HEADER_HEIGHT / 2 + 4}
-          fill="var(--fg-primary)"
+          fill="var(--fg)"
           fontSize={13}
           fontWeight={600}
           style={{ fontFamily: "var(--font-sans)", userSelect: "none" }}
@@ -82,7 +82,7 @@ export function ErTable({ table, x, y, dimmed, fkMarks, referencedColumns, onOpe
         y1={HEADER_HEIGHT}
         x2={TABLE_WIDTH}
         y2={HEADER_HEIGHT}
-        stroke="var(--border-medium)"
+        stroke="var(--border-strong)"
         strokeWidth={1}
       />
 
@@ -98,19 +98,19 @@ export function ErTable({ table, x, y, dimmed, fkMarks, referencedColumns, onOpe
                 y1={rowY}
                 x2={TABLE_WIDTH - 1}
                 y2={rowY}
-                stroke="var(--border-light)"
+                stroke="var(--border)"
                 strokeWidth={1}
               />
             )}
             {/* 主键：左侧金色小圆点；外键：左侧强调色竖条 */}
-            {c.pk && <circle cx={9} cy={rowY + ROW_HEIGHT / 2} r={3} fill="var(--semantic-warning)" />}
+            {c.pk && <circle cx={9} cy={rowY + ROW_HEIGHT / 2} r={3} fill="var(--warn)" />}
             {!c.pk && marks.length > 0 && (
               <rect x={6} y={rowY + 4} width={3} height={ROW_HEIGHT - 8} rx={1.5} fill="var(--accent)" />
             )}
             <text
               x={16}
               y={rowY + ROW_HEIGHT / 2 + 4}
-              fill="var(--fg-primary)"
+              fill="var(--fg)"
               fontSize={11}
               style={{ fontFamily: "var(--font-mono)", userSelect: "none" }}
             >
@@ -119,7 +119,7 @@ export function ErTable({ table, x, y, dimmed, fkMarks, referencedColumns, onOpe
             <text
               x={TABLE_WIDTH - 10}
               y={rowY + ROW_HEIGHT / 2 + 4}
-              fill="var(--fg-muted)"
+              fill="var(--fg-3)"
               fontSize={10}
               textAnchor="end"
               style={{ fontFamily: "var(--font-mono)", userSelect: "none" }}

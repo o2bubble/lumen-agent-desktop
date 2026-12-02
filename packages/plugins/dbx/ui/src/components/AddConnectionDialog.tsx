@@ -11,19 +11,19 @@ import {
   type TunnelForm,
   type TunnelSetPayload,
 } from "../lib/tunnel-ui.cjs";
+import {
+  ENGINES,
+  engineOf,
+  fieldState,
+  applyEngineChange,
+  validateConnection,
+  toAddPayload,
+  emptyForm,
+} from "../lib/connection-form.cjs";
 import { createPickFileWaiter, TIMEOUT_MESSAGE } from "../lib/sql-file-ui.cjs";
 
-type Form = Omit<NewConnection, "port"> & { port: string };
-
-const EMPTY: Form = {
-  name: "",
-  dbType: "",
-  host: "",
-  port: "",
-  database: "",
-  username: "",
-  password: "",
-};
+/** 表单状态由 connection-form 的 emptyForm 定义（引擎默认值已在里面带好）。 */
+type Form = ReturnType<typeof emptyForm>;
 
 const EMPTY_TUNNEL: TunnelForm = { enabled: false, host: "", port: "", user: "", keyPath: "" };
 
@@ -43,7 +43,7 @@ export function AddConnectionDialog(props: {
   /** 全部成功后的收尾（关弹窗 / 刷新列表）；失败时不调用。 */
   onDone: (message: string) => void;
 }) {
-  const [form, setForm] = useState<Form>(EMPTY);
+  const [form, setForm] = useState<Form>(() => emptyForm("mysql"));
   const [tunnel, setTunnel] = useState<TunnelForm>(EMPTY_TUNNEL);
   const [expanded, setExpanded] = useState(false);
   const [tunnelErrs, setTunnelErrs] = useState<TunnelFieldErrors>({});
@@ -51,11 +51,53 @@ export function AddConnectionDialog(props: {
   const [error, setError] = useState<string | null>(null);
   const [pickMsg, setPickMsg] = useState<string>("");
   const [picking, setPicking] = useState(false);
+  /** 逐字段校验错误 —— 挂在各自输入框下面。 */
+  const [fieldErrs, setFieldErrs] = useState<Record<string, string>>({});
 
-  const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement>) =>
+  const set = (k: keyof Form) => (e: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm((f) => ({ ...f, [k]: e.target.value }));
-  const setT = (k: "host" | "port" | "user") => (e: ChangeEvent<HTMLInputElement>) =>
+    // 用户一开始改这一格，就把它的错误提示撤掉（别让红字挂着到下次提交）
+    setFieldErrs((prev) => {
+      if (!(k in prev)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
+  const setT = (k: "host" | "port" | "user") => (e: ChangeEvent<HTMLInputElement>) => {
     setTunnel((t) => ({ ...t, [k]: e.target.value }));
+    setTunnelErrs((prev) => {
+      if (!(k in prev)) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  };
+
+  /** 弹窗根节点：校验失败后把焦点移到第一个标红的字段。 */
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  /** 关闭后把焦点归还给打开弹窗的按钮（键盘用户不该被丢回 body）。 */
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    return () => {
+      try {
+        opener?.focus();
+      } catch {
+        /* 触发按钮已经不在（例如列表刷新）—— 无处可还 */
+      }
+    };
+  }, []);
+
+  /** 当前引擎决定的字段形态（可见性 / 标签 / 禁用项）。 */
+  const fields = fieldState(form.engineId);
+
+  /** 切换引擎：端口重置、主机等用户输入保留（规则在 connection-form 里，有测试）。 */
+  const pickEngine = (id: string) => {
+    setForm((f) => applyEngineChange(f, id) as Form);
+    setFieldErrs({});
+    setError(null);
+  };
 
   // ⚠️ **不要用 <form onSubmit> + type="submit"**。
   // 插件面板跑在 `sandbox="allow-scripts allow-same-origin"` 的 iframe 里
@@ -67,35 +109,32 @@ export function AddConnectionDialog(props: {
   /** 两步保存：连接 → （若启用）隧道。两步分开报错。 */
   const submit = async () => {
     if (busy) return;
-    if (!form.name.trim() || !form.dbType.trim()) {
-      setError("名称和类型必填。");
+
+    // 连接表单（逐字段）与隧道表单（逐字段）分开校验，错误各归各位
+    const connErrs = validateConnection(form);
+    const tunnelOn = isEnabledForm(tunnel);
+    const tErrs = tunnelOn ? validateTunnelForm(tunnel) : {};
+    setFieldErrs(connErrs);
+    setTunnelErrs(tErrs);
+    if (Object.keys(tErrs).length > 0) setExpanded(true);
+
+    if (Object.keys(connErrs).length > 0 || Object.keys(tErrs).length > 0) {
+      const n = Object.keys(connErrs).length + Object.keys(tErrs).length;
+      setError(`有 ${n} 处需要修正，请看标红的字段。`);
+      // 等这一轮渲染把 aria-invalid 挂上，再把焦点送到第一个出错的输入框
+      requestAnimationFrame(() => {
+        dialogRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      });
       return;
     }
-    const tunnelOn = isEnabledForm(tunnel);
-    if (tunnelOn) {
-      const errs = validateTunnelForm(tunnel);
-      setTunnelErrs(errs);
-      if (Object.keys(errs).length > 0) {
-        setExpanded(true);
-        setError("SSH 隧道缺了必填项，请看下方标红处。");
-        return;
-      }
-    }
+
     setBusy(true);
     setError(null);
-    setTunnelErrs({});
 
     // 第一步：连接。失败就直接报错，不碰隧道。
     let connectionId: string;
     try {
-      connectionId = await props.onSubmit({
-        ...form,
-        name: form.name.trim(),
-        dbType: form.dbType.trim(),
-        host: form.host.trim(),
-        // 端口留空表示「用默认」→ 0，与引擎约定一致
-        port: form.port.trim() === "" ? 0 : Number(form.port),
-      });
+      connectionId = await props.onSubmit(toAddPayload(form) as unknown as NewConnection);
     } catch (err) {
       setError(`添加失败：${(err as Error).message}`);
       setBusy(false);
@@ -165,8 +204,14 @@ export function AddConnectionDialog(props: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) props.onCancel();
-      // 没有 <form> 就没有隐式提交，回车要自己接（对话框里回车=确认是惯例）
-      if (e.key === "Enter" && !busy) void submitRef.current();
+      // 没有 <form> 就没有隐式提交，回车要自己接（对话框里回车=确认是惯例）。
+      // 但焦点在按钮/下拉上时，回车是「激活这个控件」—— 比如用键盘在引擎网格
+      // 里选类型，回车不该顺带把连接提交出去。
+      if (e.key === "Enter" && !busy) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA") return;
+        void submitRef.current();
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -177,53 +222,96 @@ export function AddConnectionDialog(props: {
 
   return (
     <div className="modal-mask">
-      <div className="modal" role="dialog" aria-label="添加数据库连接">
+      <div className="modal" role="dialog" aria-label="添加数据库连接" ref={dialogRef}>
         <div className="modal-title">添加数据库连接</div>
         <div className="modal-hint">
-          密码会加密保存在插件目录，不落明文。文件型数据库（SQLite / DuckDB）把文件路径填在「主机」，端口填 0。
+          密码会加密保存在插件目录，不落明文。选好引擎后，端口等字段会自动带出该引擎的默认值。
         </div>
+
+        {/* ── 引擎选择：网格而不是下拉，一屏看全 ── */}
+        <div className="engine-grid" role="radiogroup" aria-label="数据库引擎">
+          {ENGINES.map((e) => {
+            const on = e.id === form.engineId;
+            return (
+              <button
+                key={e.id}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                className={on ? "eng on" : "eng"}
+                onClick={() => pickEngine(e.id)}
+              >
+                <span className="en">{e.name}</span>
+                <span className="em">{e.file ? "文件" : `:${e.defaultPort}`}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="eng-note">{engineOf(form.engineId).note}</div>
+
         <div className="form-grid">
           <label>
             名称 *
-            <input value={form.name} onChange={set("name")} placeholder="本地开发库" autoFocus />
-          </label>
-          <label>
-            类型 *
-            <input value={form.dbType} onChange={set("dbType")} placeholder="mysql / postgres / sqlite" />
-          </label>
-          <label>
-            主机（或文件路径）
-            <input value={form.host} onChange={set("host")} placeholder="127.0.0.1" />
-          </label>
-          <label>
-            端口
             <input
-              value={form.port}
-              onChange={set("port")}
-              placeholder="5432"
-              inputMode="numeric"
+              value={form.name}
+              onChange={set("name")}
+              placeholder="本地开发库"
+              autoFocus
+              aria-invalid={!!fieldErrs.name}
             />
+            {fieldErrs.name && <span className="form-field-error">{fieldErrs.name}</span>}
           </label>
           <label>
-            数据库（可选）
-            <input value={form.database} onChange={set("database")} placeholder="" />
-          </label>
-          <label>
-            用户名（可选）
-            <input value={form.username} onChange={set("username")} placeholder="" autoComplete="off" />
-          </label>
-          <label>
-            密码（可选）
+            {fields.hostLabel} *
             <input
-              type="password"
-              value={form.password}
-              onChange={set("password")}
-              autoComplete="new-password"
+              value={form.host}
+              onChange={set("host")}
+              placeholder={fields.hostPlaceholder}
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={!!fieldErrs.host}
             />
+            {fieldErrs.host && <span className="form-field-error">{fieldErrs.host}</span>}
           </label>
+          {fields.showPort && (
+            <label>
+              端口 *
+              <input
+                value={form.port}
+                onChange={set("port")}
+                inputMode="numeric"
+                aria-invalid={!!fieldErrs.port}
+              />
+              {fieldErrs.port && <span className="form-field-error">{fieldErrs.port}</span>}
+            </label>
+          )}
+          {fields.showCredentials && (
+            <label>
+              用户名
+              <input value={form.username} onChange={set("username")} autoComplete="off" />
+            </label>
+          )}
+          {fields.showCredentials && (
+            <label>
+              密码
+              <input
+                type="password"
+                value={form.password}
+                onChange={set("password")}
+                autoComplete="new-password"
+              />
+            </label>
+          )}
+          {fields.showDefaultDatabase && (
+            <label>
+              默认数据库
+              <input value={form.database} onChange={set("database")} />
+            </label>
+          )}
         </div>
 
         {/* ── 通过 SSH 隧道（密钥文件）── 可折叠 */}
+        {fields.showSsh && (
         <div className="tunnel-section">
           <button
             type="button"
@@ -256,6 +344,7 @@ export function AddConnectionDialog(props: {
                     onChange={setT("host")}
                     placeholder="10.0.0.5"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("host")}
                   />
                   {errText("host") && <span className="form-field-error">{errText("host")}</span>}
                 </label>
@@ -267,6 +356,7 @@ export function AddConnectionDialog(props: {
                     placeholder="22"
                     inputMode="numeric"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("port")}
                   />
                   {errText("port") && <span className="form-field-error">{errText("port")}</span>}
                 </label>
@@ -278,6 +368,7 @@ export function AddConnectionDialog(props: {
                     placeholder="deploy"
                     autoComplete="off"
                     disabled={!tunnelOn}
+                    aria-invalid={!!errText("user")}
                   />
                   {errText("user") && <span className="form-field-error">{errText("user")}</span>}
                 </label>
@@ -290,6 +381,7 @@ export function AddConnectionDialog(props: {
                       placeholder="点「选择文件…」"
                       disabled={!tunnelOn}
                       title={tunnel.keyPath}
+                      aria-invalid={!!errText("keyPath")}
                     />
                     <button
                       type="button"
@@ -309,6 +401,7 @@ export function AddConnectionDialog(props: {
             </div>
           )}
         </div>
+        )}
 
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">

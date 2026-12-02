@@ -69,7 +69,7 @@ export function AiApprovalDialog({ open, onClose }: { open: boolean; onClose: ()
             ) : (
               groups.map((g) => (
                 <div key={g.connectionId} style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 11.5, color: "var(--fg-muted)", margin: "4px 0 6px" }}>
+                  <div style={{ fontSize: 11.5, color: "var(--fg-3)", margin: "4px 0 6px" }}>
                     {g.connectionName}（{g.items.length}）
                   </div>
                   {g.items.map((item) => (

@@ -72,7 +72,7 @@ export function ErEdge({ geometry, cardinality, name, dimmed }: Props) {
           width={cardinality.length * 6 + 6}
           height={14}
           rx={3}
-          fill="var(--bg-root)"
+          fill="var(--bg)"
           fillOpacity={0.8}
         />
         <text

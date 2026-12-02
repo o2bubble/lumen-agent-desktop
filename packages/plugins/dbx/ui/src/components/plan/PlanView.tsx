@@ -25,7 +25,7 @@ export function PlanView({ plan }: { plan: PlanResponse }) {
         )
       ) : (
         <>
-          {plan.note && <div style={{ color: "var(--fg-muted)" }}>{plan.note}</div>}
+          {plan.note && <div style={{ color: "var(--fg-3)" }}>{plan.note}</div>}
           {/* 树的滚动容器，别被外层占位样式挤压 */}
           <div style={{ minHeight: 0 }}>
             <PlanTree root={plan.root} />
@@ -35,7 +35,7 @@ export function PlanView({ plan }: { plan: PlanResponse }) {
 
       {plan.raw && (
         <details style={{ marginTop: 4 }}>
-          <summary style={{ cursor: "pointer", color: "var(--fg-secondary)", fontSize: 12 }}>
+          <summary style={{ cursor: "pointer", color: "var(--fg-2)", fontSize: 12 }}>
             原始输出
           </summary>
           <pre
@@ -46,11 +46,11 @@ export function PlanView({ plan }: { plan: PlanResponse }) {
               fontFamily: "var(--font-mono)",
               fontSize: 12,
               whiteSpace: "pre",
-              background: "var(--bg-surface)",
-              border: "1px solid var(--border-light)",
+              background: "var(--surface)",
+              border: "1px solid var(--border)",
               borderRadius: 6,
               padding: 10,
-              color: "var(--fg-primary)",
+              color: "var(--fg)",
             }}
           >
             {plan.raw}

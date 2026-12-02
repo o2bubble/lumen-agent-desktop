@@ -29,11 +29,11 @@ export function AiApprovalApp() {
     <div className="app" style={{ padding: 12, minHeight: "100vh", boxSizing: "border-box" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
         <strong style={{ fontSize: 13 }}>AI 操作审批</strong>
-        <span style={{ fontSize: 11.5, color: "var(--fg-muted)" }}>
+        <span style={{ fontSize: 11.5, color: "var(--fg-3)" }}>
           {pending.length > 0 ? `${pending.length} 条等待确认` : "暂无待确认操作"}
         </span>
         <span style={{ flex: 1 }} />
-        <span style={{ fontSize: 11, color: "var(--fg-muted)" }} title="到期未处理按拒绝处理">
+        <span style={{ fontSize: 11, color: "var(--fg-3)" }} title="到期未处理按拒绝处理">
           打开期间自动刷新
         </span>
       </div>
@@ -45,7 +45,7 @@ export function AiApprovalApp() {
       ) : (
         groups.map((g) => (
           <div key={g.connectionId} style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 11.5, color: "var(--fg-muted)", margin: "4px 0 6px" }}>
+            <div style={{ fontSize: 11.5, color: "var(--fg-3)", margin: "4px 0 6px" }}>
               {g.connectionName}（{g.items.length}）
             </div>
             {g.items.map((item) => (
@@ -55,7 +55,7 @@ export function AiApprovalApp() {
         ))
       )}
 
-      <div style={{ fontSize: 11, color: "var(--fg-muted)", marginTop: 8, lineHeight: 1.6 }}>
+      <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 8, lineHeight: 1.6 }}>
         批准后 AI 需要重新执行一次同一条命令（批准 5 分钟内有效）；
         「总是允许」只对<strong>这一个连接</strong>生效。策略在数据库工作台面板里可改。
       </div>

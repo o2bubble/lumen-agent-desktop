@@ -107,7 +107,7 @@ export function ObjectSourceDialog(props: {
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <div className="modal-title" style={{ margin: 0, flex: 1 }}>
             {target.name}
-            <span style={{ fontWeight: 400, color: "var(--fg-muted)", marginLeft: 8 }}>
+            <span style={{ fontWeight: 400, color: "var(--fg-3)", marginLeft: 8 }}>
               {KIND_LABEL[target.kind]}
             </span>
           </div>

@@ -47,21 +47,21 @@ export function AiApprovalCard({
     <div
       className="ai-approval-card"
       style={{
-        border: "1px solid var(--border-medium)",
+        border: "1px solid var(--border-strong)",
         borderRadius: 8,
         padding: 10,
         marginBottom: 10,
-        background: "var(--bg-base)",
+        background: "var(--bg-inset)",
         opacity: expired ? 0.6 : 1,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
         <strong>{item.connectionName || item.connectionId}</strong>
-        {item.database && <span style={{ color: "var(--fg-muted)" }}>· {item.database}</span>}
-        <span style={{ color: "var(--fg-muted)", fontSize: 11 }}>{item.tool}</span>
+        {item.database && <span style={{ color: "var(--fg-3)" }}>· {item.database}</span>}
+        <span style={{ color: "var(--fg-3)", fontSize: 11 }}>{item.tool}</span>
         <span style={{ flex: 1 }} />
         <span
-          style={{ color: expired ? "var(--semantic-error)" : "var(--semantic-warning)", fontSize: 11.5 }}
+          style={{ color: expired ? "var(--danger)" : "var(--warn)", fontSize: 11.5 }}
           title="到期未处理会按拒绝处理"
         >
           {expired ? "已超时" : `${formatRemaining(left)}后失效`}

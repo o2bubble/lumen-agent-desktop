@@ -16,14 +16,14 @@ function orderedWarnings(warnings: readonly PlanWarning[]): PlanWarning[] {
   return WARNING_ORDER.filter((w) => set.has(w));
 }
 
-/** 警告色：`--warn` 宿主不一定提供，必须带兜底（规格「样式」）。 */
-const WARN_COLOR = "var(--warn, #d97706)";
+/** 警告色。面板自带全部 token，不需要 fallback 字面量。 */
+const WARN_COLOR = "var(--warn)";
 /** 连接线颜色。 */
-const GUIDE_COLOR = "var(--border-medium)";
+const GUIDE_COLOR = "var(--border-strong)";
 const ROW_HEIGHT = 22;
 const INDENT = 16;
 
-const caretStyle: CSSProperties = { width: 12, flexShrink: 0, color: "var(--fg-muted)" };
+const caretStyle: CSSProperties = { width: 12, flexShrink: 0, color: "var(--fg-3)" };
 const warnTagStyle: CSSProperties = {
   color: WARN_COLOR,
   border: `1px solid ${WARN_COLOR}`,
@@ -91,10 +91,10 @@ function PlanNodeRow({ node, depth }: { node: PlanNode; depth: number }) {
         <span className="plan-caret" style={caretStyle}>
           {hasChildren ? (collapsed ? "▸" : "▾") : ""}
         </span>
-        <span style={{ color: "var(--fg-primary)" }}>{node.label}</span>
-        {node.detail && <span style={{ color: "var(--fg-muted)" }}>{node.detail}</span>}
+        <span style={{ color: "var(--fg)" }}>{node.label}</span>
+        {node.detail && <span style={{ color: "var(--fg-3)" }}>{node.detail}</span>}
         {typeof node.rows === "number" && (
-          <span style={{ color: "var(--fg-secondary)" }}>扫描 {node.rows} 行</span>
+          <span style={{ color: "var(--fg-2)" }}>扫描 {node.rows} 行</span>
         )}
         {warnings.map((w) => (
           <span key={w} className="plan-warn-tag" data-warning={w} style={warnTagStyle}>
@@ -132,13 +132,13 @@ export function PlanTree({ root }: { root: PlanNode }) {
         overflowY: "auto",
         overflowX: "auto",
         padding: "8px 12px",
-        background: "var(--bg-root)",
-        border: "1px solid var(--border-light)",
+        background: "var(--bg)",
+        border: "1px solid var(--border)",
         borderRadius: 6,
         fontFamily: "var(--font-sans)",
         fontSize: 12,
         lineHeight: `${ROW_HEIGHT}px`,
-        color: "var(--fg-primary)",
+        color: "var(--fg)",
       }}
     >
       <PlanNodeRow node={root} depth={0} />

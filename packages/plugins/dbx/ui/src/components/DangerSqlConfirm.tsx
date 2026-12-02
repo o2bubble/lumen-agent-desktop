@@ -69,15 +69,15 @@ export function DangerSqlConfirm(props: {
             fontSize: 12,
             lineHeight: 1.6,
             marginBottom: 10,
-            color: "var(--fg-secondary)",
+            color: "var(--fg-2)",
           }}
         >
           将执行 {statements.length} 条危险语句：
           <ol style={{ margin: "4px 0 0", paddingLeft: 20 }}>
             {head.map((s, i) => (
               <li key={i} style={{ margin: "2px 0" }}>
-                <code style={{ color: "var(--semantic-error)" }}>{s.reason}</code>
-                <span style={{ margin: "0 6px", color: "var(--fg-muted)" }}>·</span>
+                <code style={{ color: "var(--danger)" }}>{s.reason}</code>
+                <span style={{ margin: "0 6px", color: "var(--fg-3)" }}>·</span>
                 <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
                   {firstLine(s.text)}
                 </span>
@@ -85,7 +85,7 @@ export function DangerSqlConfirm(props: {
             ))}
           </ol>
           {rest > 0 ? (
-            <div style={{ marginLeft: 20, fontSize: 11.5, color: "var(--fg-muted)" }}>
+            <div style={{ marginLeft: 20, fontSize: 11.5, color: "var(--fg-3)" }}>
               还有 {rest} 条
             </div>
           ) : null}
@@ -93,7 +93,7 @@ export function DangerSqlConfirm(props: {
         <div
           style={{
             fontSize: 11.5,
-            color: "var(--fg-muted)",
+            color: "var(--fg-3)",
             marginBottom: 4,
           }}
         >
@@ -104,8 +104,8 @@ export function DangerSqlConfirm(props: {
             margin: 0,
             maxHeight: 200,
             overflow: "auto",
-            background: "var(--bg-code, rgba(127,127,127,0.1))",
-            border: "1px solid var(--border-light)",
+            background: "var(--bg-inset)",
+            border: "1px solid var(--border)",
             borderRadius: 6,
             padding: "8px 10px",
             fontSize: 11.5,

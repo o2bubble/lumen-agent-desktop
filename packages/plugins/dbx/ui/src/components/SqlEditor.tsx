@@ -32,45 +32,64 @@ function themeExt(dark: boolean) {
       "&": {
         height: "100%",
         fontSize: "12.5px",
-        backgroundColor: "var(--bg-surface)",
-        color: "var(--fg-primary)",
+        backgroundColor: "var(--surface)",
+        color: "var(--fg)",
       },
       ".cm-content": { fontFamily: "var(--font-mono)", padding: "8px 0" },
       ".cm-gutters": {
-        backgroundColor: "var(--bg-surface)",
-        color: "var(--fg-muted)",
+        backgroundColor: "var(--surface)",
+        color: "var(--fg-3)",
         border: "none",
-        borderRight: "1px solid var(--border-light)",
+        borderRight: "1px solid var(--border)",
       },
-      ".cm-activeLine": { backgroundColor: "var(--bg-hover)" },
-      ".cm-activeLineGutter": { backgroundColor: "var(--bg-hover)" },
+      ".cm-activeLine": { backgroundColor: "var(--surface-2)" },
+      ".cm-activeLineGutter": { backgroundColor: "var(--surface-2)" },
       "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
       "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
-        backgroundColor: dark ? "#2c4a6b" : "#cfe3ff",
+        backgroundColor: "var(--editor-selection)",
       },
       ".cm-tooltip": {
-        backgroundColor: "var(--bg-root)",
-        border: "1px solid var(--border-medium)",
-        color: "var(--fg-primary)",
+        backgroundColor: "var(--bg)",
+        border: "1px solid var(--border-strong)",
+        color: "var(--fg)",
       },
       ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
         backgroundColor: "var(--accent)",
-        color: "#fff",
+        color: "var(--accent-fg)",
       },
     },
     { dark },
   );
 }
 
-const highlight = HighlightStyle.define([
-  { tag: tags.keyword, color: "#c678dd" },
-  { tag: tags.string, color: "#98c379" },
-  { tag: tags.number, color: "#d19a66" },
-  { tag: tags.comment, color: "#7f848e", fontStyle: "italic" },
-  { tag: tags.operator, color: "#56b6c2" },
-  { tag: tags.typeName, color: "#e5c07b" },
-  { tag: tags.variableName, color: "#e06c75" },
+/**
+ * 语法高亮。明暗**各一套** —— 之前是一套色值两种主题共用，
+ * 亮色下 typeName 只有 1.73:1、string 2.02:1，几乎读不出来。
+ * 两套的每个色都在各自背景上过了 4.5:1。
+ */
+const syntaxDark = HighlightStyle.define([
+  { tag: tags.keyword, color: "#d4a3f5" },
+  { tag: tags.string, color: "#8fd68a" },
+  { tag: tags.number, color: "#f0b072" },
+  { tag: tags.comment, color: "#7d8593", fontStyle: "italic" },
+  { tag: tags.operator, color: "#7fd1e8" },
+  { tag: tags.typeName, color: "#7fd1e8" },
+  { tag: tags.function(tags.variableName), color: "#7fe0c8" },
+  { tag: tags.variableName, color: "#f39ba4" },
 ]);
+
+const syntaxLight = HighlightStyle.define([
+  { tag: tags.keyword, color: "#a21caf" },
+  { tag: tags.string, color: "#15803d" },
+  { tag: tags.number, color: "#b45309" },
+  { tag: tags.comment, color: "#6b7280", fontStyle: "italic" },
+  { tag: tags.operator, color: "#7a7f88" },
+  { tag: tags.typeName, color: "#0e7490" },
+  { tag: tags.function(tags.variableName), color: "#0f766e" },
+  { tag: tags.variableName, color: "#be123c" },
+]);
+
+const highlightOf = (dark: boolean) => (dark ? syntaxDark : syntaxLight);
 
 export interface SqlEditorProps {
   value: string;
@@ -100,6 +119,8 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
   const onRunRef = useRef(onRun);
   const langComp = useRef(new Compartment());
   const themeComp = useRef(new Compartment());
+  // 语法高亮也要跟着主题走 —— 单独一个 compartment，避免与 themeExt 互相重建
+  const syntaxComp = useRef(new Compartment());
   const tablesRef = useRef(tables);
   const columnsRef = useRef(columns);
 
@@ -132,7 +153,7 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
         closeBrackets(),
         autocompletion({ override: [completeSource] }),
         langComp.current.of(sql({ dialect: dialectFor(dialect) })),
-        syntaxHighlighting(highlight),
+        syntaxComp.current.of(syntaxHighlighting(highlightOf(dark))),
         themeComp.current.of(themeExt(dark)),
         EditorView.lineWrapping,
         keymap.of([
@@ -188,7 +209,12 @@ export function SqlEditor({ value, dialect, dark, tables, columns, onChange, onR
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: themeComp.current.reconfigure(themeExt(dark)) });
+    view.dispatch({
+      effects: [
+        themeComp.current.reconfigure(themeExt(dark)),
+        syntaxComp.current.reconfigure(syntaxHighlighting(highlightOf(dark))),
+      ],
+    });
   }, [dark]);
 
   return <div ref={hostRef} style={{ height: "100%", overflow: "hidden" }} />;
