@@ -275,6 +275,11 @@ begin
   // claude-code-gui.exe 兜底（CloseApplications 之外的手动 setup 覆盖场景）
   Exec('taskkill.exe', '/F /IM claude-code-gui.exe /T', '', SW_HIDE,
        ewWaitUntilTerminated, ResultCode);
+  // server 是独立常驻进程，覆盖安装时它会锁住 claude-gui-server.exe
+  // → 替换文件报拒绝访问。陈旧进程的处理不靠这里（由 GUI 启动时的
+  // 运行时对账负责），这条只为让文件能替换。
+  Exec('taskkill.exe', '/F /IM claude-gui-server.exe /T', '', SW_HIDE,
+       ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
