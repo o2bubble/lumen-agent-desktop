@@ -146,8 +146,12 @@ function isEphemeral(panelId: string): boolean {
   return def?.userManaged === false;
 }
 
+/** 布局持久化格式的当前版本（见下方 LAYOUT_MIGRATIONS）。 */
+export const LAYOUT_SCHEMA_VERSION = 1;
+
 export function serializeLayout(): object {
   return {
+    version: LAYOUT_SCHEMA_VERSION,
     tree: filterEphemeralTab(tree),
     floatingPanels: floatingPanels
       .filter((fp) => !fp.group.tabs.some((t) => isEphemeral(t.panelId)))
@@ -179,6 +183,87 @@ function filterEphemeralTab(node: LayoutNode): LayoutNode {
     };
   }
   return { ...node, children: node.children.map(filterEphemeralTab) };
+}
+
+// ── 布局持久化格式的版本与迁移链 ──
+//
+// 为什么需要：布局数据存在用户设置里，**跟着用户跨版本走**。改结构时如果不
+// 能识别「这是哪一版的数据」，就只能到处堆字段级兼容（typeof data.icon ===
+// "string"、minimized === true …），既无法整体验证，也看不出还有哪些旧形态。
+//
+// 规则：
+//   · 当前版本 = LAYOUT_SCHEMA_VERSION
+//   · 每次**改持久化结构**（不是改实现）就 +1，并在 LAYOUT_MIGRATIONS 里加一条
+//     key = 旧版本的迁移（把该版本数据升到 key+1）
+//   · 无 version 字段 = v0（2026-12-03 之前的数据）
+//   · 数据版本比当前新（用户降级）→ 尽力按当前逻辑解析并记日志，不直接丢弃
+
+/**
+ * 迁移链 —— key 是**源版本**，value 把数据从 key 升到 key+1。
+ *
+ * 迁移必须是纯函数且幂等（同一份数据跑两次结果相同）。
+ */
+const LAYOUT_MIGRATIONS: Record<number, (data: any) => any> = {
+  // v0 → v1：只是打上版本戳。v0 与 v1 的结构相同 —— 这一条存在的意义是
+  // 建立链条，让**下一次**结构变更有一个明确的挂载点。
+  0: (data) => ({ ...data, version: 1 }),
+};
+
+/** 读取数据版本；非法值一律当作 v0（最老格式），宁可多跑一次迁移也不误判。 */
+function readLayoutVersion(data: any): number {
+  const v = data?.version;
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0;
+}
+
+/**
+ * 把任意版本的布局数据升到当前版本。
+ *
+ * 返回 `{ data, from, ok }`：
+ *   · ok=false 且 data=null —— 数据本身不可用，调用方回退默认布局
+ *   · ok=false 且 data 非空 —— 数据比当前版本新（降级场景），尽力解析
+ */
+/**
+ * 沿迁移链把数据从 `from` 升到 `to`。
+ *
+ * **把链作为参数**而不是直接读模块常量：迁移链断裂（缺一项）是必须能测的
+ * 失败路径，而真实的链永远是完整的 —— 不给它一个注入口就只能靠人眼看。
+ */
+export function runLayoutMigrations(
+  data: any,
+  from: number,
+  to: number,
+  chain: Record<number, (data: any) => any>,
+): { data: any; ok: boolean } {
+  let cur = data;
+  let v = from;
+  while (v < to) {
+    const migrate = chain[v];
+    if (!migrate) {
+      // 迁移链断了：宁可回到默认布局，也不要把半懂不懂的数据灌进界面
+      console.warn(`[layout] no migration from v${v}; falling back to default layout`);
+      return { data: null, ok: false };
+    }
+    cur = migrate(cur);
+    v += 1;
+  }
+  return { data: cur, ok: true };
+}
+
+export function migrateLayoutData(raw: any): { data: any; from: number; ok: boolean } {
+  if (!raw || typeof raw !== "object") return { data: null, from: 0, ok: false };
+
+  const from = readLayoutVersion(raw);
+  if (from > LAYOUT_SCHEMA_VERSION) {
+    // 用户装回了旧版 GUI，数据却来自新版。按当前逻辑尽力解析（我们的改动一直
+    // 是增量字段），但这已经超出「我们知道的格式」——记日志便于排查。
+    console.warn(
+      `[layout] data version ${from} is newer than supported ${LAYOUT_SCHEMA_VERSION}; parsing best-effort`,
+    );
+    return { data: raw, from, ok: false };
+  }
+
+  const { data, ok } = runLayoutMigrations(raw, from, LAYOUT_SCHEMA_VERSION, LAYOUT_MIGRATIONS);
+  return { data, from, ok };
 }
 
 // ── Deserialization (IconSpec passes through; legacy data without icon falls back to registry) ──
@@ -258,8 +343,22 @@ function isEphemeralTab(t: any): boolean {
   return getPanel(t.panelId)?.userManaged === false;
 }
 
-export function deserializeLayout(data: any): { tree: LayoutNode; floatingPanels: FloatingWindow[]; tauriWindows: TauriWindow[] } {
+export function deserializeLayout(raw: any): {
+  version: number;
+  tree: LayoutNode;
+  floatingPanels: FloatingWindow[];
+  tauriWindows: TauriWindow[];
+} {
+  // 先升到当前版本；数据不可用（或迁移链断裂）→ 返回默认布局结构，
+  // 让调用方至少有一个可用的界面，而不是抛错黑屏。
+  const migrated = migrateLayoutData(raw);
+  const data = migrated.data;
+  if (!data || !data.tree) {
+    return { version: LAYOUT_SCHEMA_VERSION, tree: createDefaultTree(), floatingPanels: [], tauriWindows: [] };
+  }
   return {
+    // 回显当前版本：serializeLayout 写什么、deserializeLayout 就回什么（对称）
+    version: LAYOUT_SCHEMA_VERSION,
     tree: deserializeNode(data.tree),
     floatingPanels: ((data.floatingPanels || []) as any[])
       .map(deserializeFloating)

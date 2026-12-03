@@ -79,6 +79,14 @@ export const MIGRATION_REGISTRY: readonly MigrationEntry[] = [
     idempotent: "仅在字段非法 / 与 registry 不一致时改写",
   },
   {
+    name: "migrateLayoutData / runLayoutMigrations",
+    trigger: "startup",
+    target: "持久化布局树：**带版本号的迁移链**。无 version 字段 = v0（2026-12-03 前），" +
+      "当前 v1；每次改持久化结构 +1 并在 LAYOUT_MIGRATIONS 加一条迁移。迁移链断裂 → 回退默认布局",
+    source: "stores/layoutStore.ts",
+    idempotent: "迁移纯函数；已是最新版本时链为空、数据原样返回",
+  },
+  {
     name: "loadQueueData",
     trigger: "startup",
     target: "localStorage 消息队列：畸形 / 旧形状条目丢弃，一律恢复为 paused",

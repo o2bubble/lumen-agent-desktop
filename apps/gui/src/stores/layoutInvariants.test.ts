@@ -11,6 +11,7 @@ import {
   resetLayout, getTree, setTree, serializeLayout, deserializeLayout, restoreLayout,
   addTab, removeTab, splitGroup, closeGroup, toggleGroupHidden, toggleGroupCollapse,
   applyLayoutPreset, LAYOUT_PRESETS, activatePanel, getFloatingPanels,
+  LAYOUT_SCHEMA_VERSION, migrateLayoutData, runLayoutMigrations,
 } from "./layoutStore";
 import { isCompoundTab, activeChildOf } from "../types/layout";
 import { registerPanel, unregisterPanel } from "./panelRegistry";
@@ -287,5 +288,101 @@ describe("不变量：复合组判据只有一个来源", () => {
       activeChildId: "gone",
     };
     expect(activeChildOf(broken)?.id).toBe("k1");
+  });
+});
+
+describe("持久化格式：版本号与迁移链", () => {
+  it("serializeLayout 写出当前版本号，deserializeLayout 回显同一版本", () => {
+    const a = serializeLayout() as any;
+    expect(a.version).toBe(LAYOUT_SCHEMA_VERSION);
+    const b = deserializeLayout(JSON.parse(JSON.stringify(a)));
+    expect(b.version).toBe(LAYOUT_SCHEMA_VERSION);
+  });
+
+  it("无版本字段的老数据（v0）能正常恢复，结构不丢", () => {
+    const legacy = {
+      // 注意：没有 version
+      tree: {
+        type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+        children: [
+          { type: "group", id: "sidebar-left", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+          { type: "group", id: "chat-messages-group", tabs: [], activeTabId: null },
+        ],
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const r = deserializeLayout(legacy);
+    expect((r.tree as any).children[0].tabs[0].panelId).toBe("sessions");
+    expect((r.tree as any).sizes).toEqual([30, 70]);
+  });
+
+  it("migrateLayoutData 报告源版本：v0 数据 → from=0，迁移后 version=当前", () => {
+    const r = migrateLayoutData({ tree: { type: "group", id: "g", tabs: [], activeTabId: null } });
+    expect(r.from).toBe(0);
+    expect(r.ok).toBe(true);
+    expect(r.data.version).toBe(LAYOUT_SCHEMA_VERSION);
+  });
+
+  it("迁移是幂等的：对已迁移数据再跑一次，结果相同", () => {
+    const once = migrateLayoutData({ tree: { type: "group", id: "g", tabs: [], activeTabId: null } });
+    const twice = migrateLayoutData(once.data);
+    expect(twice.from).toBe(LAYOUT_SCHEMA_VERSION);
+    expect(twice.data).toEqual(once.data);
+  });
+
+  it("非法版本值按 v0 处理（字符串 / 负数 / 小数 / null）", () => {
+    for (const bad of ["abc", -1, 1.5, null, undefined]) {
+      const r = migrateLayoutData({ version: bad, tree: { type: "group", id: "g", tabs: [], activeTabId: null } });
+      expect(r.from, `version=${String(bad)}`).toBe(0);
+      expect(r.ok).toBe(true);
+    }
+  });
+
+  it("未来版本（降级场景）不崩：尽力解析，ok=false", () => {
+    const future = {
+      version: LAYOUT_SCHEMA_VERSION + 99,
+      tree: {
+        type: "group", id: "sidebar-left",
+        tabs: [tab("sessions", "t1")], activeTabId: "t1",
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const r = migrateLayoutData(future);
+    expect(r.ok).toBe(false);
+    expect(r.from).toBe(LAYOUT_SCHEMA_VERSION + 99);
+    // 尽力解析：结构仍在
+    const d = deserializeLayout(future);
+    expect((d.tree as any).tabs[0].panelId).toBe("sessions");
+  });
+
+  it("迁移链断裂（缺某一版迁移）→ 放弃数据，不让半懂半不懂的数据进界面", () => {
+    // 真实的链永远完整 —— 用注入口构造一个断点
+    const r = runLayoutMigrations({ tree: {} }, 0, 3, {
+      0: (d: any) => ({ ...d, version: 1 }),
+      // 缺 1 → 2
+      2: (d: any) => ({ ...d, version: 3 }),
+    } as any);
+    expect(r.ok).toBe(false);
+    expect(r.data).toBeNull();
+  });
+
+  it("迁移链完整时逐级执行（每级的改动都生效）", () => {
+    const trace: number[] = [];
+    const r = runLayoutMigrations({ v: 0 }, 0, 3, {
+      0: (d: any) => { trace.push(0); return { ...d, v: 1 }; },
+      1: (d: any) => { trace.push(1); return { ...d, v: 2 }; },
+      2: (d: any) => { trace.push(2); return { ...d, v: 3 }; },
+    } as any);
+    expect(r.ok).toBe(true);
+    expect(trace).toEqual([0, 1, 2]);
+    expect(r.data.v).toBe(3);
+  });
+
+  it("数据完全不可用（null / 非对象 / 缺 tree）→ 回退默认布局而不是抛错", () => {
+    for (const bad of [null, undefined, 42, "x", {}, { version: 1 }]) {
+      const r = deserializeLayout(bad as any);
+      expect(r.tree, `input=${JSON.stringify(bad)}`).toBeTruthy();
+      expect((r.tree as any).type).toBe("split"); // 默认树是 split 根
+    }
   });
 });
