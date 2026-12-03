@@ -95,7 +95,10 @@ fn classify_rpc_error(err: &jsonrpsee::core::client::Error) -> RpcErrKind {
 /// 对账判定（spec: 「GUI 侧」第 2–3 条）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// 远端就是磁盘上的 exe（或远端把身份当空串）→ 直接复用对面。
+    /// 远端自报的 sha 与磁盘上的一致 → 直接复用对面。
+    /// （注意：远端把身份报成空串 **不**算一致 —— 见 `identity_verdict` 的
+    /// `verdict_replaces_when_remote_success_but_empty`：说不清自己是谁的
+    /// daemon 等于无法证明它跑的是磁盘上的代码。）
     Attach,
     /// 远端是旧 exe / 不认识身份 RPC / RPC 出错 → 请它退出，拉新的。
     Replace,
