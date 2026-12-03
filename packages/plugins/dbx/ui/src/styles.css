@@ -321,11 +321,26 @@ textarea:focus-visible {
   right: 0;
   z-index: 200;
   min-width: 210px;
+  max-width: min(460px, calc(100vw - 16px));
+  /* 选项多时必须自己滚：一台服务器上百个库很常见，不设上限的话菜单下半截
+     掉到面板外面，而且没有任何滚动方式能到达。上限要扣掉顶栏与边距。 */
+  max-height: min(480px, calc(100vh - 56px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 滚到菜单边缘时不把滚动继续传给背后的面板 */
+  overscroll-behavior: contain;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   box-shadow: var(--shadow-md);
   padding: 4px;
+}
+/* 长列表滚动时仍能看出当前在「连接」还是「数据库」分段 */
+.menu > .menu-label {
+  position: sticky;
+  top: -4px; /* 抵消容器 4px 内边距，贴住滚动区顶边 */
+  z-index: 1;
+  background: var(--surface);
 }
 .menu-label {
   padding: 4px 8px 2px;
