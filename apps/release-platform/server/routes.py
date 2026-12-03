@@ -215,7 +215,7 @@ async def get_package(slug: str):
             pkg["readme"] = readme_path.read_text(encoding="utf-8")
         except OSError:
             pass
-    # AI 排查文档透传（作者写给 AI 的故障排查说明, MCP plugin_docs 远端回退源）
+    # AI 排查文档透传（作者写给 AI 的故障排查说明, MCP gui_plugin_docs 远端回退源）
     ai_notes_path = pkg_dir / "AI_NOTES.md"
     if pkg.get("type") == "plugin" and ai_notes_path.exists():
         try:
