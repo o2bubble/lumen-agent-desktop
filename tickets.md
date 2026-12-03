@@ -43,9 +43,10 @@ Work the **frontier**: any ticket whose blockers are all done. 本组近似线�
 - [x] `ensure_server` 接线：连接成功后取本地 `find_server_exe()` 的 sha256（`sha2`，GUI crate 已有），
       调 `server_identity` 拿远端值，按 verdict 分派；`Attach`/`SkipCheck` 走现状
 - [x] `Replace` 路径：`server_shutdown` → 有界等待端口释放 → `spawn_daemon()` →
-      复用现有 re-attach 轮询；shutdown 失败/超时 → 按**镜像名**强杀
-      （Windows `taskkill /F /IM claude-gui-server.exe`；mac `pkill -f claude-gui-server`）
-      → 再 spawn。**绝不按端口杀**（8766 可能被第三方占用）
+      复用现有 re-attach 轮询；shutdown 失败/超时 → **优先按 pid 强杀**
+      （`server_identity` 自报的 pid）；拿不到 pid（老版本）才按镜像名 →
+      再 spawn。**绝不按端口杀**（端口可能被第三方占用）
+      〔2026-12-03 偏离：原写按镜像名，多环境会误伤，改为 pid 优先；详见文末记录〕
 - [x] `server_state` 已有缓存 client 时直接返回，不做检查（对账只在（重新）连接时发生）
 - [x] 日志各一条 info：`server identity: local=… remote=… → verdict` 与替换动作
 - [x] 单测覆盖 verdict 五个分支（`#[cfg(test)]` 于 `server_client.rs`）

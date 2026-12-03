@@ -181,7 +181,7 @@ message MutationResult {
 - 共享 crate **`claude-gui-shared`**（`gui/src-tauri/shared`）：`db.rs`（plans/desktops）、`note.rs`（用户级笔记）、`presence.rs`（事件信封）。GUI 的 `src/db.rs`/`src/notes.rs` 改为 re-export 薄封装。
 
 ### 11.2 实际 RPC 面（server `register_method`）
-`ping` · `register_client` / `unregister_client` / `list_clients`（presence）· `mutate`（plan/desktop/delete_desktop，LWW）· `list_desktops` / `list_plans` · `send_gui_message` · `sessions_changed` / `settings_changed`（纯信号中继）· `note_create/update/delete/get/list/search/associate/disassociate/tags/get_all_tag_names/apply_tag_mapping` · `subscribe_events`（subscription，推送 `ServerEvent`）。
+`ping` · `register_client` / `unregister_client` / `list_clients`（presence）· `mutate`（plan/desktop/delete_desktop，LWW）· `list_desktops` / `list_plans` · `send_gui_message` · `sessions_changed` / `settings_changed`（纯信号中继）· `note_create/update/delete/get/list/search/associate/disassociate/tags/get_all_tag_names/apply_tag_mapping` · `subscribe_events`（subscription，推送 `ServerEvent`）· `server_identity`（自报 exe sha256 / startedAt / pid，启动时缓存）· `server_shutdown`（先回成功再优雅退出，GUI 升级后对账用 —— 见 `.scratch/server-stale-after-upgrade/PRD.md`）。
 
 ### 11.3 相对 §2 决策表的偏差
 | # | 原决策 | 实际落地 | 说明 |

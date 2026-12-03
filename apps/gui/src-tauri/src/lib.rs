@@ -2097,7 +2097,8 @@ fn spawn_intent_gui(intent_id: String) -> Result<(), String> {
 
 /// 查询 GUI server 存活状态（只读，不主动拉起）。已连接且 ping 通 → connected=true；
 /// 已连接但 ping 失败（daemon 挂了）→ 清缓存并报 disconnected；未连接 → disconnected。
-/// 端口固定 8766（bind-to-claim 单例）。
+/// 端口默认 8766（bind-to-claim 单例），可用 `CLAUDE_GUI_SERVER_PORT` 覆盖 ——
+/// 这里必须报**实际**端口，与 `server_client::server_port()` 同一来源。
 #[tauri::command]
 async fn get_gui_server_status(
     server_state: tauri::State<'_, Mutex<Option<server_client::ServerClient>>>,
@@ -2112,7 +2113,10 @@ async fn get_gui_server_status(
         }
         None => false,
     };
-    Ok(serde_json::json!({ "connected": connected, "port": 8766_u16 }))
+    Ok(serde_json::json!({
+        "connected": connected,
+        "port": server_client::server_port(),
+    }))
 }
 
 /// 手动重启 GUI server：断开当前 client 缓存 → 重新 ensure_server(attach→spawn→local)。
