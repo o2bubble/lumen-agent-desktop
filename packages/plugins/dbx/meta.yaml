@@ -1,5 +1,5 @@
 name: "dbx"
 author: "官方"
-version: "0.12.9"
+version: "0.12.10"
 description: "数据库工作台 — 内置引擎的 SQL 客户端，无需另行安装（引擎来自开源项目 DBX，Apache-2.0）。连接与对象树、带语法高亮和补全的多标签编辑器、结果表格（大表的排序/过滤/翻页下推到库）、ER 图、执行计划、结构对比与同步、.sql 文件执行、Excel/CSV 导入、单元格编辑（有主键的表，事务提交）。给 AI 提供 10 个工具，写与危险操作走独立审批浮窗。随包可连 MySQL / PostgreSQL / SQL Server / ClickHouse / SQLite（Redis / MongoDB 供 AI 使用），凭据在本机加密存放。"
 tags: ["database", "sql", "mysql", "postgres", "sqlite", "redis", "mcp", "数据库"]
