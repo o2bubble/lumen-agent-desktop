@@ -92,11 +92,33 @@ export interface WindowGeometry {
   height: number;
 }
 
-/** 悬浮面板 — 脱离布局树的 position:fixed 窗口，内嵌一个完整 TabGroup */
+/**
+ * 窗口内的标签组 —— 浮窗与原生子窗口共用。
+ *
+ * 与树里的 `TabGroup` 的差别，正是这两个字段：
+ *   · **没有 `visibility`** —— 三态可见性（expanded/collapsed/hidden）是布局树
+ *     的概念。窗口的显隐由 `FloatingWindow.minimized` 或原生窗口本身表达。
+ *     早先窗口复用 TabGroup 时，代码会写 `fp.group.visibility = "expanded"`，
+ *     但**没有任何渲染层读它** —— 写了个寂寞，还让"面板是否打开"的判断依赖
+ *     一个永远不成立的条件。
+ *   · **没有 `tabStyle`** —— 窗口内固定是横排标签，渲染在 FloatingRenderer 里，
+ *     从不读这个字段。
+ *
+ * 保留 `type: "group"` 是有意的：`findTabByPanelId` 等遍历函数直接复用，
+ * 不必为窗口再写一套。
+ */
+export interface WindowTabGroup {
+  type: "group";
+  id: string;
+  tabs: TabInstance[];
+  activeTabId: string | null;
+}
+
+/** 悬浮面板 — 脱离布局树的 position:fixed 窗口，内嵌一个标签组 */
 export interface FloatingWindow extends WindowGeometry {
   type: "floating";
   id: string;
-  group: TabGroup;
+  group: WindowTabGroup;
   /** 层叠次序：值越大越靠前 */
   zIndex: number;
   /** 外壳配置。缺省 = 传统浮窗（等价于全部 true）。
@@ -119,7 +141,7 @@ export interface TauriWindow extends WindowGeometry {
   id: string;
   /** Tauri webview label，匹配 `create_floating_window` 的 label 参数 */
   label: string;
-  group: TabGroup;
+  group: WindowTabGroup;
 }
 
 /** 标签实例 — 可以是单 panel 也可以是复合组（嵌套子 tab） */

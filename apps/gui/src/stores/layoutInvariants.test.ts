@@ -12,6 +12,8 @@ import {
   addTab, removeTab, splitGroup, closeGroup, toggleGroupHidden, toggleGroupCollapse,
   applyLayoutPreset, LAYOUT_PRESETS, activatePanel, getFloatingPanels,
   LAYOUT_SCHEMA_VERSION, migrateLayoutData, runLayoutMigrations,
+  findPanelLocation, openPanelInTree, togglePanelInTree, isPanelOpenInTree,
+  addFloatingPanel, createTauriWindowFromTab, getTauriWindows,
 } from "./layoutStore";
 import { isCompoundTab, activeChildOf } from "../types/layout";
 import { registerPanel, unregisterPanel } from "./panelRegistry";
@@ -185,15 +187,35 @@ describe("不变量：固定组不能被移除", () => {
   });
 });
 
-describe("不变量：同一 panelId 不应在树里出现两次", () => {
-  it("addTab 对同组已有面板不再追加（浮窗拖回时的重复来源）", () => {
+describe("不变量：多开面板是允许的，唯一性只约束 tab.id", () => {
+  it("addTab 允许同组再开一个同面板 tab（各自独立 id）", () => {
     const before = collectPanels(getTree()).filter((p) => p === "sessions").length;
     addTab("sidebar-left", tab("sessions", "t-dup"));
     const after = collectPanels(getTree()).filter((p) => p === "sessions").length;
-    expect(after).toBe(before);
-    // 且应把已有的那个设为活跃，而不是静默无反应
+    // 多开合法 —— 用户要的是同一个面板分两份看不同内容
+    expect(after).toBe(before + 1);
+    // 新开的那个成为活跃
     const g: any = (getTree() as any).children[0];
-    expect(g.activeTabId).toBe("tab-sessions");
+    expect(g.activeTabId).toBe("t-dup");
+  });
+
+  it("同一个 tab.id 重复 addTab 被忽略（真正该防的重复）", () => {
+    const before = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    addTab("sidebar-left", tab("sessions", "tab-sessions")); // 已存在同 id
+    const after = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    expect(after).toBe(before);
+  });
+
+  it("多开的实例可分别按 tabId 关闭，互不影响", () => {
+    addTab("sidebar-left", tab("sessions", "t-second"));
+    const g0: any = (getTree() as any).children[0];
+    expect(g0.tabs.filter((t: any) => t.panelId === "sessions")).toHaveLength(2);
+
+    removeTab("sidebar-left", "t-second");
+    const g1: any = (getTree() as any).children[0];
+    const left = g1.tabs.filter((t: any) => t.panelId === "sessions");
+    expect(left).toHaveLength(1);
+    expect(left[0].id).toBe("tab-sessions");
   });
 
   it("activatePanel 对已在树中的面板只激活，不新增副本", () => {
@@ -384,5 +406,80 @@ describe("持久化格式：版本号与迁移链", () => {
       expect(r.tree, `input=${JSON.stringify(bad)}`).toBeTruthy();
       expect((r.tree as any).type).toBe("split"); // 默认树是 split 根
     }
+  });
+});
+
+describe("面板位置查找：树 / 浮窗 / 原生窗口", () => {
+  // 用默认树里**没有**的面板，否则 findPanelLocation 会先命中树里的那份。
+  const FREE = "free-panel";
+  const FREE2 = "free-panel-2";
+  registerPanel(mk(FREE));
+  registerPanel(mk(FREE2));
+
+  const floatGroup = (panelId: string) => ({
+    type: "group" as const,
+    id: `g-${panelId}`,
+    tabs: [{ id: `t-${panelId}`, panelId, title: panelId }],
+    activeTabId: `t-${panelId}`,
+  });
+
+  it("在树里 → where=tree，且 hidden 跟随组的 visibility", () => {
+    const loc = findPanelLocation("sessions");
+    expect(loc?.where).toBe("tree");
+    expect(loc?.hidden).toBe(false);
+
+    toggleGroupHidden("sidebar-left");
+    expect(findPanelLocation("sessions")?.hidden).toBe(true);
+  });
+
+  it("在浮窗里 → where=floating，hidden 恒为 false", () => {
+    addFloatingPanel(floatGroup(FREE), 10, 10, 400, 300);
+    const loc = findPanelLocation(FREE);
+    expect(loc?.where).toBe("floating");
+    // 窗口没有「隐藏」态（类型上也不允许）
+    expect(loc?.hidden).toBe(false);
+  });
+
+  it("在原生窗口里 → where=tauri，hidden 恒为 false", () => {
+    createTauriWindowFromTab({ id: "t1", panelId: FREE2, title: FREE2 });
+    const loc = findPanelLocation(FREE2);
+    expect(loc?.where).toBe("tauri");
+    expect(loc?.hidden).toBe(false);
+  });
+
+  it("三处都没有 → null", () => {
+    expect(findPanelLocation("no-such-panel")).toBeNull();
+  });
+
+  it("isPanelOpenInTree：浮窗里的面板算「已打开」", () => {
+    addFloatingPanel(floatGroup(FREE), 10, 10, 400, 300);
+    expect(isPanelOpenInTree(FREE)).toBe(true);
+  });
+
+  it("openPanelInTree：已在浮窗里的面板只激活，不再开一个", () => {
+    addFloatingPanel(floatGroup(FREE), 10, 10, 400, 300);
+    const before = getFloatingPanels().length;
+    openPanelInTree(FREE);
+    expect(getFloatingPanels().length).toBe(before);
+  });
+
+  it("openPanelInTree：已在原生窗口里的面板只激活，不再开一个", () => {
+    createTauriWindowFromTab({ id: "t2", panelId: FREE2, title: FREE2 });
+    const beforeTree = collectPanels(getTree()).filter((p) => p === FREE2).length;
+    const beforeFloats = getFloatingPanels().length;
+    const beforeTauri = getTauriWindows().length;
+    openPanelInTree(FREE2);
+    expect(collectPanels(getTree()).filter((p) => p === FREE2).length).toBe(beforeTree);
+    expect(getFloatingPanels().length).toBe(beforeFloats);
+    expect(getTauriWindows().length).toBe(beforeTauri);
+  });
+
+  it("togglePanelInTree：原生窗口里的面板 → 收起（不是再开一个）", () => {
+    createTauriWindowFromTab({ id: "t3", panelId: FREE2, title: FREE2 });
+    const before = getTauriWindows().length;
+    expect(before).toBeGreaterThan(0);
+    togglePanelInTree(FREE2);
+    // 收起后该面板不应还挂在任何原生窗口里
+    expect(getTauriWindows().some((w) => w.group.tabs.some((t) => t.panelId === FREE2))).toBe(false);
   });
 });

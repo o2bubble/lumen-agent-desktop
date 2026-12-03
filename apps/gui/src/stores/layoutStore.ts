@@ -1,4 +1,4 @@
-import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility } from "../types/layout";
+import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
@@ -482,7 +482,7 @@ export function getFloatingPanels(): FloatingWindow[] {
  *                传 `{ titleBar: false, background: false }` 即无标题栏的透明浮层
  *                —— 此时拖动靠内容中标记 `data-float-drag` 的元素。 */
 export function addFloatingPanel(
-  group: TabGroup,
+  group: WindowTabGroup,
   x: number, y: number, width: number, height: number,
   chrome?: FloatingChrome,
 ): string {
@@ -630,12 +630,11 @@ export function createFloatingFromTab(tab: TabInstance, preferredX?: number, pre
     icon: tab.icon ?? "default",
     children: tab.children ? tab.children.map((c) => ({ ...c })) : undefined,
   };
-  const group: TabGroup = {
+  const group: WindowTabGroup = {
     type: "group",
     id: `group-float-${crypto.randomUUID()}`,
     tabs: [tabClone],
     activeTabId: tabClone.id,
-    tabStyle: "tabs",
   };
   const x = preferredX ?? Math.max(50, (window.innerWidth - 600) / 2 + floatingPanels.length * 30);
   const y = preferredY ?? Math.max(50, (window.innerHeight - 400) / 2 + floatingPanels.length * 30);
@@ -679,12 +678,11 @@ export function createTauriWindowFromTab(tab: TabInstance): string {
     icon: tab.icon ?? "default",
     children: tab.children ? tab.children.map((c) => ({ ...c })) : undefined,
   };
-  const group: TabGroup = {
+  const group: WindowTabGroup = {
     type: "group",
     id: `group-${label}`,
     tabs: [tabClone],
     activeTabId: tabClone.id,
-    tabStyle: "tabs",
   };
   const tw: TauriWindow = {
     type: "tauri",
@@ -754,46 +752,100 @@ export function findFirstGroup(node: LayoutNode): TabGroup | null {
   return null;
 }
 
+/**
+ * 面板当前在哪。
+ *
+ * **「按面板找」的唯一入口** —— 早先 activatePanel / isPanelOpenInTree /
+ * togglePanelInTree / openPanelInTree 各写一遍「树 → 浮窗 → 原生窗口」三连查，
+ * 四份代码各有细微差异（有的漏了原生窗口、有的忘了置顶）。
+ *
+ * 语义：只看**第一个**命中。多开同名面板时这是预期行为 ——
+ * 「打开这个面板」= 激活已有实例；要操作具体实例请用按 tabId 的接口。
+ */
+export type PanelLocation =
+  | { where: "tree"; groupId: string; tabId: string; childTabId?: string; hidden: boolean }
+  | { where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean }
+  | { where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean };
+
+export function findPanelLocation(panelId: string): PanelLocation | null {
+  const inTree = findTabByPanelId(tree, panelId);
+  if (inTree) {
+    const g = findGroup(tree, inTree.groupId);
+    return {
+      where: "tree",
+      groupId: inTree.groupId,
+      tabId: inTree.tabId,
+      childTabId: inTree.childTabId,
+      hidden: g ? g.visibility === "hidden" : false,
+    };
+  }
+  for (const fp of floatingPanels) {
+    const f = findTabByPanelId(fp.group, panelId);
+    if (f) {
+      return {
+        where: "floating",
+        floatingId: fp.id,
+        tabId: f.tabId,
+        childTabId: f.childTabId,
+        // 窗口没有「隐藏」态（见 types/layout.ts 的 WindowTabGroup 注释）
+        hidden: false,
+      };
+    }
+  }
+  for (const tw of tauriWindows) {
+    const f = findTabByPanelId(tw.group, panelId);
+    if (f) {
+      return {
+        where: "tauri",
+        label: tw.label,
+        tabId: f.tabId,
+        childTabId: f.childTabId,
+        hidden: false,
+      };
+    }
+  }
+  return null;
+}
+
+/** 把焦点落到 findPanelLocation 找到的位置上（展开 + 激活对应 tab）。 */
+function activateLocation(loc: PanelLocation): void {
+  if (loc.where === "tree") {
+    ensureGroupVisible(loc.groupId);
+    if (loc.childTabId) setActiveChild(loc.groupId, loc.tabId, loc.childTabId);
+    else setActiveTab(loc.groupId, loc.tabId);
+    return;
+  }
+  if (loc.where === "floating") {
+    const fp = floatingPanels.find((f) => f.id === loc.floatingId);
+    if (!fp) return;
+    fp.group.activeTabId = loc.tabId;
+    if (loc.childTabId) {
+      const parent = fp.group.tabs.find((t) => t.id === loc.tabId);
+      if (parent) parent.activeChildId = loc.childTabId;
+    }
+    // 一并置顶：否则可能被别的浮窗压住，用户以为「点了没反应」。
+    // （早先只有 openPanelInTree 置顶，activatePanel 漏了。）
+    bringFloatingToFront(fp.id);
+    notifyFloatingChange();
+    return;
+  }
+  const tw = tauriWindows.find((w) => w.label === loc.label);
+  if (!tw) return;
+  tw.group.activeTabId = loc.tabId;
+  if (loc.childTabId) {
+    const parent = tw.group.tabs.find((t) => t.id === loc.tabId);
+    if (parent) parent.activeChildId = loc.childTabId;
+  }
+  notifyTauriWindowsChange();
+}
+
 /** Ensure a panel is visible and focused in the layout tree. If hidden/collapsed, expand it. If in a floating panel or Tauri window, activate its tab. */
 export function activatePanel(panelId: string): boolean {
-  // 1. Search main layout tree
-  const found = findTabByPanelId(tree, panelId);
-  if (found) {
-    ensureGroupVisible(found.groupId);
-    if (found.childTabId) {
-      setActiveChild(found.groupId, found.tabId, found.childTabId);
-    } else {
-      setActiveTab(found.groupId, found.tabId);
-    }
+  // 树 / 浮窗 / 原生窗口 —— 统一查找
+  const loc = findPanelLocation(panelId);
+  if (loc) {
+    activateLocation(loc);
     return true;
-  }
-
-  // 2. Search floating panels
-  for (const fp of floatingPanels) {
-    const foundFp = findTabByPanelId(fp.group, panelId);
-    if (foundFp) {
-      fp.group.visibility = "expanded";
-      if (foundFp.childTabId) {
-        fp.group.activeTabId = foundFp.tabId;
-        const parent = fp.group.tabs.find(t => t.id === foundFp.tabId);
-        if (parent) parent.activeChildId = foundFp.childTabId;
-      } else {
-        fp.group.activeTabId = foundFp.tabId;
-      }
-      notifyFloatingChange();
-      return true;
-    }
-  }
-
-  // 3. Search Tauri windows
-  for (const tw of tauriWindows) {
-    const foundTw = findTabByPanelId(tw.group, panelId);
-    if (foundTw) {
-      // Bring window to front + activate tab
-      tw.group.activeTabId = foundTw.tabId;
-      notifyTauriWindowsChange();
-      return true;
-    }
   }
 
   // 4. Not found anywhere — add a new tab to the default group (fallback to the
@@ -841,30 +893,13 @@ const AREA_TO_GROUP: Record<Exclude<PanelArea, "floating">, string> = {
   bottom: G.bottomPanel,
 };
 
-/** 面板所在的浮窗（没有则 null）。 */
-function findFloatingByPanelId(panelId: string): FloatingWindow | null {
-  for (const fp of floatingPanels) {
-    if (fp.group.tabs.some((t) => t.panelId === panelId)) return fp;
-  }
-  return null;
-}
-
 /** 面板是否已打开：布局树 / 浮窗 / 原生窗口里存在 tab 且所在组未隐藏。
  *
  *  ⚠️ 早先只查布局树 —— 浮动形态的面板在工具栏下拉里永远显示「未打开」，
  *  点一下会**再开一个**。插件能声明默认浮动之后这个洞就会常被踩到。 */
 export function isPanelOpenInTree(panelId: string): boolean {
-  const found = findTabByPanelId(getTree(), panelId);
-  if (found) {
-    const g = findGroup(getTree(), found.groupId);
-    return g ? g.visibility !== "hidden" : true;
-  }
-  const fp = findFloatingByPanelId(panelId);
-  if (fp) return fp.group.visibility !== "hidden";
-  for (const tw of tauriWindows) {
-    if (findTabByPanelId(tw.group, panelId)) return tw.group.visibility !== "hidden";
-  }
-  return false;
+  const loc = findPanelLocation(panelId);
+  return loc ? !loc.hidden : false;
 }
 
 /** 切换面板开关（Toolbar 面板下拉 & 命令面板共用）：
@@ -872,24 +907,23 @@ export function isPanelOpenInTree(panelId: string): boolean {
 export function togglePanelInTree(panelId: string): boolean {
   const panel = getPanel(panelId as string);
   if (!panel) return false;
-  const existing = findTabByPanelId(getTree(), panelId);
-  if (existing) {
-    const g = findGroup(getTree(), existing.groupId);
-    if (g && g.visibility !== "hidden") {
-      removeTab(existing.groupId, existing.tabId);
-    } else {
-      ensureGroupVisible(existing.groupId);
-      setActiveTab(existing.groupId, existing.tabId);
-    }
+  const loc = findPanelLocation(panelId);
+  if (!loc) return openPanelInTree(panelId);
+
+  if (loc.where === "tree") {
+    if (!loc.hidden) removeTab(loc.groupId, loc.tabId);
+    else { ensureGroupVisible(loc.groupId); setActiveTab(loc.groupId, loc.tabId); }
     return true;
   }
-  // 浮窗形态：开着就整个关掉（与树里的「再点一次收起」同语义）
-  const fp = findFloatingByPanelId(panelId);
-  if (fp) {
-    removeFloatingPanel(fp.id);
+  if (loc.where === "floating") {
+    // 开着就整个关掉（与树里的「再点一次收起」同语义）
+    removeFloatingPanel(loc.floatingId);
     return true;
   }
-  return openPanelInTree(panelId);
+  // 原生窗口：与浮窗同语义 —— 再点一次收起。早先这里没有分支，会落到
+  // openPanelInTree 再开一个（同一面板出现在两个原生窗口里）。
+  removeTauriWindow(loc.label);
+  return true;
 }
 
 /** 打开或激活面板（非 toggle）：已打开且可见 → 仅激活该 tab（内容随数据源切换）；
@@ -898,19 +932,11 @@ export function togglePanelInTree(panelId: string): boolean {
 export function openPanelInTree(panelId: string): boolean {
   const panel = getPanel(panelId as string);
   if (!panel) return false;
-  const existing = findTabByPanelId(getTree(), panelId);
-  if (existing) {
-    ensureGroupVisible(existing.groupId);
-    setActiveTab(existing.groupId, existing.tabId);
-    return true;
-  }
-  // 已在浮窗里 → 激活并置顶，不另开一个
-  const existingFloat = findFloatingByPanelId(panelId);
-  if (existingFloat) {
-    existingFloat.group.visibility = "expanded";
-    const t = existingFloat.group.tabs.find((x) => x.panelId === panelId);
-    if (t) existingFloat.group.activeTabId = t.id;
-    bringFloatingToFront(existingFloat.id);
+  // 已开在任意位置（树 / 浮窗 / 原生窗口）→ 激活并置顶，不另开一个。
+  // 早先只查了树和浮窗，原生窗口里的面板会被再开一份。
+  const loc = findPanelLocation(panelId);
+  if (loc) {
+    activateLocation(loc);
     return true;
   }
 
@@ -938,7 +964,6 @@ export function openPanelInTree(panelId: string): boolean {
         id: `float-${crypto.randomUUID()}`,
         tabs: [tab],
         activeTabId: tab.id,
-        tabStyle: "tabs",
       },
       Math.max(20, (vw - w) / 2),
       Math.max(20, (vh - h) / 2),
@@ -1085,16 +1110,15 @@ export function hideGroup(groupId: string) {
 // ── Tab 操作 ──
 
 export function addTab(groupId: string, tab: TabInstance) {
+  // **不按 panelId 去重**：同一个面板允许开多个 tab（各有独立的 tab.id），
+  // 典型用途是把同一面板分两份看不同内容。唯一性只在 tab.id 上成立。
+
+  // 注意「按面板找」的接口（activatePanel / togglePanelInTree / isPanelOpenInTree）
+  // 只认**第一个**命中 —— 多开时那是预期语义（「打开这个面板」= 激活已有的实例）；
+  // 要操作某个具体实例，用按 tabId 的接口（setActiveTab / removeTab）。
   setTree(
     mapGroup(tree, groupId, (g) => {
-      // 同一组内同一个面板只该有一个 tab。整棵树都按「面板单例」设计
-      // （activatePanel/findTabByPanelId 都只认第一个命中），重复 tab 会让
-      // 关闭/激活只作用在其中一个上，另一个变成点不动的幽灵。
-      // 典型来源：浮窗拖回布局时把 tabs 逐个 addTab，目标组恰好已有该面板。
-      if (tab.panelId && g.tabs.some((t) => t.panelId === tab.panelId)) {
-        const existing = g.tabs.find((t) => t.panelId === tab.panelId)!;
-        return { ...g, activeTabId: existing.id };
-      }
+      if (g.tabs.some((t) => t.id === tab.id)) return g; // 同 id 才是重复，忽略
       return { ...g, tabs: [...g.tabs, tab], activeTabId: tab.id };
     })
   );

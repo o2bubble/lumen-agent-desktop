@@ -830,7 +830,6 @@ async function openPluginPanel(
       id: `plugin-float-${crypto.randomUUID()}`,
       tabs: [{ id: `tab-${fullId}`, panelId: fullId, title: payload.title ?? def.title }],
       activeTabId: `tab-${fullId}`,
-      tabStyle: "tabs",
     },
     Math.max(20, (window.innerWidth - W) / 2),
     Math.max(20, (window.innerHeight - H) / 2),

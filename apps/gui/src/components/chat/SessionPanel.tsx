@@ -751,7 +751,6 @@ function SessionPanelImpl() {
         id: `session-mirror-float-${crypto.randomUUID()}`,
         tabs: [{ id: "tab-session-mirror", panelId: "session-mirror", title: t("panel.sessionMirror") }],
         activeTabId: "tab-session-mirror",
-        tabStyle: "tabs",
       },
       x, y, 580, 540,
     );

@@ -419,7 +419,6 @@ export function ChatInputPanel() {
           id: `ask-question-float-${crypto.randomUUID()}`,
           tabs: [{ id: "tab-ask-question", panelId: "ask-question", title: t("chat.questionPanelTitle") }],
           activeTabId: "tab-ask-question",
-          tabStyle: "tabs",
         },
         x, y, 440, 420,
       );
