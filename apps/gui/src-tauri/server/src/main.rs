@@ -76,6 +76,14 @@ struct ServerCtx {
     /// 是否启用"宽限期后退出"。`false` = 保持原有语义（最后一个 GUI 断开就退出），
     /// 测试走这条；`true` = 正式运行时给托盘留出常驻时间。
     idle_grace: bool,
+    /// 本进程 exe 内容的 sha256（十六进制小写），**启动时算一次**。
+    /// GUI 每次（重新）连上时拿磁盘上的 exe 与它比对 —— 不同 = 升级换了文件
+    /// 但进程还是旧的，GUI 会请它退出再拉新的（升级后对账，见 tickets.md）。
+    /// 进程运行期间 exe 不该变化；若被替换，磁盘侧比对自然会发现差异，
+    /// 所以每请求重算没有意义。
+    exe_sha256: Arc<String>,
+    /// 启动时刻（RFC3339 UTC），用于诊断「这个 daemon 是什么时候起来的」。
+    started_at: Arc<String>,
 }
 
 /// 最后一个 GUI 断开后，server（含托盘）还活多久。
@@ -100,8 +108,58 @@ impl ServerCtx {
             shutdown_tx,
             idle_deadline: Arc::new(Mutex::new(None)),
             idle_grace: false,
+            exe_sha256: Arc::new(exe_sha256()),
+            started_at: Arc::new(now_rfc3339()),
         }
     }
+}
+
+/// 当前进程 exe 内容的 sha256（十六进制小写）。读不到 exe 时回退为空串 ——
+/// 与磁盘侧（总不同）比对即可触发替换，不会让身份 RPC 失败。
+fn exe_sha256() -> String {
+    use sha2::Digest;
+    match std::env::current_exe().and_then(std::fs::read) {
+        Ok(bytes) => sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        Err(e) => {
+            eprintln!("[server] 读取自身 exe 计算 sha256 失败: {e}");
+            String::new()
+        }
+    }
+}
+
+/// 当前时刻的 RFC3339 字符串（UTC，`YYYY-MM-DDTHH:MM:SSZ`）。
+/// 只服务于身份报告，不值得为此引 chrono —— 手写公历换算。
+fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (y, mo, d) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem / 60) % 60,
+        rem % 60
+    )
+}
+
+/// 把「1970-01-01 起的天数」换成公历 (年, 月, 日)。
+/// Howard Hinnant 的 `civil_from_days` 算法。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// A published startup intent, claimed atomically by a new GUI and acked when
@@ -285,6 +343,34 @@ fn build_module(ctx: ServerCtx) -> RpcModule<ServerCtx> {
 
     module
         .register_method("ping", |_params, _ctx, _ext| "pong")
+        .unwrap();
+
+    // 报告自身身份：GUI 连上时拿磁盘上的 exe sha 与它比对，判断对面是不是
+    // 「磁盘上那个 exe」。两个值都在启动时算好，缓存在 ctx 里。
+    module
+        .register_method("server_identity", |_params, ctx: &ServerCtx, _ext| {
+            Ok::<_, ErrorObjectOwned>(serde_json::json!({
+                "exeSha256": ctx.exe_sha256.as_str(),
+                "startedAt": ctx.started_at.as_str(),
+                "pid": std::process::id(),
+            }))
+        })
+        .unwrap();
+
+    // 请 server 优雅退出（GUI 触发升级后对账用）。
+    //
+    // 先回成功，再在延迟任务里发 shutdown 信号 —— **复用**既有的 lifecycle
+    // watcher（spawn_server_with_ctx 里 subscribe 的那个）→ handle.stop()，
+    // 不新写退出路径。150ms 让回复先写到客户端，否则客户端会看到连接被关。
+    module
+        .register_method("server_shutdown", |_params, ctx: &ServerCtx, _ext| {
+            let shutdown_tx = ctx.shutdown_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                shutdown_tx.send_replace(true);
+            });
+            Ok::<_, ErrorObjectOwned>(serde_json::json!({ "ok": true }))
+        })
         .unwrap();
 
     // Register a client in presence, then fan a Join event to subscribers.
@@ -1043,6 +1129,70 @@ mod tests {
         let reply: String = client.request("ping", ("hello",)).await.unwrap();
         assert_eq!(reply, "pong");
         handle.stop().unwrap();
+    }
+
+    /// 独立算一遍测试进程 exe 的 sha256（十六进制小写）—— 独立来源，
+    /// 不复用被测代码里的计算函数。
+    fn sha256_of_current_exe() -> String {
+        use sha2::Digest;
+        let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IdentityReply {
+        exe_sha256: String,
+        started_at: String,
+        pid: u32,
+    }
+
+    #[tokio::test]
+    async fn server_identity_reports_exe_hash_and_started_at() {
+        let (handle, addr) = spawn_server("127.0.0.1:0").await.unwrap();
+        let client = client_for(addr).await;
+        let id: IdentityReply = client.request("server_identity", ((),)).await.unwrap();
+
+        // 64 位小写 hex，且就是测试进程自身 exe 内容的 sha256。
+        assert_eq!(id.exe_sha256.len(), 64);
+        assert!(id.exe_sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_eq!(id.exe_sha256, sha256_of_current_exe());
+        // startedAt 是 RFC3339：`YYYY-MM-DDTHH:MM:SSZ` 形状。
+        assert_eq!(id.started_at.len(), 20, "startedAt={}", id.started_at);
+        assert_eq!(&id.started_at[10..11], "T");
+        assert!(id.started_at.ends_with('Z'));
+        // pid 是测试进程自己（in-process server）。
+        assert_eq!(id.pid, std::process::id());
+
+        handle.stop().unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_identity_is_cached_across_calls() {
+        let (handle, addr) = spawn_server("127.0.0.1:0").await.unwrap();
+        let client = client_for(addr).await;
+        let a: IdentityReply = client.request("server_identity", ((),)).await.unwrap();
+        let b: IdentityReply = client.request("server_identity", ((),)).await.unwrap();
+        assert_eq!(a.exe_sha256, b.exe_sha256);
+        assert_eq!(a.started_at, b.started_at);
+        handle.stop().unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_shutdown_replies_then_stops() {
+        // 这个测试要自己的实例：调用后它会自己停。
+        let (handle, addr) = spawn_server("127.0.0.1:0").await.unwrap();
+        let client = client_for(addr).await;
+        let ok: serde_json::Value = client.request("server_shutdown", ((),)).await.unwrap();
+        assert_eq!(ok.get("ok"), Some(&serde_json::Value::Bool(true)));
+
+        // 服务实例随后自行停止（lifecycle watcher 收到 shutdown 信号）。
+        // 这个实例是本测试专用的，超时即泄漏，故让断言失败而不是无限等。
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), handle.stopped()).await;
+        assert!(stopped.is_ok(), "server should stop after server_shutdown");
     }
 
     #[tokio::test]
