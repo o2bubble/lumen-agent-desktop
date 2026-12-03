@@ -18,16 +18,38 @@ use claude_gui_shared::note::{
 use claude_gui_shared::presence::{PresenceEvent, SessionStatus};
 use claude_gui_shared::{DesktopRecord, PlanRecord, PlanSession, ServerEvent};
 
-/// Default loopback server address. The daemon claims this fixed port (bind-to-
+/// Default loopback server port. The daemon claims this fixed port (bind-to-
 /// claim) so a GUI can find it without a discovery handshake.
+pub const DEFAULT_PORT: u16 = 8766;
+
+/// Default loopback server address (derived from [`DEFAULT_PORT`]).
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8766";
+
+/// The address this GUI talks to.
+///
+/// Normally `127.0.0.1:8766`. `CLAUDE_GUI_SERVER_PORT` overrides the port —
+/// needed to run a second environment (a dev/test build) side by side with the
+/// installed one without the two GUIs fighting over one daemon, and for
+/// end-to-end tests that must not disturb the user's live server.
+pub fn server_addr() -> String {
+    addr_from_port_override(std::env::var("CLAUDE_GUI_SERVER_PORT").ok().as_deref())
+}
+
+/// 纯函数版的 [`server_addr`]：环境变量值 → 地址。非法值/缺省/等于默认端口
+/// 都回落到 [`DEFAULT_ADDR`]。
+fn addr_from_port_override(raw: Option<&str>) -> String {
+    match raw.and_then(|p| p.trim().parse::<u16>().ok()) {
+        Some(port) if port != DEFAULT_PORT && port != 0 => format!("127.0.0.1:{port}"),
+        _ => DEFAULT_ADDR.to_string(),
+    }
+}
 
 /// Attach to a running server (best-effort). Returns None if not reachable —
 /// the caller then falls back to local SQLite. Auto-spawning the daemon is the
 /// degradation layer's job (ticket 06).
 #[allow(dead_code)]
 pub async fn try_attach() -> Option<ServerClient> {
-    ServerClient::connect(DEFAULT_ADDR).await.ok()
+    ServerClient::connect(&server_addr()).await.ok()
 }
 
 /// Locate the bundled server daemon binary (next to the GUI exe).
@@ -145,7 +167,12 @@ fn spawn_daemon() -> bool {
         return false;
     };
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--port=8766");
+    let port = server_addr()
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_PORT);
+    cmd.arg(format!("--port={port}"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -165,10 +192,14 @@ pub async fn ensure_server(
             return Some(c.clone());
         }
     }
-    if let Some(c) = ServerClient::connect(DEFAULT_ADDR).await.ok() {
+    if let Some(c) = ServerClient::connect(&server_addr()).await.ok() {
         // 对账：磁盘 exe 的 sha vs server 自报的 sha。只在（重新）连接时做一次。
         let local = local_server_sha();
-        let remote = c.server_identity_sha().await;
+        let identity = c.server_identity().await;
+        let remote: Result<Option<String>, RpcErrKind> = match &identity {
+            Ok(r) => Ok(r.sha.clone()),
+            Err(k) => Err(*k),
+        };
         let verdict = identity_verdict(local.as_deref(), remote.clone());
         log::info!(
             "server identity: local={} remote={} → {verdict}",
@@ -199,7 +230,10 @@ pub async fn ensure_server(
                 } else {
                     log::info!("server replacing stale daemon (remote identity unavailable)");
                 }
-                if let Some(nc) = replace_stale_server(&c, workspace).await {
+                // 用自家 identity 报的 pid 精确杀这一个 daemon；老版本不认识
+                // server_identity（拿不到 pid）时才退回按镜像名。
+                let remote_pid = identity.as_ref().ok().and_then(|r| r.pid);
+                if let Some(nc) = replace_stale_server(&c, workspace, remote_pid).await {
                     if let Ok(mut g) = server_state.lock() {
                         *g = Some(nc.clone());
                     }
@@ -213,7 +247,7 @@ pub async fn ensure_server(
     // Attach failed → try to spawn the daemon, then re-attach.
     if spawn_daemon() {
         for _ in 0..30 {
-            if let Some(c) = ServerClient::connect(DEFAULT_ADDR).await.ok() {
+            if let Some(c) = ServerClient::connect(&server_addr()).await.ok() {
                 spawn_event_forwarder(c.clone(), workspace.to_string());
                 if let Ok(mut g) = server_state.lock() {
                     *g = Some(c.clone());
@@ -288,9 +322,10 @@ impl ServerClient {
             .map_err(|e| e.to_string())
     }
 
-    /// 向 server 要它自报的 exe sha256（启动时算好、缓存的）。
+    /// 向 server 要它自报的身份（sha 与 pid）。pid 让替换路径能只杀**这一个**
+    /// daemon，而不是按镜像名杀掉机器上所有同名进程。
     #[allow(dead_code)]
-    async fn server_identity_sha(&self) -> Result<Option<String>, RpcErrKind> {
+    async fn server_identity(&self) -> Result<IdentityReply, RpcErrKind> {
         server_identity_kind_on(&self.client).await
     }
 
@@ -521,49 +556,74 @@ impl ServerClient {
     }
 }
 
-/// 对指定 client 调 `server_identity`，取出 `exeSha256`。
-/// 成功但字段缺失 → `Ok(None)`；RPC 失败 → 归类成 [`RpcErrKind`]。
+/// `server_identity` 的回复。两个字段都可能缺失（老版本字段不全会降级成 None）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdentityReply {
+    pub sha: Option<String>,
+    pub pid: Option<u32>,
+}
+
+/// 对指定 client 调 `server_identity`。
+/// 成功后字段缺失记 `None`；RPC 失败 → 归类成 [`RpcErrKind`]。
 async fn server_identity_kind_on(
     client: &WsClient,
-) -> Result<Option<String>, RpcErrKind> {
+) -> Result<IdentityReply, RpcErrKind> {
     let resp: serde_json::Value = client
         .request("server_identity", ((),))
         .await
         .map_err(|e| classify_rpc_error(&e))?;
-    Ok(resp
-        .get("exeSha256")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string()))
+    Ok(IdentityReply {
+        sha: resp
+            .get("exeSha256")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        pid: resp
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u32::try_from(p).ok()),
+    })
 }
 
 /// 结束陈旧 daemon，拉一个新的，再连上。只在 `identity_verdict` == Replace 时调用。
 ///
 /// ① `server_shutdown` 优雅退出 → 有界等端口释放（≤ ~3s）；
-/// ② 退出没生效 → 按**镜像名**强杀（绝不按端口，8766 可能被第三方占用）；
+/// ② 退出没生效 → **有 pid 杀 pid**（只杀这一个 daemon），没有 pid
+///    （老版本不认识 server_identity）才退回按镜像名。绝不按端口杀 ——
+///    端口可能被第三方进程占用，按端口会误伤。
 /// ③ `spawn_daemon()` → 复用 re-attach 轮询。
 async fn replace_stale_server(
     stale: &ServerClient,
     workspace: &str,
+    pid: Option<u32>,
 ) -> Option<ServerClient> {
+    let addr = server_addr();
     // 只有 shutdown 被受理才值得等它优雅退出；老版本不认识这条 RPC 时直接强杀。
     let shutdown_accepted = stale.request_shutdown().await.is_ok();
     let waited = if shutdown_accepted {
-        wait_port_released(DEFAULT_ADDR, 20).await // ≤ ~3s
+        wait_port_released(&addr, 20).await // ≤ ~3s
     } else {
         false
     };
     if !waited {
-        log::info!("server shutdown timeout; killing by image name");
-        kill_server_by_image_name();
-        if !wait_port_released(DEFAULT_ADDR, 10).await {
-            log::warn!("server still holding {DEFAULT_ADDR} after image-name kill");
+        match pid {
+            Some(p) => {
+                log::info!("server shutdown timeout; killing pid {p}");
+                kill_server_by_pid(p);
+            }
+            None => {
+                log::info!("server shutdown timeout; no pid reported, killing by image name");
+                kill_server_by_image_name();
+            }
+        }
+        if !wait_port_released(&addr, 10).await {
+            log::warn!("server still holding {addr} after kill");
         }
     } else {
         log::info!("server exited gracefully after server_shutdown");
     }
     if spawn_daemon() {
         for _ in 0..30 {
-            if let Some(c) = ServerClient::connect(DEFAULT_ADDR).await.ok() {
+            if let Some(c) = ServerClient::connect(&addr).await.ok() {
                 spawn_event_forwarder(c.clone(), workspace.to_string());
                 return Some(c);
             }
@@ -571,6 +631,25 @@ async fn replace_stale_server(
         }
     }
     None
+}
+
+/// 精确结束指定 pid 的 server（它的 `server_identity` 自报的 pid）。
+/// 与镜像名强杀不同，这不会波及机器上其它同名进程（多环境并存时尤其重要）。
+fn kill_server_by_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
 }
 
 /// 轮询最多 `tries` 次（每次 150ms），等到端口不再接受连接即为释放。
@@ -722,6 +801,19 @@ mod tests {
         let client = ServerClient::connect(&addr.to_string()).await.unwrap();
         assert_eq!(client.ping().await.unwrap(), "pong");
         handle.stop().unwrap();
+    }
+
+    // ── 端口覆盖：默认端口、合法覆盖、非法值回落 ──
+
+    #[test]
+    fn addr_override_defaults_and_parses() {
+        // 缺省 / 空 / 非法 / 0 / 等于默认端口 → 默认地址
+        for raw in [None, Some(""), Some("  "), Some("abc"), Some("70000"), Some("0"), Some("8766")] {
+            assert_eq!(addr_from_port_override(raw), DEFAULT_ADDR, "raw={raw:?}");
+        }
+        // 合法覆盖 → 127.0.0.1:<port>；两侧空白允许
+        assert_eq!(addr_from_port_override(Some("8799")), "127.0.0.1:8799");
+        assert_eq!(addr_from_port_override(Some(" 8799 ")), "127.0.0.1:8799");
     }
 
     // ── identity_verdict: 对账判定（纯函数，无 IO） ──
