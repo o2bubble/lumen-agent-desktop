@@ -67,17 +67,42 @@ Work the **frontier**: any ticket whose blockers are all done. 本组近似线�
 
 ## 4. 验证与收尾
 
-**Status:** ready-for-agent
+**Status:** done
 
 **What to build:** 两个 crate 的测试全绿、文档与人工验证清单就位、ticket 勾选。
 
 **Blocked by:** 1, 2, 3
 
-- [ ] `cargo test`（GUI crate 与 server crate 各自）全绿；记录命令与结果
-- [ ] 前端不受影响，不跑 vitest 全量（无前端改动）；`tsc` 不需要
-- [ ] 人工验证清单写进交付说明：
+- [x] `cargo test`（GUI crate 与 server crate 各自）全绿；记录命令与结果
+- [x] 前端不受影响，不跑 vitest 全量（无前端改动）；`tsc` 不需要
+- [x] 人工验证清单写进交付说明：
       · 升级场景：手动替换 dist 下的 `claude-gui-server.exe` → 启动 GUI →
         日志出现 `→ replace` → 托盘为新版
       · 稳态场景：重启 GUI → 日志 `→ attach`，server pid 不变
       · 无 server 场景：临时改名 server exe → GUI 落本地 SQLite，不报错
-- [ ] 勾选 Ticket 1–3 的验收项，在文末追加 `## Comments` 记录实测结果
+- [x] 勾选 Ticket 1–3 的验收项，在文末追加 `## Comments` 记录实测结果
+
+## Comments
+
+### 2026-12-03 验证记录（Ticket 4）
+
+**自动化**：
+- `cargo test --manifest-path apps/gui/src-tauri/server/Cargo.toml` → **52 passed / 0 failed**
+- `cargo test --manifest-path apps/gui/src-tauri/Cargo.toml --lib` → **398 passed / 0 failed / 5 ignored**
+- 变异验证（两次）：① 把 `sha == local` 改成 `!=` → 3 条测试变红；
+  ② 本工单新增的 addr_override 测试覆盖默认/合法/非法/0 五种输入
+
+**人工三场景（隔离端口 8799，全程未触碰用户的 8766）**：
+1. 稳态：启动 GUI → `server identity: local=f39d4ec6 remote=f39d4ec6 → attach`，server 复用
+2. 升级：把运行中的 server.exe 改名、放入尾部追加 1 字节的新 exe（sha f39d4ec6 → add41407）
+   → 启动第二个 GUI → `→ replace` → `server exited gracefully after server_shutdown`
+   → `local=add41407 remote=add41407 → attach`，端口 pid 408 → 2568
+3. 无 server：移走 server.exe 启动 → 无监听、无报错、落本地 SQLite，GUI 正常存活
+
+**执行中批准的偏离（写入 spec 的「实现决策」）**：
+- 新增 `CLAUDE_GUI_SERVER_PORT` 覆盖（缺省 8766）—— 用于隔离测试与多环境并存
+- 强杀改为「有 pid 杀 pid（`server_identity` 自报），无 pid 才按镜像名」——
+  镜像名会杀掉机器上所有同名 server，多环境时会误伤
+
+**已知（非本工单引入）**：启动时 ensure_server 可能被并发调用两次，
+两个 server 同时 spawn，先绑上端口的赢、另一个退码 2 —— 既有行为，本次未改。
