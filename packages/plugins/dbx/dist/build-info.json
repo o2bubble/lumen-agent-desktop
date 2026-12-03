@@ -1,6 +1,6 @@
 {
   "$comment": "构建产物指纹。打包脚本会重算 ui/ 的源哈希并与 sourceHash 比对；不一致即说明源码改了但没重新构建。",
-  "sourceHash": "09e6e3c8ac6f02b73a628852407116c143422e7bfb04cdd431a67431e0e3a03b",
+  "sourceHash": "9f362f4c9fea88b9ea452b9ea1fbe7725daf39048e50f63ab8898814668d6edd",
   "fileCount": 129,
-  "builtAt": "2026-12-03T00:57:52.925Z"
+  "builtAt": "2026-12-03T01:01:34.391Z"
 }

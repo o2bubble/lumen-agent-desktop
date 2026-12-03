@@ -24,6 +24,17 @@ const ACTIONS: { value: PolicyAction; label: string }[] = [
   { value: "deny", label: "deny 直接拒绝" },
 ];
 
+/**
+ * 一行策略：左边是「哪条连接」，右边是 read / write / danger 三个下拉。
+ *
+ * **必须允许换行**：抽屉只有 392px 宽，三个下拉的固有宽度加起来就把文字列
+ * 压到 1 个字宽（「默认策略」竖排成一列字，截图里那一坨）。
+ * 所以文字列给 `flex: 1 1 160px`、下拉组给 `flex: 1 1 300px` ——
+ * 窄时装不下一行就整体折到第二行，而不是把谁挤成一条线。
+ *
+ * 每个下拉上方带档位小标题：只靠 title 提示的话，用户分不清哪个是 read
+ * 哪个是 danger（尤其是三个下拉长得一模一样时）。
+ */
 function Row({
   title,
   subtitle,
@@ -38,35 +49,32 @@ function Row({
   onChange: (tier: Tier, action: PolicyAction) => void;
 }) {
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "6px 0",
-        borderBottom: "1px solid var(--border)",
-      }}
-    >
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5 }}>{title}</div>
-        {subtitle && <div style={{ fontSize: 11, color: "var(--fg-3)" }}>{subtitle}</div>}
+    <div className="ais-row">
+      <div className="ais-row-text">
+        <div className="ais-row-title" title={title}>
+          {title}
+        </div>
+        {subtitle && <div className="ais-row-sub">{subtitle}</div>}
       </div>
-      {TIERS.map((t) => (
-        <select
-          key={t.key}
-          value={policy[t.key]}
-          disabled={disabled}
-          aria-label={`${title} ${t.key}`}
-          onChange={(e) => onChange(t.key, e.target.value as PolicyAction)}
-          title={t.label}
-        >
-          {ACTIONS.map((a) => (
-            <option key={a.value} value={a.value}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-      ))}
+      <div className="ais-row-selects">
+        {TIERS.map((t) => (
+          <label key={t.key} className="ais-field" title={t.label}>
+            <span className="ais-field-cap">{t.key}</span>
+            <select
+              value={policy[t.key]}
+              disabled={disabled}
+              aria-label={`${title} ${t.key}`}
+              onChange={(e) => onChange(t.key, e.target.value as PolicyAction)}
+            >
+              {ACTIONS.map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
     </div>
   );
 }
@@ -130,7 +138,7 @@ export function AiSafetySettings() {
 
       {settings && (
         <>
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 8 }}>默认（所有连接）</div>
+          <div className="ais-group-head">默认（所有连接）</div>
           <Row
             title="默认策略"
             subtitle="连接没有单独覆盖时使用"
@@ -139,9 +147,7 @@ export function AiSafetySettings() {
             onChange={(tier, action) => void savePolicy(null, tier, action)}
           />
 
-          <div style={{ fontSize: 11.5, color: "var(--fg-3)", marginTop: 12 }}>
-            按连接（{settings.connections.length}）
-          </div>
+          <div className="ais-group-head">按连接（{settings.connections.length}）</div>
           {settings.connections.length === 0 ? (
             <div className="history-empty">还没有连接。先在左侧添加一个连接。</div>
           ) : (
