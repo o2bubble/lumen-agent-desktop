@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { PanelLeft, PanelRight, PanelBottom, Settings, Grid3x3, Shield, Layers, Terminal, FolderOpen, LayoutTemplate, RefreshCw, User, Sun, Moon, Bug, Download, HelpCircle, Search, Stethoscope, Copy, Brain, Gauge, GripHorizontal, PictureInPicture2, Trash2, Megaphone } from "lucide-react";
+import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
 import { getTree, findParentSplit, toggleGroupHidden, toggleLeftColumn, toggleRightPanel, addFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, applyLayoutPreset, LAYOUT_PRESETS, togglePanelInTree, isPanelOpenInTree } from "../stores/layoutStore";
 import { iconFor } from "../utils/icons";
 import { getRecent, sortByRecent } from "../utils/recentUsage";
@@ -396,9 +397,9 @@ const TOOLBAR_DIVIDER = {
 } as const;
 
 const groups = [
-  { id: "sidebar-left", icon: PanelLeft, key: "toolbar.toggleLeftPanel" },
-  { id: "chat-split", icon: PanelRight, key: "toolbar.toggleRightPanel" },
-  { id: "bottom-panel", icon: PanelBottom, key: "toolbar.toggleBottomPanel" },
+  { id: LAYOUT_GROUP_IDS.sidebarLeft, icon: PanelLeft, key: "toolbar.toggleLeftPanel" },
+  { id: LAYOUT_GROUP_IDS.chatSplit, icon: PanelRight, key: "toolbar.toggleRightPanel" },
+  { id: LAYOUT_GROUP_IDS.bottomPanel, icon: PanelBottom, key: "toolbar.toggleBottomPanel" },
 ];
 
 import { useClickOutside } from "../utils/useClickOutside";
@@ -1466,7 +1467,7 @@ export default function Toolbar() {
           title={t(key)}
           aria-label={t(key)}
           style={btn(isVisible(id))}
-          onClick={() => id === "chat-split" ? toggleRightPanel() : id === "sidebar-left" ? toggleLeftColumn() : toggleGroupHidden(id)}
+          onClick={() => id === LAYOUT_GROUP_IDS.chatSplit ? toggleRightPanel() : id === LAYOUT_GROUP_IDS.sidebarLeft ? toggleLeftColumn() : toggleGroupHidden(id)}
         >
           <Icon size={16} style={{ pointerEvents: "none" }} />
         </button>

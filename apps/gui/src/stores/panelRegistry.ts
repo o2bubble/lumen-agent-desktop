@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
-import type { IconSpec, TabInstance } from "../types/layout";
+import { activeChildOf, type IconSpec, type TabInstance } from "../types/layout";
 
 export interface PanelView {
   id: string;
@@ -73,10 +73,8 @@ export function getAllPanels(): PanelDefinition[] {
 
 /** Resolve a tab (single panel or compound child) to its content render fn. */
 export function resolveTabRender(tab: TabInstance): (() => ReactNode) | undefined {
-  let target = tab;
-  if (tab.children?.length) {
-    target = tab.children.find((c) => c.id === tab.activeChildId) ?? tab.children[0];
-  }
+  // 复合组判据集中在 types/layout.ts（isCompoundTab / activeChildOf）
+  const target = activeChildOf(tab) ?? tab;
   const panel = getPanel(target.panelId);
   return panel?.views.find((v) => v.id === (target.viewId ?? panel.defaultView))?.render
     ?? panel?.views[0]?.render;

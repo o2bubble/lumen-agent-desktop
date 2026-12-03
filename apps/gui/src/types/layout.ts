@@ -77,17 +77,26 @@ export interface FloatingChrome {
   resizable?: boolean
 }
 
-/** 悬浮面板 — 脱离布局树的 position:fixed 窗口，内嵌一个完整 TabGroup */
-export interface FloatingWindow {
-  type: "floating";
-  id: string;
-  group: TabGroup;
+/**
+ * 窗口几何 —— 浮窗与原生子窗口共用。
+ *
+ * 两者此前各写一遍 x/y/width/height，漂移风险是实打实的：改浮窗的保存逻辑
+ * 很容易漏掉 Tauri 窗口那一份。字段语义两边一致（视口坐标 + 像素尺寸）。
+ */
+export interface WindowGeometry {
   /** 距视口左上的像素偏移 */
   x: number;
   y: number;
   /** 像素尺寸 */
   width: number;
   height: number;
+}
+
+/** 悬浮面板 — 脱离布局树的 position:fixed 窗口，内嵌一个完整 TabGroup */
+export interface FloatingWindow extends WindowGeometry {
+  type: "floating";
+  id: string;
+  group: TabGroup;
   /** 层叠次序：值越大越靠前 */
   zIndex: number;
   /** 外壳配置。缺省 = 传统浮窗（等价于全部 true）。
@@ -105,23 +114,18 @@ export interface FloatingWindow {
 }
 
 /** Tauri 原生子窗口 — 独立的 WebView2 窗口，内嵌一个 TabGroup */
-export interface TauriWindow {
+export interface TauriWindow extends WindowGeometry {
   type: "tauri";
   id: string;
   /** Tauri webview label，匹配 `create_floating_window` 的 label 参数 */
   label: string;
-  /** 窗口位置与尺寸 */
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   group: TabGroup;
 }
 
 /** 标签实例 — 可以是单 panel 也可以是复合组（嵌套子 tab） */
 export interface TabInstance {
   id: string;
-  /** 单 panel: 引用注册 panel；复合组: panelId 为空，由 children 驱动 */
+  /** 单 panel: 引用注册 panel；复合组: 为空串，由 children 驱动 */
   panelId: string;
   viewId?: string;
   title: string;
@@ -129,4 +133,23 @@ export interface TabInstance {
   /** 复合组：嵌套子 tab，Activity Bar 只占一个图标位 */
   children?: TabInstance[];
   activeChildId?: string | null;
+}
+
+/**
+ * 是不是复合组 tab。
+ *
+ * **判据集中在这里**：早先各处用 `panelId === ""` / `children?.length` 各判各的，
+ * 两个字段理论上会不一致（例如 children 被清空但 panelId 忘了同步），
+ * 于是标题刷新、渲染、拖拽拆分的判断会在同一条数据上给出不同答案。
+ *
+ * 以 `children` 为准：它是复合组真正的载荷；`panelId === ""` 只是它的副产物。
+ */
+export function isCompoundTab(tab: Pick<TabInstance, "panelId" | "children">): boolean {
+  return (tab.children?.length ?? 0) > 0;
+}
+
+/** 复合组的当前子 tab（无子时返回 undefined）。 */
+export function activeChildOf(tab: TabInstance): TabInstance | undefined {
+  if (!tab.children?.length) return undefined;
+  return tab.children.find((c) => c.id === tab.activeChildId) ?? tab.children[0];
 }

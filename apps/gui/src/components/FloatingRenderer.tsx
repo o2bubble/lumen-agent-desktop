@@ -1,4 +1,5 @@
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
+import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
 import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
@@ -414,8 +415,8 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
               {
                 label: t("desktop.dockToLayout"),
                 action: () => {
-                  ensureGroupVisible("editor-area");
-                  group.tabs.forEach((t) => addTab("editor-area", newTab(t)));
+                  ensureGroupVisible(LAYOUT_GROUP_IDS.editorArea);
+                  group.tabs.forEach((t) => addTab(LAYOUT_GROUP_IDS.editorArea, newTab(t)));
                   removeFloatingPanel(panel.id);
                 },
               },

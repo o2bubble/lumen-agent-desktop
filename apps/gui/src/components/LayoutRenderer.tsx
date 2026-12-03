@@ -5,6 +5,7 @@ import type { ContextMenuItem } from "./ContextMenu";
 import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
+import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
 import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
@@ -645,9 +646,7 @@ function registerGroup(id: string, reg: GroupReg) {
 
 // ── root-edge 指示器判定 ──
 
-export const ROOT_EDGE_GROUPS: Record<string, string> = {
-  left: "sidebar-left", right: "chat-messages-group", bottom: "bottom-panel", top: "editor-area",
-};
+export { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
 
 function isOverRootIndicator(mx: number, my: number): "left" | "right" | "top" | "bottom" | null {
   const el = layoutRef.current;

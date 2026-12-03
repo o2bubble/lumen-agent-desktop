@@ -32,6 +32,7 @@ import { startGlobalShortcuts } from "./services/globalShortcutService";
 import { startOverlayUplinkListener } from "./services/pluginPanelBridge";
 import { Commands } from "./services/commands";
 import { toggleGroupHidden, restoreLayout, serializeLayout, getSkipSave, refreshAllTitles, activatePanel } from "./stores/layoutStore";
+import { LAYOUT_GROUP_IDS } from "./stores/layoutAnchors";
 import { openSettingsFloat, openHelpFloat, openDiagnosticsFloat } from "./components/Toolbar";
 import { useEventHandler } from "./services/useService";
 import { addStatusMessage } from "./stores/statusMsgStore";
@@ -675,9 +676,9 @@ export default function App() {
   useEffect(() => {
     const unregs: (() => void)[] = [];
 
-    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_LEFT, () => toggleGroupHidden("sidebar-left")));
-    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_RIGHT, () => toggleGroupHidden("chat-split")));
-    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_BOTTOM, () => toggleGroupHidden("bottom-panel")));
+    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_LEFT, () => toggleGroupHidden(LAYOUT_GROUP_IDS.sidebarLeft)));
+    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_RIGHT, () => toggleGroupHidden(LAYOUT_GROUP_IDS.chatSplit)));
+    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_BOTTOM, () => toggleGroupHidden(LAYOUT_GROUP_IDS.bottomPanel)));
     unregs.push(commandRegistry.register(Commands.SETTINGS_OPEN, () => openSettingsFloat()));
     unregs.push(commandRegistry.register(Commands.BACKEND_RESTART, () => BackendService.restart()));
 

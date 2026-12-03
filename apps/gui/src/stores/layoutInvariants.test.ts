@@ -12,6 +12,7 @@ import {
   addTab, removeTab, splitGroup, closeGroup, toggleGroupHidden, toggleGroupCollapse,
   applyLayoutPreset, LAYOUT_PRESETS, activatePanel, getFloatingPanels,
 } from "./layoutStore";
+import { isCompoundTab, activeChildOf } from "../types/layout";
 import { registerPanel, unregisterPanel } from "./panelRegistry";
 
 // 最小面板注册集：isEphemeral 的判据来自注册表（userManaged === false），
@@ -200,5 +201,91 @@ describe("不变量：同一 panelId 不应在树里出现两次", () => {
     activatePanel("sessions");
     const after = collectPanels(getTree()).filter((p) => p === "sessions").length;
     expect(after).toBe(before);
+  });
+});
+
+describe("不变量：可见性切换对称且与节点类型无关", () => {
+  const visOf = (id: string): string => {
+    let v = "";
+    (function walk(n: any) {
+      if (n.id === id) v = n.visibility || "expanded";
+      if (n.type === "split") n.children.forEach(walk);
+    })(getTree());
+    return v;
+  };
+
+  it("toggle 两次回到 expanded（group 与 split 都一样）", () => {
+    for (const id of ["sidebar-left", "chat-messages-group", "center-column", "chat-split"]) {
+      toggleGroupHidden(id);
+      expect(visOf(id), `${id} 一次 toggle 后应为 hidden`).toBe("hidden");
+      toggleGroupHidden(id);
+      expect(visOf(id), `${id} 两次 toggle 后应回到 expanded`).toBe("expanded");
+    }
+  });
+
+  it("collapsed 状态下点「隐藏」应真的隐藏（不是变成 expanded）", () => {
+    toggleGroupCollapse("sidebar-left");
+    expect(visOf("sidebar-left")).toBe("collapsed");
+    toggleGroupHidden("sidebar-left");
+    expect(visOf("sidebar-left")).toBe("hidden");
+  });
+
+  it("隐藏时空间归还兄弟、恢复时取回（不是永久缩到 0）", () => {
+    const rootSizes = (): number[] => ([...((getTree() as any).sizes)] as number[]);
+    const before = rootSizes();
+    toggleGroupHidden("sidebar-left");
+    const hidden = rootSizes();
+    expect(hidden[0], "隐藏后自身应为 0").toBe(0);
+    expect(hidden[0], "隐藏后自身不应保留原宽度").not.toBe(before[0]);
+    toggleGroupHidden("sidebar-left");
+    const restored = rootSizes();
+    expect(restored[0], "恢复后应重新拿到宽度").toBeGreaterThan(0);
+  });
+
+  it("隐藏再显示后，同层 sizes 仍归一化到 100", () => {
+    for (const id of ["sidebar-left", "center-column", "chat-messages-group"]) {
+      toggleGroupHidden(id);
+      toggleGroupHidden(id);
+    }
+    (function walk(n: any) {
+      if (n.type === "split") {
+        const sum = n.sizes.reduce((a: number, b: number) => a + b, 0);
+        expect(sum, `${n.id} sum`).toBeCloseTo(100, 5);
+        n.children.forEach(walk);
+      }
+    })(getTree());
+  });
+});
+
+describe("不变量：复合组判据只有一个来源", () => {
+  it("isCompoundTab / activeChildOf 以 children 为准，不依赖 panelId 为空串", () => {
+    const compound = {
+      id: "c1", panelId: "", title: "组",
+      children: [
+        { id: "k1", panelId: "sessions", title: "a" },
+        { id: "k2", panelId: "notes", title: "b" },
+      ],
+      activeChildId: "k2",
+    };
+    expect(isCompoundTab(compound)).toBe(true);
+    expect(activeChildOf(compound)?.id).toBe("k2");
+
+    // children 被清空但 panelId 还是空串 —— 以 children 为准，不算复合组
+    const degraded = { id: "c2", panelId: "", title: "组", children: [] };
+    expect(isCompoundTab(degraded)).toBe(false);
+    expect(activeChildOf(degraded)).toBeUndefined();
+
+    // 普通 tab
+    expect(isCompoundTab({ panelId: "sessions" })).toBe(false);
+    expect(isCompoundTab({ panelId: "sessions", children: undefined })).toBe(false);
+  });
+
+  it("activeChildId 指向不存在的子时回退到第一个（不是 undefined）", () => {
+    const broken = {
+      id: "c3", panelId: "", title: "组",
+      children: [{ id: "k1", panelId: "sessions", title: "a" }],
+      activeChildId: "gone",
+    };
+    expect(activeChildOf(broken)?.id).toBe("k1");
   });
 });

@@ -1,8 +1,11 @@
-import type { IconSpec, LayoutNode, SplitNode, TabGroup, TabInstance, FloatingWindow, FloatingChrome, TauriWindow, Visibility } from "../types/layout";
+import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
 import { getPanel, type PanelArea } from "./panelRegistry";
+import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS } from "./layoutAnchors";
+
+export { PINNED_GROUPS };
 // ── 默认布局树 — 替换旧的固定四槽位 ──
 
 function pt(panelId: string): string {
@@ -18,7 +21,7 @@ function createDefaultTree(): LayoutNode {
       // 左侧栏 — Sessions + Files + Settings
       {
         type: "group",
-        id: "sidebar-left",
+        id: G.sidebarLeft,
         tabStyle: "activity",
         tabs: [
           { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
@@ -35,12 +38,12 @@ function createDefaultTree(): LayoutNode {
       // 中间列 — Editor + Super Desktop + Terminal
       {
         type: "split",
-        id: "center-column",
+        id: G.centerColumn,
         direction: "vertical",
         children: [
           {
             type: "group",
-            id: "editor-area",
+            id: G.editorArea,
             tabs: [
               { id: "tab-desktop", panelId: "super-desktop", title: pt("super-desktop"), icon: "superDesktop" },
               { id: "tab-editor", panelId: "editor", title: pt("editor"), icon: "editor" },
@@ -51,7 +54,7 @@ function createDefaultTree(): LayoutNode {
           {
             // 空容器 + 尺寸 0：用户把下栏拖没了，留作可拖出的占位
             type: "group",
-            id: "bottom-panel",
+            id: G.bottomPanel,
             tabStyle: "activity-bottom",
             tabs: [],
             activeTabId: "",
@@ -62,12 +65,12 @@ function createDefaultTree(): LayoutNode {
       // 右侧栏 — Chat（消息区 + 输入区，上下可拖拽）
       {
         type: "split",
-        id: "chat-split",
+        id: G.chatSplit,
         direction: "vertical",
         children: [
           {
             type: "group",
-            id: "chat-messages-group",
+            id: G.chatMessages,
             tabs: [
               { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
             ],
@@ -75,7 +78,7 @@ function createDefaultTree(): LayoutNode {
           },
           {
             type: "group",
-            id: "chat-input-group",
+            id: G.chatInput,
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
               { id: "tab-terminal", panelId: "terminal", title: pt("terminal"), icon: "terminal" },
@@ -278,9 +281,9 @@ function refreshTitles(node: LayoutNode): LayoutNode {
         const cTitle = cp?.title ?? c.title;
         return cTitle !== c.title ? { ...c, title: cTitle } : c;
       });
-      // 复合 tab(panelId="")本身无 panel 定义,标题跟随活跃子面板(已刷新);
-      // 普通 tab 从 registry 取标题
-      const activeChild = children?.find((c) => c.id === t.activeChildId) ?? children?.[0];
+      // 复合 tab 本身无 panel 定义，标题跟随活跃子面板（已刷新）；普通 tab 从 registry 取。
+      // 判据用 activeChildOf（与渲染/序列化同一套），不各写一份 children 查找。
+      const activeChild = children?.length ? activeChildOf({ ...t, children }) : undefined;
       const title = activeChild?.title ?? getPanel(t.panelId)?.title ?? t.title;
       return { ...t, title, ...(children ? { children } : {}) };
     });
@@ -718,25 +721,25 @@ export function activatePanel(panelId: string): boolean {
 
 /** Default group for each panel — used when panel tab is missing from layout */
 const DEFAULT_PANEL_GROUPS: Record<string, string> = {
-  sessions: "sidebar-left",
-  files: "sidebar-left",
-  plan: "sidebar-left",
-  subagents: "sidebar-left",
-  workers: "sidebar-left",
-  editor: "editor-area",
-  terminal: "bottom-panel",
-  "chat-messages": "chat-messages-group",
-  "chat-input": "chat-input-group",
-  settings: "sidebar-left",
-  "quick-prompts": "sidebar-left",
-  "plugin-market-detail": "editor-area",
+  sessions: G.sidebarLeft,
+  files: G.sidebarLeft,
+  plan: G.sidebarLeft,
+  subagents: G.sidebarLeft,
+  workers: G.sidebarLeft,
+  editor: G.editorArea,
+  terminal: G.bottomPanel,
+  "chat-messages": G.chatMessages,
+  "chat-input": G.chatInput,
+  settings: G.sidebarLeft,
+  "quick-prompts": G.sidebarLeft,
+  "plugin-market-detail": G.editorArea,
 };
 
 /** 面板声明的区域 → 布局树里的组 id。`floating` 不在这张表里（走浮窗）。 */
 const AREA_TO_GROUP: Record<Exclude<PanelArea, "floating">, string> = {
-  sidebar: "sidebar-left",
-  center: "editor-area",
-  bottom: "bottom-panel",
+  sidebar: G.sidebarLeft,
+  center: G.editorArea,
+  bottom: G.bottomPanel,
 };
 
 /** 面板所在的浮窗（没有则 null）。 */
@@ -847,7 +850,7 @@ export function openPanelInTree(panelId: string): boolean {
 
   // 上面已把 floating 分支 return 掉，这里的类型只剩三种停靠区
   const areaGroup = panel.defaultArea ? AREA_TO_GROUP[panel.defaultArea] : undefined;
-  const targetGroupId = areaGroup || DEFAULT_PANEL_GROUPS[panelId] || "sidebar-left";
+  const targetGroupId = areaGroup || DEFAULT_PANEL_GROUPS[panelId] || G.sidebarLeft;
   const target = findGroup(getTree(), targetGroupId) ?? findFirstGroup(getTree());
   if (!target) return false;
   addTab(target.id, {
@@ -973,9 +976,6 @@ export function ensureGroupVisible(groupId: string, defaultSize: number = 25) {
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
 }
 
-/** 系统锚点 group ID — 只能隐藏不能删除 */
-export const PINNED_GROUPS = new Set(["sidebar-left", "editor-area", "chat-messages-group", "chat-input-group", "bottom-panel"]);
-
 /** 隐藏 group（size 设为 0，空间按比例分给兄弟节点） */
 export function hideGroup(groupId: string) {
   setVisibility(groupId, "hidden");
@@ -1012,7 +1012,7 @@ export function removeTab(groupId: string, tabId: string) {
     })
   );
   // Auto-hide group if last tab was removed (except editor-area)
-  if (groupId !== "editor-area") {
+  if (groupId !== G.editorArea) {
     const g = findGroup(tree, groupId);
     if (g && g.tabs.length === 0) {
       hideGroup(groupId);
@@ -1393,54 +1393,79 @@ export function toggleGroupCollapse(groupId: string) {
   const group = findGroup(tree, groupId);
   if (!group) return;
   const cur: Visibility = group.visibility || "expanded";
-  const next = cur === "collapsed" ? "expanded" : "collapsed";
-  setVisibility(groupId, next);
+  const next: Visibility = cur === "collapsed" ? "expanded" : "collapsed";
+  applyVisibility(groupId, next);
+  // 包装列一并跟随（收缩/展开都要），否则整列宽度收不回来
   const wrapper = findCollapsibleWrapper(tree, groupId);
-  if (wrapper) setNodeVisibility(wrapper, next);
-  if (cur === "hidden") redistributeSizes(groupId, false);
+  if (wrapper) {
+    if (next === "collapsed") setNodeVisibility(wrapper, "collapsed");
+    else setNodeVisibility(wrapper, "expanded");
+    windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  }
+}
+
+/**
+ * 读取任意节点（group 或 split）的当前可见性。
+ *
+ * 两种节点语义同构：`visibility` 三态都直接挂在节点上，缺省 = expanded。
+ * 之前 group / split 各写一套判定，四个分支在 toggle 里重复展开。
+ */
+function visibilityOf(nodeId: string): Visibility | null {
+  const g = findGroup(tree, nodeId);
+  if (g) return g.visibility || "expanded";
+  let found: Visibility | null = null;
+  mapTree(tree, (n) => {
+    if (found !== null) return n;
+    // split 的 visibility 挂在节点本身（整列隐藏）
+    if (n.type === "split" && n.id === nodeId) found = n.visibility || "expanded";
+    return n;
+  });
+  return found;
+}
+
+/**
+ * 设置任意节点（group 或 split）的可见性，并处理空间回收。
+ *
+ * **单一实现**：group 与 split 只在「用哪个 setter」上不同，其余（何时归还
+ * 空间、何时发出树变更）完全一致。早先这里是 group / split 的两份 if-else。
+ */
+function applyVisibility(nodeId: string, v: Visibility) {
+  const isGroup = !!findGroup(tree, nodeId);
+  if (!isGroup && !findParentSplit(tree, nodeId)) return; // 节点不存在
+  const prev = visibilityOf(nodeId) ?? "expanded";
+
+  if (isGroup) setVisibility(nodeId, v);
+  else setNodeVisibility(nodeId, v);
+
+  // hidden ⇄ 可见 时才动尺寸：collapsed 仍占图标栏宽度，不回收空间
+  if (prev === "hidden" && v !== "hidden") redistributeSizes(nodeId, false);
+  else if (prev !== "hidden" && v === "hidden") redistributeSizes(nodeId, true);
+
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
 }
 
-/** Toolbar 按钮: visible → hidden, hidden → expanded（支持 group 或 split） */
+/**
+ * Toolbar 按钮：可见/collapsed → hidden，hidden → expanded。
+ *
+ * collapsed 也归入「隐藏方向」：用户在工具栏点「隐藏左栏」时，图标条也该收起 ——
+ * 否则点一下毫无变化（早先 split 分支里 collapsed 被单列出来变成 expanded，
+ * 与 group 分支行为不一致）。
+ */
 export function toggleGroupHidden(nodeId: string) {
-  const parent = findParentSplit(tree, nodeId);
-  if (!parent) return;
-  const group = findGroup(tree, nodeId);
-  if (group) {
-    const cur: Visibility = group.visibility || "expanded";
-    if (cur === "hidden") {
-      setVisibility(nodeId, "expanded");
-      redistributeSizes(nodeId, false);
-    } else {
-      setVisibility(nodeId, "hidden");
-      redistributeSizes(nodeId, true);
-    }
-  } else {
-    // Split node: 组语义同构（split 级 visibility）— 整个列隐藏/恢复
-    const cur: Visibility = (parent.split.children[parent.index].visibility) || "expanded";
-    if (cur === "hidden") {
-      setNodeVisibility(nodeId, "expanded");
-      redistributeSizes(nodeId, false);
-    } else if (cur === "collapsed") {
-      setNodeVisibility(nodeId, "expanded");
-      redistributeSizes(nodeId, false);
-    } else {
-      setNodeVisibility(nodeId, "hidden");
-      redistributeSizes(nodeId, true);
-    }
-  }
-  windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  const cur = visibilityOf(nodeId);
+  if (cur === null) return;
+  applyVisibility(nodeId, cur === "hidden" ? "expanded" : "hidden");
 }
 
 // Shortcuts
-export function toggleLeftPanel() { toggleGroupHidden("sidebar-left"); }
+export function toggleLeftPanel() { toggleGroupHidden(G.sidebarLeft); }
 // toggleLeftPanel 语义应为"隐藏整个左侧列"——但默认布局 sidebar 是 group,
 // 用户内部切分后它被包进 sidebar-column(split)。两者都隐藏 → 根第一个 child
 // 的组/列。这里保持 toggleGroupHidden 对 group 的兼容, 另加整列开关:
 export function toggleLeftColumn() {
   // 根第一个 child = 左侧区域（可能是 group 或 split 列）
   const root = tree;
-  if (root.type !== "split") return toggleGroupHidden("sidebar-left");
+  if (root.type !== "split") return toggleGroupHidden(G.sidebarLeft);
   const leftChild = root.children[0];
   if (!leftChild) return;
   // child 可能被嵌套再一层(用户切分), 但最外层一定是根第一个 child
@@ -1451,10 +1476,10 @@ export function toggleRightPanel() {
   // 侧改成单独的 chat-messages-group(group，直接挂根，如根 split sizes=[..,30] 末位)。
   // 若硬编码 chat-split，而它已不在树里 → findParentSplit 返回 null → toggleGroupHidden
   // 第 1154 行 if(!parent) return 静默失效(点按钮无反应)。动态挑树里真正存在的那个。
-  const target = findParentSplit(tree, "chat-split") ? "chat-split" : "chat-messages-group";
+  const target = findParentSplit(tree, G.chatSplit) ? G.chatSplit : G.chatMessages;
   toggleGroupHidden(target);
 }
-export function toggleBottomPanel() { toggleGroupHidden("bottom-panel"); }
+export function toggleBottomPanel() { toggleGroupHidden(G.bottomPanel); }
 
 // ── 布局预设 — 替代「恢复默认布局」：从预设里选一套面板排布 ──
 
@@ -1480,7 +1505,7 @@ function buildChatLayout(): LayoutNode {
         children: [
           {
             type: "group",
-            id: "sidebar-left",
+            id: G.sidebarLeft,
             tabStyle: "activity",
             tabs: [
               { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
@@ -1504,7 +1529,7 @@ function buildChatLayout(): LayoutNode {
       },
       {
         type: "split",
-        id: "center-column",
+        id: G.centerColumn,
         direction: "vertical",
         children: [
           {
@@ -1520,7 +1545,7 @@ function buildChatLayout(): LayoutNode {
           },
           {
             type: "group",
-            id: "bottom-panel",
+            id: G.bottomPanel,
             tabStyle: "activity-bottom",
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
@@ -1549,7 +1574,7 @@ function buildDenseLayout(): LayoutNode {
         children: [
           {
             type: "group",
-            id: "sidebar-left",
+            id: G.sidebarLeft,
             tabStyle: "activity",
             tabs: [
               { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
@@ -1590,12 +1615,12 @@ function buildDenseLayout(): LayoutNode {
       },
       {
         type: "split",
-        id: "center-column",
+        id: G.centerColumn,
         direction: "vertical",
         children: [
           {
             type: "group",
-            id: "editor-area",
+            id: G.editorArea,
             tabs: [
               { id: "tab-desktop", panelId: "super-desktop", title: pt("super-desktop"), icon: "superDesktop" },
               { id: "tab-editor", panelId: "editor", title: pt("editor"), icon: "editor" },
@@ -1605,7 +1630,7 @@ function buildDenseLayout(): LayoutNode {
           },
           {
             type: "group",
-            id: "bottom-panel",
+            id: G.bottomPanel,
             tabStyle: "activity-bottom",
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
@@ -1618,7 +1643,7 @@ function buildDenseLayout(): LayoutNode {
       },
       {
         type: "group",
-        id: "chat-messages-group",
+        id: G.chatMessages,
         tabs: [
           { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
         ],
