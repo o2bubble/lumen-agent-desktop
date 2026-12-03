@@ -1,0 +1,204 @@
+// ── 布局树不变量探针 ──
+//
+// 不是功能测试，而是**性质测试**：布局树的几条硬不变量，任何操作后都必须成立。
+// 这些不变量一旦破掉，症状往往在很远处才显现（NaN flex → 面板全塌、ephemeral
+// 面板被持久化 → 重启后设置面板自己蹦出来），所以值得逐条锁死。
+//
+// 本文件先作为探针跑一遍，找出当前破掉的项；修好后再固化为回归测试。
+
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  resetLayout, getTree, setTree, serializeLayout, deserializeLayout, restoreLayout,
+  addTab, removeTab, splitGroup, closeGroup, toggleGroupHidden, toggleGroupCollapse,
+  applyLayoutPreset, LAYOUT_PRESETS, activatePanel, getFloatingPanels,
+} from "./layoutStore";
+import { registerPanel, unregisterPanel } from "./panelRegistry";
+
+// 最小面板注册集：isEphemeral 的判据来自注册表（userManaged === false），
+// 不注册的话 getPanel() 返回 undefined → 所有面板都被当成"非 ephemeral"，
+// 测出来的结论没有意义。
+const mk = (id: string, userManaged = true) => ({
+  id,
+  title: id,
+  icon: "default" as const,
+  defaultView: "main",
+  views: [{ id: "main", title: id, render: () => null }],
+  ...(userManaged ? {} : { userManaged: false }),
+});
+
+beforeEach(() => {
+  for (const p of ["sessions", "notes", "terminal"]) registerPanel(mk(p));
+  registerPanel(mk("settings", false)); // ephemeral
+  resetLayout();
+});
+
+const tab = (panelId: string, id = `tab-${panelId}-x`) => ({ id, panelId, title: panelId });
+
+/** 收集所有 split 的 (id, children 数, sizes 长度, sizes 和) */
+function collectSplits(node: any, out: any[] = []): any[] {
+  if (node.type === "split") {
+    out.push({
+      id: node.id,
+      children: node.children.length,
+      sizesLen: node.sizes.length,
+      sum: node.sizes.reduce((a: number, b: number) => a + b, 0),
+    });
+    node.children.forEach((c: any) => collectSplits(c, out));
+  }
+  return out;
+}
+
+/** 树里所有 tab 的 panelId */
+function collectPanels(node: any, out: string[] = []): string[] {
+  if (node.type === "group") {
+    for (const t of node.tabs) {
+      out.push(t.panelId);
+      if (t.children) for (const c of t.children) out.push(c.panelId);
+    }
+  } else {
+    node.children.forEach((c: any) => collectPanels(c, out));
+  }
+  return out;
+}
+
+describe("不变量：sizes 与 children 对齐", () => {
+  it("默认树每个 split 的 sizes 长度都等于 children 数，且和为 100", () => {
+    for (const s of collectSplits(getTree())) {
+      expect(s.sizesLen, `${s.id} sizes 长度`).toBe(s.children);
+      expect(s.sum, `${s.id} sizes 和`).toBeCloseTo(100, 5);
+    }
+  });
+
+  it("splitGroup 之后仍然对齐", () => {
+    splitGroup("chat-messages-group", "right", tab("notes", "t-new"));
+    for (const s of collectSplits(getTree())) {
+      expect(s.sizesLen, `${s.id}`).toBe(s.children);
+    }
+  });
+
+  it("隐藏再显示一整列之后 sizes 和仍为 100", () => {
+    toggleGroupHidden("sidebar-left");
+    toggleGroupHidden("sidebar-left");
+    const root = getTree() as any;
+    expect(root.sizes.reduce((a: number, b: number) => a + b, 0)).toBeCloseTo(100, 5);
+  });
+});
+
+describe("不变量：ephemeral 面板不进持久化", () => {
+  it("组里只有 ephemeral 面板时，该组不应把它们写进序列化结果", () => {
+    // 模拟：用户把设置面板拖进一个独立组（这里直接构造）
+    const tree: any = {
+      type: "split", id: "root", direction: "horizontal", sizes: [50, 50],
+      children: [
+        { type: "group", id: "g1", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+        // settings 是 userManaged:false
+        { type: "group", id: "g2", tabs: [tab("settings", "t2")], activeTabId: "t2" },
+      ],
+    };
+    setTree(tree);
+    const saved = serializeLayout() as any;
+    const panels = collectPanels(saved.tree);
+    expect(panels).not.toContain("settings");
+  });
+
+  it("混合组里 ephemeral 被剔除、普通面板保留", () => {
+    const tree: any = {
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [
+        {
+          type: "group", id: "g1",
+          tabs: [tab("sessions", "t1"), tab("settings", "t2")],
+          activeTabId: "t2", // 活跃的恰好是 ephemeral
+        },
+      ],
+    };
+    setTree(tree);
+    const saved = serializeLayout() as any;
+    const g = saved.tree.children[0];
+    expect(g.tabs.map((t: any) => t.panelId)).toEqual(["sessions"]);
+    // 活跃 tab 必须回退到保留下来的那个 —— 否则恢复后没有选中项
+    expect(g.activeTabId).toBe("t1");
+  });
+});
+
+describe("不变量：持久化 round-trip 不丢结构", () => {
+  it("任意预设 serialize → deserialize 后结构等价（深比较，不吃键顺序）", () => {
+    for (const p of LAYOUT_PRESETS) {
+      applyLayoutPreset(p.id);
+      const a = serializeLayout();
+      const b = deserializeLayout(JSON.parse(JSON.stringify(a)));
+      // 深比较：JSON.stringify 受键顺序影响，用它做等价判定会假失败
+      expect(b, `preset ${p.id}`).toEqual(a);
+    }
+  });
+});
+
+describe("不变量：损坏数据不让界面塌掉", () => {
+  it("sizes 比 children 短时，恢复后每个 split 的 sizes 长度仍与 children 对齐", () => {
+    const bad = {
+      tree: {
+        type: "split", id: "root", direction: "horizontal", sizes: [100],
+        children: [
+          { type: "group", id: "a", tabs: [tab("sessions")], activeTabId: "tab-sessions-x" },
+          { type: "group", id: "b", tabs: [tab("notes")], activeTabId: "tab-notes-x" },
+        ],
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    restoreLayout(bad);
+    for (const s of collectSplits(getTree())) {
+      expect(s.sizesLen, `${s.id} sizes 长度`).toBe(s.children);
+      // 且不能有 NaN
+      expect(Number.isFinite(s.sum)).toBe(true);
+    }
+  });
+
+  it("sizes 里有 NaN/非数字时不会传播", () => {
+    const bad = {
+      tree: {
+        type: "split", id: "root", direction: "horizontal", sizes: ["x", 50],
+        children: [
+          { type: "group", id: "a", tabs: [], activeTabId: null },
+          { type: "group", id: "b", tabs: [], activeTabId: null },
+        ],
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    restoreLayout(bad);
+    for (const s of collectSplits(getTree())) {
+      expect(Number.isFinite(s.sum), `${s.id} sum=${s.sum}`).toBe(true);
+    }
+  });
+});
+
+describe("不变量：固定组不能被移除", () => {
+  it("closeGroup 固定组应当是无效操作", () => {
+    closeGroup("sidebar-left");
+    const panels = collectPanels(getTree());
+    expect(getTree()).toBeTruthy();
+    // sidebar-left 是 PINNED：即使没有 tab 也应还在树里（不该整组消失）
+    const ids: string[] = [];
+    (function walk(n: any) { if (n.type === "group") ids.push(n.id); else n.children.forEach(walk); })(getTree());
+    expect(ids).toContain("sidebar-left");
+  });
+});
+
+describe("不变量：同一 panelId 不应在树里出现两次", () => {
+  it("addTab 对同组已有面板不再追加（浮窗拖回时的重复来源）", () => {
+    const before = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    addTab("sidebar-left", tab("sessions", "t-dup"));
+    const after = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    expect(after).toBe(before);
+    // 且应把已有的那个设为活跃，而不是静默无反应
+    const g: any = (getTree() as any).children[0];
+    expect(g.activeTabId).toBe("tab-sessions");
+  });
+
+  it("activatePanel 对已在树中的面板只激活，不新增副本", () => {
+    const before = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    activatePanel("sessions");
+    activatePanel("sessions");
+    const after = collectPanels(getTree()).filter((p) => p === "sessions").length;
+    expect(after).toBe(before);
+  });
+});

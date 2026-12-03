@@ -86,7 +86,7 @@ function createDefaultTree(): LayoutNode {
         sizes: [65, 35],
       },
     ],
-    sizes: [21, 48, 30],
+    sizes: [21, 48, 31],
   };
 }
 
@@ -155,12 +155,25 @@ export function serializeLayout(): object {
   };
 }
 
-/** Strip ephemeral tabs from the layout tree before saving */
+/**
+ * Strip ephemeral tabs from the layout tree before saving.
+ *
+ * 组里**只有** ephemeral 面板时也必须清空 —— 早先这里是
+ * `if (filtered.length === 0) return node;  // caller handles`，但没有任何
+ * caller 处理，于是「只开了设置面板」的那种组会把 ephemeral 面板原样写进
+ * 持久化数据，下次启动自己蹦出来。空组本身是合法形态（bottom-panel 就是），
+ * 所以保留组、清空 tabs 即可，布局结构与尺寸照旧。
+ */
 function filterEphemeralTab(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
     const filtered = node.tabs.filter((t) => !isEphemeral(t.panelId));
-    if (filtered.length === 0) return node; // empty group — caller handles
-    return { ...node, tabs: filtered, activeTabId: filtered.some((t) => t.id === node.activeTabId) ? node.activeTabId : filtered[0]?.id ?? null };
+    if (filtered.length === node.tabs.length) return node; // 无需改动，保持引用
+    const activeKept = filtered.some((t) => t.id === node.activeTabId);
+    return {
+      ...node,
+      tabs: filtered,
+      activeTabId: activeKept ? node.activeTabId : filtered[0]?.id ?? null,
+    };
   }
   return { ...node, children: node.children.map(filterEphemeralTab) };
 }
@@ -182,11 +195,29 @@ function deserializeTab(data: any): TabInstance {
   };
 }
 
+/**
+ * 把持久化的 sizes 修正成「与 children 等长、全为有限数、和为 100」。
+ *
+ * 旧数据/损坏数据里 sizes 可能短于 children、含字符串或 NaN —— 这些值会直接
+ * 变成渲染时的 `flex: 0 1 NaN%`（浏览器忽略该声明），表现为整列塌成 0 宽。
+ * 宁可回退成等分，也不要把坏数据带进界面。
+ */
+function sanitizeSizes(raw: unknown, n: number): number[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  const nums = arr.slice(0, n).map((v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0));
+  while (nums.length < n) nums.push(0);
+  const sum = nums.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return nums.map(() => 100 / Math.max(1, n));
+  return nums.map((v) => (v / sum) * 100);
+}
+
 function deserializeNode(data: any): LayoutNode {
   if (data.type === "split") {
+    const children = Array.isArray(data.children) ? data.children.map(deserializeNode) : [];
     return {
-      type: "split", id: data.id, direction: data.direction,
-      children: data.children.map(deserializeNode), sizes: data.sizes,
+      type: "split", id: data.id, direction: data.direction === "vertical" ? "vertical" : "horizontal",
+      children,
+      sizes: sanitizeSizes(data.sizes, children.length),
     };
   }
   return {
@@ -925,7 +956,11 @@ function redistributeSizes(groupId: string, toZero: boolean) {
     sizes[takeFrom] = Math.max(25, sizes[takeFrom] - defaultSize);
     sizes[parent.index] = defaultSize;
   }
-  tree = mapTree(tree, (node) => node.type === "split" && node.id === parent.split.id ? { ...node, sizes } : node);
+  // 两种分支算出来的和都可能是 100 以外的数（例如兄弟只剩 10 时强给 25）。
+  // 统一归一化，保证「任何操作后 sizes 和都是 100」这条不变量。
+  const total = sizes.reduce((a, b) => a + b, 0);
+  const normalized = total > 0 ? sizes.map((v) => (v / total) * 100) : sizes;
+  tree = mapTree(tree, (node) => node.type === "split" && node.id === parent.split.id ? { ...node, sizes: [...normalized] } : node);
 }
 
 export function ensureGroupVisible(groupId: string, defaultSize: number = 25) {
@@ -952,11 +987,17 @@ export function hideGroup(groupId: string) {
 
 export function addTab(groupId: string, tab: TabInstance) {
   setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: [...g.tabs, tab],
-      activeTabId: tab.id,
-    }))
+    mapGroup(tree, groupId, (g) => {
+      // 同一组内同一个面板只该有一个 tab。整棵树都按「面板单例」设计
+      // （activatePanel/findTabByPanelId 都只认第一个命中），重复 tab 会让
+      // 关闭/激活只作用在其中一个上，另一个变成点不动的幽灵。
+      // 典型来源：浮窗拖回布局时把 tabs 逐个 addTab，目标组恰好已有该面板。
+      if (tab.panelId && g.tabs.some((t) => t.panelId === tab.panelId)) {
+        const existing = g.tabs.find((t) => t.panelId === tab.panelId)!;
+        return { ...g, activeTabId: existing.id };
+      }
+      return { ...g, tabs: [...g.tabs, tab], activeTabId: tab.id };
+    })
   );
 }
 
@@ -1262,8 +1303,16 @@ export function splitGroupEmpty(groupId: string, hint: "left" | "right" | "top" 
   );
 }
 
-/** 移除一个 TabGroup，将其父 SplitNode 合并（如果只剩一个子节点） */
+/** 移除一个 TabGroup，将其父 SplitNode 合并（如果只剩一个子节点）。
+ *
+ *  **固定组只能隐藏不能删除**（注释见 PINNED_GROUPS）—— UI 侧已经做了
+ *  `isPinned ? hideGroup : closeGroup`，但存储层也守一道：任何调用方
+ *  （命令、插件、快捷键）都不该能删掉系统锚点。 */
 export function closeGroup(groupId: string) {
+  if (PINNED_GROUPS.has(groupId)) {
+    hideGroup(groupId);
+    return;
+  }
   setTree(removeAndMerge(tree, groupId));
 }
 
@@ -1576,7 +1625,7 @@ function buildDenseLayout(): LayoutNode {
         activeTabId: "tab-chat-msgs",
       },
     ],
-    sizes: [19, 43, 37],
+    sizes: [19, 43, 38],
   };
 }
 
