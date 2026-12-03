@@ -17,6 +17,20 @@ export type IconKey =
   | "folderKanban" | "package" | "grid3x3" | "layoutGrid" | "combine" | "gitBranch"
   | "broom" | "announcement" | "database";
 
+/**
+ * 图标说明符 —— 内置键，或**插件自带的 SVG**：`svg:<viewBox>|<path 的 d>`
+ * （例：`svg:0 0 24 24|M3 5v14a9 3 0 0 0 18 0V5`）。
+ *
+ * 为什么要这一档：内置键是「键名 → 宿主里编译好的组件」，加一个新名字就得
+ * 重编宿主、让所有用户更新 —— 插件作者想换个图标得等 GUI 发版。
+ * `svg:` 形式把图形本身放进插件清单，宿主只负责渲染，
+ * **以后再加图标不需要更新 GUI**。
+ *
+ * 只接受纯 path 几何数据（见 utils/icons.tsx 的 parseSvgIcon 白名单），
+ * 不执行任何脚本、不引外部资源，因此与内置键同等安全。
+ */
+export type IconSpec = IconKey | `svg:${string}`;
+
 /** 分割容器 — 水平或垂直排列子节点，带可拖拽分隔线 */
 export interface SplitNode {
   type: "split";
@@ -111,7 +125,7 @@ export interface TabInstance {
   panelId: string;
   viewId?: string;
   title: string;
-  icon?: IconKey;
+  icon?: IconSpec;
   /** 复合组：嵌套子 tab，Activity Bar 只占一个图标位 */
   children?: TabInstance[];
   activeChildId?: string | null;

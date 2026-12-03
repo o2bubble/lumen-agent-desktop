@@ -1,4 +1,4 @@
-import type { IconKey, LayoutNode, SplitNode, TabGroup, TabInstance, FloatingWindow, FloatingChrome, TauriWindow, Visibility } from "../types/layout";
+import type { IconSpec, LayoutNode, SplitNode, TabGroup, TabInstance, FloatingWindow, FloatingChrome, TauriWindow, Visibility } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
@@ -165,11 +165,12 @@ function filterEphemeralTab(node: LayoutNode): LayoutNode {
   return { ...node, children: node.children.map(filterEphemeralTab) };
 }
 
-// ── Deserialization (IconKey passes through; legacy data without icon falls back to registry) ──
+// ── Deserialization (IconSpec passes through; legacy data without icon falls back to registry) ──
 
 function deserializeTab(data: any): TabInstance {
-  // 只有字符串才是有效 IconKey；旧版遗留数据把 icon 存成了 ReactNode 对象（truthy 但非法），必须丢弃回退 registry
-  const iconKey = (typeof data.icon === "string" ? data.icon as IconKey : undefined) ?? getPanel(data.panelId)?.icon;
+  // 只有字符串才是有效图标说明符（内置键或 `svg:`）；旧版遗留数据把 icon 存成了
+  // ReactNode 对象（truthy 但非法），必须丢弃回退 registry
+  const iconKey = (typeof data.icon === "string" ? data.icon as IconSpec : undefined) ?? getPanel(data.panelId)?.icon;
   return {
     id: data.id,
     panelId: data.panelId,
@@ -1050,7 +1051,7 @@ export function moveTab(groupId: string, tabId: string, beforeTabId: string | nu
 }
 
 /** 切换 tab 图标 */
-export function setTabIcon(groupId: string, tabId: string, icon: IconKey) {
+export function setTabIcon(groupId: string, tabId: string, icon: IconSpec) {
   setTree(
     mapGroup(tree, groupId, (g) => ({
       ...g,

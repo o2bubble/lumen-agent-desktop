@@ -10,7 +10,8 @@ import { rerenderPanel, unregisterPanel, getAllPanels } from "../stores/panelReg
 import { removePanelsFromTree } from "../stores/pluginLayout";
 import { getTree, setTree, getFloatingPanels, removeFloatingPanel } from "../stores/layoutStore";
 import { pluginPanelId, getGuiPlatform, getActiveManifests, type GuiPlatform, type PluginManifest, type PluginPanel } from "./pluginRegistry";
-import type { IconKey, FloatingChrome } from "../types/layout";
+import type { FloatingChrome } from "../types/layout";
+import { resolveManifestIcon } from "../utils/icons";
 import { usePluginProcesses } from "./pluginProcessBridge";
 import type { PanelView } from "../stores/panelRegistry";
 
@@ -56,20 +57,6 @@ export function isPluginFrameOrigin(origin: string): boolean {
   }
 }
 
-/** 插件 manifest.icon(自由字符串) → 合法 IconKey 判定: 属于 IconKey 集合则用之,
- *  否则 undefined(注册方拿 grid3x3 兜底)。IconKey 集合静态列出(与 layout.ts 同步)。 */
-const ICON_KEYS = new Set<string>([
-  "editor", "workers", "plan", "subagents", "messages", "input",
-  "sessions", "skills", "files", "settings", "terminal", "superDesktop",
-  "askQuestion", "desktopItemView", "profileManager", "feedback", "update",
-  "explorer", "search", "outline", "compoundGroup", "file", "notes",
-  "quickPrompts", "help", "diagnostics", "default", "user",
-  "folderKanban", "package", "grid3x3", "layoutGrid", "combine", "gitBranch",
-  "broom", "database",
-]);
-export function isIconKey(v: string | undefined): v is IconKey {
-  return !!v && ICON_KEYS.has(v);
-}
 
 /** 当前主 UI 主题简化为插件可见值: "dark"|"light"（4 预设 dark/dark-a/dark-b 均 dark）。
  *  iframe 初始 URL query 与变更推送都用它 —— 插件按需适配。导出供单测。 */
@@ -1202,9 +1189,8 @@ export function registerPluginPanels(manifests: PluginManifest[]): void {
       rerenderPanel({
         id: pluginPanelId(manifest.pluginName, panel.id),
         title: panel.title,
-        // 图标: manifest.icon 若为合法 IconKey(如 gitBranch)用之; 否则 grid3x3 兜底
-        // (插件 icon 是自由字符串如 "compass"/"git"/"grid3x3", 命名空间不属 IconKey)。
-        icon: isIconKey(manifest.icon) ? manifest.icon : "grid3x3",
+        // 图标: 内置键直接用；`svg:...` 自带图形（合规才采纳）；其余 grid3x3 兜底。
+        icon: resolveManifestIcon(manifest.icon),
         defaultView: views[0]?.id ?? "main",
         views,
         userManaged: panel.userManaged !== false,

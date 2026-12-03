@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
-import type { IconKey, TabInstance } from "../types/layout";
+import type { IconSpec, TabInstance } from "../types/layout";
 
 export interface PanelView {
   id: string;
@@ -24,7 +24,8 @@ export type PanelArea = "sidebar" | "center" | "bottom" | "floating";
 export interface PanelDefinition {
   id: string;
   title: string;
-  icon: IconKey;
+  /** 内置键或插件自带的 `svg:` 说明符（见 types/layout.ts 的 IconSpec） */
+  icon: IconSpec;
   defaultView: string;
   views: PanelView[];
   /** If false, hidden from toolbar PanelDropdown — managed by the system (e.g. Settings, AskQuestion) */

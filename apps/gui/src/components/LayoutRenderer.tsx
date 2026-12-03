@@ -10,7 +10,7 @@ import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
-import { GROUP_ICON_POOL, iconFor } from "../utils/icons";
+import { GROUP_ICON_POOL, iconFor, isSvgIconSpec } from "../utils/icons";
 import { layoutMode } from "../stores/layoutMode";
 
 // ── 布局模式样式（绿色身份色，组件内一次性注入，不改 tokens.css） ──
@@ -1072,8 +1072,9 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
     {
       label: t("layout.changeIcon"),
       action: () => {
-        // 非候选池图标(undefined/"default"/面板键)→ idx -1 → 回到池首(旧逻辑 displayName 不在池中也一样)
-        const currentIdx = GROUP_ICON_POOL.indexOf(tab.icon ?? "default");
+        // 非候选池图标(undefined/"default"/面板键/svg:)→ idx -1 → 回到池首
+        const cur = tab.icon && !isSvgIconSpec(tab.icon) ? tab.icon : "default";
+        const currentIdx = GROUP_ICON_POOL.indexOf(cur);
         const next = GROUP_ICON_POOL[(currentIdx + 1) % GROUP_ICON_POOL.length];
         setTabIcon(groupId, tab.id, next);
       },
@@ -1248,7 +1249,8 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
       label: t("layout.changeIcon"),
       action: () => {
         if (!dragTab) return;
-        const currentIdx = GROUP_ICON_POOL.indexOf(dragTab.icon ?? "default");
+        const cur = dragTab.icon && !isSvgIconSpec(dragTab.icon) ? dragTab.icon : "default";
+        const currentIdx = GROUP_ICON_POOL.indexOf(cur);
         setTabIcon(groupId, dragTab.id, GROUP_ICON_POOL[(currentIdx + 1) % GROUP_ICON_POOL.length]);
       },
     },

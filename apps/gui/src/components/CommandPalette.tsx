@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
 import { iconFor } from "../utils/icons";
-import type { IconKey } from "../types/layout";
+import type { IconSpec } from "../types/layout";
 import { groupPaletteItems, flattenGroups, type PaletteItem } from "../utils/commandPaletteLogic";
 
 interface CommandPaletteProps {
@@ -147,7 +147,7 @@ export default function CommandPalette({ open, onClose, items, editorFocused = f
                       onClick={() => { item.run(); onClose(); }}
                     >
                       <span style={{ width: 18, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--fg-muted)", flexShrink: 0 }}>
-                        {iconFor(item.icon as IconKey)}
+                        {iconFor(item.icon as IconSpec)}
                       </span>
                       {/* 层级前缀（如会话的文件夹路径）—— 灰色小字，`›` 与标题分离。
                           名字是主体，故前缀可被压缩省略（flexShrink 更大、有 maxWidth）。 */}

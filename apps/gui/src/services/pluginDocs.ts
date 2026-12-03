@@ -100,10 +100,17 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
   \`dependencies\` 管的是「依赖是否可用」而不是「能力授予」
 - \`platforms\`: \`["windows","macos","linux"]\` —— 缺省/空 = 全平台
 - \`category\`: \`tool\` | \`integration\` | 自定义非空字符串（市场筛选用）
-- \`icon\`: 必须是**合法 IconKey**。⚠️ 写非法值**不报错、静默兜底成 \`default\`（盒子图标）**
-  —— 实现是 \`(key && Icons[key]) ? Icons[key] : Icons.default\`（\`gui/src/utils/icons.tsx\`）。
+- \`icon\`: 图标说明符，两种写法——
+  **① 内置键**（下面的全表）。
+  **② 自带 SVG**：\`"svg:<viewBox>|<path 的 d>"\`，例
+  \`"svg:0 0 24 24|M3 5v14a9 3 0 0 0 18 0V5"\`。
+  宿主只渲染一个 \`<path>\`（24 网格、描边、跟随文字颜色，与内置图标同观感），
+  只放行 path 语法字符 —— 不执行脚本、不引外部资源。
+  **推荐用 ②**：加图标不需要重编宿主、不需要用户更新 GUI；
+  内置键只适合「宿主本来就有这个概念」（如 \`gitBranch\`）。
+  ⚠️ 写非法值**不报错、静默兜底成 \`grid3x3\`（九宫格）**。
   **容易踩的坑**：从别处抄字符串时抄到相邻类型 —— 如 \`"activity"\` 是 \`TabStyle\` 的值、
-  **不是** IconKey，写了就变盒子。
+  **不是** IconKey，写了就变九宫格。
   **合法值全表**（\`gui/src/types/layout.ts\` 的 IconKey，37 个）：
   \`editor workers plan subagents messages input sessions skills files settings terminal
   superDesktop askQuestion desktopItemView profileManager feedback update explorer search
@@ -114,7 +121,7 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
   漏改这一项，结果是两个插件图标一模一样（用户一眼就看出来）。
   ⚠️ **拼错的键不报错**：不在上面的表里就静默兜底成 \`grid3x3\`，
   看起来「有图标」但和别的插件撞车（\`fileText\`、\`table\` 这类 lucide 名字
-  看着像对、其实不是 IconKey）。
+  看着像对、其实不是 IconKey）。要新图形请直接用上面的 \`svg:\` 写法。
   查已用：逐个 \`plugin_get\` 看已装插件的 icon（**别跑 \`grep plugins/*/plugin.json\`** ——
   用户环境只有安装目录、没有源码仓库）
 - \`settings\`: 插件设置声明（轻量 JSON Schema：type/title/default/options 等），
