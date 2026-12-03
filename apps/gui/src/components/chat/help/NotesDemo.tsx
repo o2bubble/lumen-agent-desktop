@@ -7,7 +7,7 @@ ensureHelpAnimations();
 /* ── NotesDemo: AI-creates-a-note scenario storyboard ──
    Pure timed loop, zero interaction. Timeline:
      0.4s  · user types the request (typewriter)
-     2.3s  · AI tool chip appears (MCP note_create, generating…)
+     2.3s  · AI tool chip appears (MCP gui_note_create, generating…)
      3.2s  · tool done ✓
      3.8s  · the note appears in the notes panel — list item + markdown lines
      4.7s  · "已保存到笔记" badge pops

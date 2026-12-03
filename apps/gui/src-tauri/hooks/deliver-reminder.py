@@ -9,7 +9,7 @@ GUI 每次启动写到 ~/.claude/hooks/ 并在 ~/.claude/settings.json 注册 St
 
 判据：
   本轮（最后一条真实用户消息之后）有 Edit/Write/NotebookEdit，
-  且最后一次编辑之后没有 mcp__super-desktop__deliver → block。
+  且最后一次编辑之后没有 deliver / gui_deliver → block。
 
 fail-open：任何异常、解析失败、超时都放行。宁可漏提醒，也不能把会话卡住。
 loop guard：stop_hook_active 为真时直接放行（引擎用它防死循环）。

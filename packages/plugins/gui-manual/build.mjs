@@ -14,7 +14,10 @@ import path from 'node:path';
 import { marked } from 'marked';
 
 const SELF_DIR = import.meta.dirname;
-const REPO_ROOT = path.resolve(SELF_DIR, '../..');
+// 仓库根 = 上溯三层（gui-manual → plugins → packages → 根）。
+// 拆仓前是 `plugins/gui-manual`（两层），搬到 `packages/plugins/` 后没跟着改，
+// 结果 SRC 指向不存在的 packages/docs/gui/features.md。
+const REPO_ROOT = path.resolve(SELF_DIR, '../../..');
 const SRC = path.join(REPO_ROOT, 'docs/gui/features.md');
 const SKILL_DIR = path.join(SELF_DIR, 'skill');
 const CHAPTER_DIR = path.join(SKILL_DIR, 'chapters');

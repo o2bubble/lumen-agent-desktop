@@ -2,7 +2,7 @@
 // plugin.json 模板（JSONC——本文件不参与解析，注释仅供阅读）
 // 用法：复制为 <新插件目录>/plugin.json，删掉全部注释再发布。
 // 字段来源：三个实例插件（git-viewer / nodejs / playwright-mcp）的并集。
-// 全 schema 见 MCP 工具 plugin_docs（不带 name）的「plugin.json 最小骨架」。
+// 全 schema 见 MCP 工具 gui_plugin_docs（不带 name）的「plugin.json 最小骨架」。
 // ═══════════════════════════════════════════════════════════════════════
 {
   // ── 身份（必填）────────────────────────────────────────────────

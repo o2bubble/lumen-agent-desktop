@@ -135,7 +135,7 @@ export default function PluginMarketDetailPanel() {
       : i18nT("pluginMarket.aiUninstallPrompt", { name: d.name });
     const prompt = kind === "install" && untrusted
       ? base +
-        "\n⚠️ 该插件未通过官方签名验证，属于第三方包。请先调用 plugin_get 读取 manifest，审查包内全部代码/文档（README/AI_NOTES/plugin.json），评估是否有恶意行为（网络请求、文件写入、命令执行等）。用 AskUserQuestion 让用户确认继续或取消，确认后再执行文档指导的配置步骤。"
+        "\n⚠️ 该插件未通过官方签名验证，属于第三方包。请先调用 gui_plugin_get 读取 manifest，审查包内全部代码/文档（README/AI_NOTES/plugin.json），评估是否有恶意行为（网络请求、文件写入、命令执行等）。用 AskUserQuestion 让用户确认继续或取消，确认后再执行文档指导的配置步骤。"
       : base;
     if (!sendPluginInstruction(prompt)) addStatusMessage(i18nT("pluginMarket.aiNoSession"), "warn");
   };
