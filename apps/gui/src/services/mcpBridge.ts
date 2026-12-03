@@ -370,7 +370,18 @@ async function runCliPrintForJson<T extends object>(
   return value as T;
 }
 
-async function dispatchTool(name: string, params: Record<string, unknown>): Promise<unknown> {
+/**
+ * 工具名 → 处理逻辑。
+ *
+ * ⚠️ **case 标签是 MCP 工具名（gui_ 前缀），而 `invoke(...)` 的参数是 Tauri
+ * 命令名（无前缀）** —— 两层命名不同，改名时必须一起看：
+ * 2026-12-03 统一工具名前缀时把 `invoke("note_list")` 误改成
+ * `invoke("gui_note_list")`，Rust 侧没有这个命令，笔记工具全部报
+ * "Command gui_note_list not found"。见 mcpBridge.dispatch.test.ts。
+ *
+ * 导出只为测试（生产路径由 handleRequest 调）。
+ */
+export async function dispatchTool(name: string, params: Record<string, unknown>): Promise<unknown> {
   switch (name) {
     case "initialize":
       return {
@@ -570,7 +581,7 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
     // ── Notes tools ──
 
     case "gui_note_create":
-      return invoke("gui_note_create", { input: {
+      return invoke("note_create", { input: {
         title: params.title as string,
         content: params.content as string,
         scope: (params.scope as string) || "global",
@@ -581,7 +592,7 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       }});
 
     case "gui_note_update":
-      return invoke("gui_note_update", {
+      return invoke("note_update", {
         id: params.id as string,
         input: {
           title: params.title,
@@ -592,27 +603,27 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       });
 
     case "gui_note_delete":
-      return invoke("gui_note_delete", { id: params.id as string });
+      return invoke("note_delete", { id: params.id as string });
 
     case "gui_note_get":
-      return invoke("gui_note_get", { id: params.id as string });
+      return invoke("note_get", { id: params.id as string });
 
     case "gui_note_list":
-      return invoke("gui_note_list", {
+      return invoke("note_list", {
         scope: params.scope || undefined,
         tag: params.tag || undefined,
         limit: (params.limit as number) || undefined,
       });
 
     case "gui_note_search":
-      return invoke("gui_note_search", {
+      return invoke("note_search", {
         query: params.query as string,
         scope: params.scope || undefined,
         limit: (params.limit as number) || undefined,
       });
 
     case "gui_note_associate":
-      return invoke("gui_note_associate", { input: {
+      return invoke("note_associate", { input: {
         source_id: params.source_id as string,
         target_id: params.target_id as string,
         weight: (params.weight as number) ?? 0.5,
@@ -621,7 +632,7 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       }});
 
     case "gui_note_tags":
-      return invoke("gui_note_tags", { scope: params.scope || undefined });
+      return invoke("note_tags", { scope: params.scope || undefined });
 
     case "gui_note_normalize_tags": {
       const dryRun = !!(params.dry_run);
@@ -858,7 +869,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       const result = { relaunching: true, note: "GUI is restarting now. The current session ends here — the new instance will pick up fresh MCP config from ~/.claude.json." };
       // 延迟执行: 让 respond() 先把工具结果送达 AI（写回 HTTP 响应）, 再退进程。
       setTimeout(() => {
-        invoke("gui_app_relaunch").catch((e) => console.error("[mcpBridge] relaunch failed:", e));
+        invoke("app_relaunch").catch((e) => console.error("[mcpBridge] relaunch failed:", e));
       }, 500);
       return result;
     }

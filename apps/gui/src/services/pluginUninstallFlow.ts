@@ -41,7 +41,7 @@ export async function handleUninstallResult(
   // 重启 = spawn 新实例 + 退出当前进程（与 AI 用的 gui_app_relaunch 同一个命令）
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("gui_app_relaunch");
+    await invoke("app_relaunch");
   } catch (e) {
     // 重启失败不该让用户以为"卸载失败" —— 卸载早已完成
     addStatusMessage(`${i18nT("pluginMarket.uninstallRestartFailed")}: ${e}`, "error");
