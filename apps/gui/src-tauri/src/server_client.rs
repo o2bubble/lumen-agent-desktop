@@ -45,6 +45,95 @@ fn find_server_exe() -> Option<std::path::PathBuf> {
     }
 }
 
+/// 日志里只露 sha 前 8 位（全 64 位对排查无增益且淹没行）。
+fn sha8(sha: Option<&str>) -> &str {
+    match sha {
+        None => "missing",
+        Some(s) if s.len() >= 8 => &s[..8],
+        Some(s) => s,
+    }
+}
+
+/// sha256（十六进制小写）of the bundled server exe on disk. `None` when the exe
+/// is missing or unreadable — the caller then skips reconciliation (can't prove
+/// anything about "what the disk says", so don't kill a live daemon over it).
+fn local_server_sha() -> Option<String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(find_server_exe()?).ok()?;
+    Some(
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// Why the remote `server_identity` call didn't yield a sha. Deliberately
+/// jsonrpsee-free so `identity_verdict` is a plain pure function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcErrKind {
+    /// The server doesn't know `server_identity` (JSON-RPC code -32601) — it's a
+    /// pre-identity version, i.e. exactly the stale binary we need to replace.
+    MethodNotFound,
+    /// Anything else (timeout, transport drop, bad payload, …).
+    Other,
+}
+
+/// Map a jsonrpsee client error to [`RpcErrKind`]. "Method not found" is the
+/// JSON-RPC error object with code -32601 (`jsonrpsee::types::error::
+/// METHOD_NOT_FOUND_CODE`), surfaced as `jsonrpsee::core::client::Error::Call`.
+fn classify_rpc_error(err: &jsonrpsee::core::client::Error) -> RpcErrKind {
+    use jsonrpsee::types::error::METHOD_NOT_FOUND_CODE;
+    match err {
+        jsonrpsee::core::client::Error::Call(e) if e.code() == METHOD_NOT_FOUND_CODE => {
+            RpcErrKind::MethodNotFound
+        }
+        _ => RpcErrKind::Other,
+    }
+}
+
+/// 对账判定（spec: 「GUI 侧」第 2–3 条）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// 远端就是磁盘上的 exe（或远端把身份当空串）→ 直接复用对面。
+    Attach,
+    /// 远端是旧 exe / 不认识身份 RPC / RPC 出错 → 请它退出，拉新的。
+    Replace,
+    /// 本地 exe 读不到 sha → 无从对账，按现状 attach，不杀任何进程。
+    SkipCheck,
+}
+
+/// 纯函数：本地 sha（读不到 = None）vs 远端结果 → 该怎么办。
+///
+/// 语义（与 PRD 一致）：
+/// - 本地 None → `SkipCheck`（连远端结果是什么都不看）
+/// - 远端成功且 == 本地 → `Attach`
+/// - 远端成功但 != 本地（含空串/缺字段）→ `Replace`
+/// - 远端 `MethodNotFound` → `Replace`（老版本迁移路径）
+/// - 远端其它错误 → `Replace`（保守）
+pub fn identity_verdict(
+    local: Option<&str>,
+    remote: Result<Option<String>, RpcErrKind>,
+) -> Verdict {
+    let Some(local) = local else {
+        return Verdict::SkipCheck;
+    };
+    match remote {
+        Ok(Some(sha)) if sha == local => Verdict::Attach,
+        Ok(_) | Err(_) => Verdict::Replace,
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Verdict::Attach => "attach",
+            Verdict::Replace => "replace",
+            Verdict::SkipCheck => "skip-check",
+        })
+    }
+}
+
 /// Spawn the server daemon as a detached, window-less child. Returns false if the
 /// exe isn't bundled yet (→ caller degrades to local SQLite). On Windows,
 /// CREATE_NO_WINDOW hides the console so the daemon runs truly in the background.
@@ -74,11 +163,49 @@ pub async fn ensure_server(
         }
     }
     if let Some(c) = ServerClient::connect(DEFAULT_ADDR).await.ok() {
-        spawn_event_forwarder(c.clone(), workspace.to_string());
-        if let Ok(mut g) = server_state.lock() {
-            *g = Some(c.clone());
+        // 对账：磁盘 exe 的 sha vs server 自报的 sha。只在（重新）连接时做一次。
+        let local = local_server_sha();
+        let remote = c.server_identity_sha().await;
+        let verdict = identity_verdict(local.as_deref(), remote.clone());
+        log::info!(
+            "server identity: local={} remote={} → {verdict}",
+            sha8(local.as_deref()),
+            match &remote {
+                Ok(Some(s)) => sha8(Some(s)).to_string(),
+                Ok(None) => "missing".to_string(),
+                Err(_) => "rpc-error".to_string(),
+            }
+        );
+        match verdict {
+            Verdict::Attach | Verdict::SkipCheck => {
+                spawn_event_forwarder(c.clone(), workspace.to_string());
+                if let Ok(mut g) = server_state.lock() {
+                    *g = Some(c.clone());
+                }
+                return Some(c);
+            }
+            Verdict::Replace => {
+                // 只在「远端成功报了个不同的 sha」时写出两个 sha；方法不存在 /
+                // RPC 出错时前面的 identity 行已经说明了原因。
+                if let Ok(Some(s)) = &remote {
+                    log::info!(
+                        "server replacing stale daemon (remote {} != local {})",
+                        sha8(Some(s)),
+                        sha8(local.as_deref())
+                    );
+                } else {
+                    log::info!("server replacing stale daemon (remote identity unavailable)");
+                }
+                if let Some(nc) = replace_stale_server(&c, workspace).await {
+                    if let Ok(mut g) = server_state.lock() {
+                        *g = Some(nc.clone());
+                    }
+                    return Some(nc);
+                }
+                log::warn!("server replace failed; falling back to local SQLite");
+                return None;
+            }
         }
-        return Some(c);
     }
     // Attach failed → try to spawn the daemon, then re-attach.
     if spawn_daemon() {
@@ -156,6 +283,21 @@ impl ServerClient {
             .request::<String, _>("ping", ("x",))
             .await
             .map_err(|e| e.to_string())
+    }
+
+    /// 向 server 要它自报的 exe sha256（启动时算好、缓存的）。
+    #[allow(dead_code)]
+    async fn server_identity_sha(&self) -> Result<Option<String>, RpcErrKind> {
+        server_identity_kind_on(&self.client).await
+    }
+
+    /// 请 server 优雅退出（先回成功，再自行 stop）。
+    async fn request_shutdown(&self) -> Result<(), RpcErrKind> {
+        self.client
+            .request::<serde_json::Value, _>("server_shutdown", ((),))
+            .await
+            .map(|_| ())
+            .map_err(|e| classify_rpc_error(&e))
     }
 
     /// Coarse LWW mutate. Returns `{ok, superseded, updated_at}` from the server.
@@ -376,6 +518,87 @@ impl ServerClient {
     }
 }
 
+/// 对指定 client 调 `server_identity`，取出 `exeSha256`。
+/// 成功但字段缺失 → `Ok(None)`；RPC 失败 → 归类成 [`RpcErrKind`]。
+async fn server_identity_kind_on(
+    client: &WsClient,
+) -> Result<Option<String>, RpcErrKind> {
+    let resp: serde_json::Value = client
+        .request("server_identity", ((),))
+        .await
+        .map_err(|e| classify_rpc_error(&e))?;
+    Ok(resp
+        .get("exeSha256")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string()))
+}
+
+/// 结束陈旧 daemon，拉一个新的，再连上。只在 `identity_verdict` == Replace 时调用。
+///
+/// ① `server_shutdown` 优雅退出 → 有界等端口释放（≤ ~3s）；
+/// ② 退出没生效 → 按**镜像名**强杀（绝不按端口，8766 可能被第三方占用）；
+/// ③ `spawn_daemon()` → 复用 re-attach 轮询。
+async fn replace_stale_server(
+    stale: &ServerClient,
+    workspace: &str,
+) -> Option<ServerClient> {
+    // 只有 shutdown 被受理才值得等它优雅退出；老版本不认识这条 RPC 时直接强杀。
+    let shutdown_accepted = stale.request_shutdown().await.is_ok();
+    let waited = if shutdown_accepted {
+        wait_port_released(DEFAULT_ADDR, 20).await // ≤ ~3s
+    } else {
+        false
+    };
+    if !waited {
+        log::info!("server shutdown timeout; killing by image name");
+        kill_server_by_image_name();
+        if !wait_port_released(DEFAULT_ADDR, 10).await {
+            log::warn!("server still holding {DEFAULT_ADDR} after image-name kill");
+        }
+    } else {
+        log::info!("server exited gracefully after server_shutdown");
+    }
+    if spawn_daemon() {
+        for _ in 0..30 {
+            if let Some(c) = ServerClient::connect(DEFAULT_ADDR).await.ok() {
+                spawn_event_forwarder(c.clone(), workspace.to_string());
+                return Some(c);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+    }
+    None
+}
+
+/// 轮询最多 `tries` 次（每次 150ms），等到端口不再接受连接即为释放。
+async fn wait_port_released(addr: &str, tries: u32) -> bool {
+    for _ in 0..tries {
+        if ServerClient::connect(addr).await.is_err() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    false
+}
+
+/// 按镜像名强杀本应用的 server。兜底 `server_shutdown` 失败/超时的情形。
+fn kill_server_by_image_name() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "claude-gui-server.exe"])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", "claude-gui-server"])
+            .status();
+    }
+}
+
 /// Per-process unique suffix for the client_id.
 fn rand_suffix() -> u128 {
     std::time::SystemTime::now()
@@ -495,6 +718,72 @@ mod tests {
         let (handle, addr) = spawn_ping_server().await;
         let client = ServerClient::connect(&addr.to_string()).await.unwrap();
         assert_eq!(client.ping().await.unwrap(), "pong");
+        handle.stop().unwrap();
+    }
+
+    // ── identity_verdict: 对账判定（纯函数，无 IO） ──
+
+    const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn verdict_skips_when_local_sha_unavailable() {
+        // exe 不存在 / 读不了 → 无法对账，按现状 attach（不杀任何进程）。
+        assert_eq!(identity_verdict(None, Ok(Some(SHA_A.to_string()))), Verdict::SkipCheck);
+        assert_eq!(identity_verdict(None, remote_err(RpcErrKind::MethodNotFound)), Verdict::SkipCheck);
+        assert_eq!(identity_verdict(None, remote_err(RpcErrKind::Other)), Verdict::SkipCheck);
+    }
+
+    #[test]
+    fn verdict_attaches_when_shas_match() {
+        assert_eq!(identity_verdict(Some(SHA_A), Ok(Some(SHA_A.to_string()))), Verdict::Attach);
+    }
+
+    #[test]
+    fn verdict_replaces_when_shas_differ() {
+        assert_eq!(identity_verdict(Some(SHA_A), Ok(Some(SHA_B.to_string()))), Verdict::Replace);
+    }
+
+    #[test]
+    fn verdict_replaces_when_remote_lacks_identity_rpc() {
+        // 老版本 server 不认识 server_identity → 正是升级迁移路径。
+        assert_eq!(
+            identity_verdict(Some(SHA_A), remote_err(RpcErrKind::MethodNotFound)),
+            Verdict::Replace
+        );
+    }
+
+    #[test]
+    fn verdict_replaces_on_any_other_remote_error() {
+        // 超时 / 传输错误等 → 保守替换（杀一个可再生 daemon 的成本远低于续跑旧代码）。
+        assert_eq!(
+            identity_verdict(Some(SHA_A), remote_err(RpcErrKind::Other)),
+            Verdict::Replace
+        );
+    }
+
+    #[test]
+    fn verdict_replaces_when_remote_success_but_empty() {
+        // 远端 RPC 成功但 exeSha256 为空串：server 读不到自己的 exe 时回退成空串
+        // （见 server/src/main.rs `exe_sha256` 的 Err 分支）。选定的语义是「当作不同」：
+        // 一个说不清自己是谁的 daemon 等于无法证明它跑的是磁盘上的代码，替换可自愈。
+        assert_eq!(identity_verdict(Some(SHA_A), Ok(Some(String::new()))), Verdict::Replace);
+        // 远端成功但整个字段缺失（None）同理。
+        assert_eq!(identity_verdict(Some(SHA_A), Ok(None)), Verdict::Replace);
+    }
+
+    fn remote_err(kind: RpcErrKind) -> Result<Option<String>, RpcErrKind> {
+        Err(kind)
+    }
+
+    /// 走真实 jsonrpsee：对一个**只注册了 ping** 的 server 调 `server_identity`，
+    /// 确认我们把它归类为 MethodNotFound（而不是 Other）。
+    #[tokio::test]
+    async fn missing_method_maps_to_method_not_found() {
+        let (handle, addr) = spawn_ping_server().await;
+        let client = ServerClient::connect(&addr.to_string()).await.unwrap();
+        let kind = server_identity_kind_on(&client.client).await.unwrap_err();
+        assert_eq!(kind, RpcErrKind::MethodNotFound);
         handle.stop().unwrap();
     }
 }
