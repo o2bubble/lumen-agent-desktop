@@ -15,7 +15,7 @@ export type IconKey =
   | "explorer" | "search" | "outline" | "compoundGroup" | "file" | "notes"
   | "quickPrompts" | "help" | "diagnostics" | "default" | "user"
   | "folderKanban" | "package" | "grid3x3" | "layoutGrid" | "combine" | "gitBranch"
-  | "broom" | "announcement";
+  | "broom" | "announcement" | "database";
 
 /** 分割容器 — 水平或垂直排列子节点，带可拖拽分隔线 */
 export interface SplitNode {

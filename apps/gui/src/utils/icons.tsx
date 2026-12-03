@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { FolderOpen, Search, ListTree, Code2, Layers, FolderKanban, Package, Grid3X3, LayoutGrid, Combine, File, Box, Settings, Terminal, ClipboardList, Wrench, Bot, MessageSquare, Pencil, History, Zap, Sparkles, LayoutDashboard, HelpCircle, Monitor, UserCog, User, Folder, Bug, StickyNote, Download, Stethoscope, GitBranch, Trash2, Megaphone } from "lucide-react";
+import { FolderOpen, Search, ListTree, Code2, Layers, FolderKanban, Package, Grid3X3, LayoutGrid, Combine, File, Box, Settings, Terminal, ClipboardList, Wrench, Bot, MessageSquare, Pencil, History, Zap, Sparkles, LayoutDashboard, HelpCircle, Monitor, UserCog, User, Folder, Bug, StickyNote, Download, Stethoscope, GitBranch, Trash2, Megaphone, Database } from "lucide-react";
 import type { IconKey } from "../types/layout";
 
 const SIZE = 18;
@@ -44,6 +44,9 @@ export const Icons: Record<IconKey, ReactNode> = {
   gitBranch: <GitBranch size={SIZE} />,
   user: <User size={SIZE} />,
   broom: <Trash2 size={SIZE} />,
+  // 数据库类插件（数据库工作台）—— 圆柱体是数据库的通用符号，
+  // 比 grid3x3 这种通用网格更能一眼看出是什么
+  database: <Database size={SIZE} />,
   default: <Box size={SIZE} />,
 };
 

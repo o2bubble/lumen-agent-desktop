@@ -104,14 +104,17 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
   —— 实现是 \`(key && Icons[key]) ? Icons[key] : Icons.default\`（\`gui/src/utils/icons.tsx\`）。
   **容易踩的坑**：从别处抄字符串时抄到相邻类型 —— 如 \`"activity"\` 是 \`TabStyle\` 的值、
   **不是** IconKey，写了就变盒子。
-  **合法值全表**（\`gui/src/types/layout.ts\` 的 IconKey，34 个）：
+  **合法值全表**（\`gui/src/types/layout.ts\` 的 IconKey，37 个）：
   \`editor workers plan subagents messages input sessions skills files settings terminal
   superDesktop askQuestion desktopItemView profileManager feedback update explorer search
   outline compoundGroup file notes quickPrompts help diagnostics default user folderKanban
-  package grid3x3 layoutGrid combine gitBranch\`
-  常用：工具类 \`package\` / 信息流类 \`messages\` / 文档类 \`notes\`。
+  package grid3x3 layoutGrid combine gitBranch broom announcement database\`
+  常用：工具类 \`package\` / 信息流类 \`messages\` / 文档类 \`notes\` / 数据库类 \`database\`。
   ⚠️ **新插件要挑一个没被别的插件用过的** —— 拿现有插件的 manifest 当模板时最容易
   漏改这一项，结果是两个插件图标一模一样（用户一眼就看出来）。
+  ⚠️ **拼错的键不报错**：不在上面的表里就静默兜底成 \`grid3x3\`，
+  看起来「有图标」但和别的插件撞车（\`fileText\`、\`table\` 这类 lucide 名字
+  看着像对、其实不是 IconKey）。
   查已用：逐个 \`plugin_get\` 看已装插件的 icon（**别跑 \`grep plugins/*/plugin.json\`** ——
   用户环境只有安装目录、没有源码仓库）
 - \`settings\`: 插件设置声明（轻量 JSON Schema：type/title/default/options 等），
