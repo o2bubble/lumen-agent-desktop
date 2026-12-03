@@ -18,7 +18,7 @@
 | `~/.claude/settings.json` | 用户级 | 用户设置（permissions/env/model/hooks）+ `gui` 键 | GUI 设置面板 / `/config` / 手动 |
 | `~/.claude.json` | 用户级 | 全局运行时配置 + **user-scope MCP** | 引擎自动 / `claude mcp add --scope user` |
 | `<WORK_DIR>/.claude/settings.local.json` | 工作区 | 布局 / 窗口状态 / 会话收藏 / Profile env 注入 | GUI 自动 |
-| `<WORK_DIR>/.mcp.json` | 工作区 | **project-scope MCP 服务器**（super-desktop 自动注册在这；后端读取） | GUI 自动 / `claude mcp add --scope project` |
+| `<WORK_DIR>/.mcp.json` | 工作区 | **project-scope MCP 服务器**（GUI 的 MCP server 名为 `gui`，自动注册在这；后端读取） | GUI 自动 / `claude mcp add --scope project` |
 | `~/.claude/skills/` | 用户级 | 用户技能（GUI 技能安装目标） | `install_skill` / 技能市场 / **插件链接**（见下） |
 | `<WORK_DIR>/.claude/skills/` | 工作区 | 工作区技能 | 手动 |
 | `%APPDATA%/com.claudecode.gui/plugins/` | 用户级 | **GUI 插件**（每个插件一个目录 = pluginName） | 插件市场 / AI `gui_plugin_install` |

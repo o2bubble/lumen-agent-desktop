@@ -588,7 +588,7 @@ const DELIVER_HOOK_NAME: &str = "deliver-reminder.sh";
 ///
 /// 为什么做成 GUI 自带：`deliver` 的调用时机只写在 MCP instructions 里，
 /// 属于提示词，实测会漏（连续多轮改完文件却不交付）。这是 GUI 专属工具
-/// （super-desktop MCP），所以修复也放在 GUI 侧，随版本分发给所有用户。
+/// （GUI 的 MCP server，名为 `gui`），所以修复也放在 GUI 侧，随版本分发给所有用户。
 ///
 /// 缺 bundled python 时**跳过注册**，不写一条跑不起来的命令。
 pub fn sync_deliver_hook() {

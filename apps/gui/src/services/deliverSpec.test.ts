@@ -71,7 +71,7 @@ describe("normalizeDeliverInput — 脏数据与流式半截", () => {
 
 describe("isDeliverTool — 认得各种工具名形态", () => {
   it("MCP 全名（服务器名可变）", () => {
-    expect(isDeliverTool("mcp__super-desktop__gui_deliver")).toBe(true);
+    expect(isDeliverTool("mcp__gui__gui_deliver")).toBe(true);
     expect(isDeliverTool("mcp__whatever__gui_deliver")).toBe(true);
   });
 
@@ -79,9 +79,11 @@ describe("isDeliverTool — 认得各种工具名形态", () => {
     expect(isDeliverTool("gui_deliver")).toBe(true);
   });
 
-  it("兼容加 gui_ 前缀之前的旧名（历史会话记录里存的是旧名）", () => {
+  it("兼容改名前的旧名（历史会话记录里存的是旧名）", () => {
+    // 工具名旧形 deliver + MCP server 旧名 super-desktop
     expect(isDeliverTool("deliver")).toBe(true);
     expect(isDeliverTool("mcp__super-desktop__deliver")).toBe(true);
+    expect(isDeliverTool("mcp__super-desktop__gui_deliver")).toBe(true);
   });
 
   it("不误伤名字里含 deliver 的其它工具", () => {

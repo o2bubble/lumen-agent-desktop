@@ -34,7 +34,7 @@ describe("filterMessages", () => {
     assistantMsg("a3", { toolUses: [tool("t2", "Bash"), tool("t3", "Read")] }),
     assistantMsg("a4", {
       content: "混合",
-      toolUses: [tool("t4", "mcp__super-desktop__gui_deliver"), tool("t5", "Bash")],
+      toolUses: [tool("t4", "mcp__gui__gui_deliver"), tool("t5", "Bash")],
     }),
   ];
 
@@ -47,7 +47,7 @@ describe("filterMessages", () => {
   });
 
   it("deliver → 只剩带交付卡片的消息", () => {
-    // a2 是裸名 gui_deliver；a4 是 MCP 前缀的 mcp__<server>__gui_deliver —— 两种都要认
+    // a2 是裸名 gui_deliver；a4 是 MCP 前缀的 mcp__gui__gui_deliver —— 两种都要认
     expect(filterMessages(messages, "deliver").map((m) => m.id)).toEqual(["a2", "a4"]);
   });
 
@@ -61,7 +61,7 @@ describe("filterMessages", () => {
   it("deliver → 同一消息里的其它工具不会带进来（否则又是一屏噪声）", () => {
     const out = filterMessages(messages, "deliver");
     const a4 = out.find((m) => m.id === "a4")!;
-    expect(a4.toolUses?.map((t) => t.name)).toEqual(["mcp__super-desktop__gui_deliver"]);
+    expect(a4.toolUses?.map((t) => t.name)).toEqual(["mcp__gui__gui_deliver"]);
   });
 
   it("deliver → 不修改原消息对象（过滤要幂等，不能被反复调用搞坏）", () => {

@@ -832,7 +832,7 @@ pub fn run() {
             // mac 手动 .app 无 install-tools，靠 GUI 启动把 cli-tools.md 同步 + 注入 @cli-tools.md。
             settings::sync_cli_tools();
             // deliver 提醒 hook：改完文件却不调 deliver 时拦一下。工具是 GUI 专属
-            // （super-desktop MCP），所以修复也随 GUI 分发。每次启动幂等安装。
+            // （GUI 的 MCP server，名为 `gui`），所以修复也随 GUI 分发。每次启动幂等安装。
             settings::sync_deliver_hook();
 
             // Windows: kill the IDE backend synchronously when the user logs off
@@ -857,7 +857,7 @@ pub fn run() {
             log::info!("Tauri app setup complete");
 
             // Start MCP server FIRST — the dynamic port must be known before any
-            // backend spawn writes the per-workspace super-desktop MCP config.
+            // backend spawn writes the per-workspace gui MCP config.
             let mcp_port = mcp::start_mcp_server(app.handle().clone());
             log::info!("MCP server started on port {}", mcp_port);
 
@@ -2628,7 +2628,7 @@ fn ensure_window_on_screen(app: &tauri::AppHandle, window: &tauri::WebviewWindow
 }
 
 /// Bind this GUI instance to a workspace: init the per-workspace DB, spawn the
-/// IDE backend (which registers super-desktop MCP into this workspace with the
+/// IDE backend (which registers the `gui` MCP server into this workspace with the
 /// instance's dynamic MCP port), and record the workspace in the global recent
 /// list. Returns the backend port.
 fn bind_workspace_internal(app: &tauri::AppHandle, path: &str) -> Result<u16, String> {
@@ -4724,62 +4724,50 @@ pub(crate) fn strip_extended_prefix(path: &std::path::Path) -> std::path::PathBu
 
 /// Register the Super Desktop MCP server in ~/.claude/settings.json (root-level mcpServers,
 /// user-scope, available to all workspaces — same tier as memory/playwright MCPs).
-/// Register the super-desktop MCP server in the WORKSPACE's settings.local.json
+/// Register the GUI MCP server in the WORKSPACE's `.mcp.json`
 /// (scoped per workspace so multiple GUI instances each connect to their own
 /// embedded MCP port). Also removes the legacy global registration that a
 /// single-instance build wrote to ~/.claude/settings.json, so stale 13920
 /// entries never leak into other workspaces.
-fn register_super_desktop_mcp(work_dir: &str) {
+///
+/// **server 名是 `gui`**（2026-12-03 前叫 `super-desktop`）—— 名称决定模型看到
+/// 的工具全名 `mcp__gui__<tool>`。改名时要同时删掉旧键，否则同一个 server 会在
+/// `.mcp.json` 里登记两次 → 工具列表出现两套前缀不同、功能相同的工具。
+fn register_gui_mcp(work_dir: &str) {
     let mcp_port = mcp::mcp_port();
     if mcp_port == 0 { return; }
 
     // The IDE backend reads MCP servers from the workspace's `.mcp.json`
     // (project scope) — `settings.local.json` → `mcpServers` is NOT read by
     // claude.exe (see src/services/mcp/config.ts getMcpConfigsByScope). Writing
-    // here is what actually exposes note_*/desktop_* tools to the AI.
+    // here is what actually exposes the GUI tools (note_*/desktop_*) to the AI.
     let config_path = std::path::PathBuf::from(work_dir).join(".mcp.json");
-    let mut config: serde_json::Value = if config_path.exists() {
-        std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
-
-    let mcp = config
-        .as_object_mut()
-        .and_then(|root| root.entry("mcpServers").or_insert(serde_json::json!({})).as_object_mut());
-
-    if let Some(servers) = mcp {
-        servers.insert(
-            "super-desktop".to_string(),
-            serde_json::json!({
-                "type": "http",
-                "url": format!("http://127.0.0.1:{}/mcp", mcp_port)
-            }),
-        );
-        if let Ok(json) = serde_json::to_string_pretty(&config) {
-            let _ = std::fs::write(&config_path, json);
-            log::info!("Registered super-desktop MCP server (port {}) in {}", mcp_port, config_path.display());
-        }
+    match write_gui_mcp_entry(&config_path, mcp_port) {
+        Ok(removed_legacy) => log::info!(
+            "Registered gui MCP server (port {mcp_port}{}) in {}",
+            if removed_legacy { ", removed legacy super-desktop entry" } else { "" },
+            config_path.display()
+        ),
+        Err(e) => log::warn!("register gui MCP failed: {e}"),
     }
 
-    // Remove the now-ineffective super-desktop entry from settings.local.json
+    // Remove the now-ineffective MCP entry from settings.local.json
     // (claude.exe ignores mcpServers there) to avoid confusion.
     let local_path = settings::workspace_settings_path(work_dir);
     if let Ok(content) = std::fs::read_to_string(&local_path) {
         if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&content) {
             let mut changed = false;
             if let Some(servers) = root.get_mut("mcpServers").and_then(|m| m.as_object_mut()) {
-                if servers.remove("super-desktop").is_some() {
-                    changed = true;
+                for stale in ["super-desktop", "gui"] {
+                    if servers.remove(stale).is_some() {
+                        changed = true;
+                    }
                 }
             }
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&root) {
                     let _ = std::fs::write(&local_path, json);
-                    log::info!("Removed super-desktop MCP from settings.local.json (moved to .mcp.json)");
+                    log::info!("Removed stale MCP entry from settings.local.json (moved to .mcp.json)");
                 }
             }
         }
@@ -4793,18 +4781,63 @@ fn register_super_desktop_mcp(work_dir: &str) {
         if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&content) {
             let mut changed = false;
             if let Some(servers) = root.get_mut("mcpServers").and_then(|m| m.as_object_mut()) {
-                if servers.remove("super-desktop").is_some() {
-                    changed = true;
+                for stale in ["super-desktop", "gui"] {
+                    if servers.remove(stale).is_some() {
+                        changed = true;
+                    }
                 }
             }
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&root) {
                     let _ = std::fs::write(&global_path, json);
-                    log::info!("Removed legacy global super-desktop MCP registration");
+                    log::info!("Removed legacy global MCP registration (belongs to workspace .mcp.json)");
                 }
             }
         }
     }
+}
+
+/// `register_gui_mcp` 的可注入核心（测试用临时目录，不碰真实工作区）。
+///
+/// 写 `gui` 条目，**并在同一次写入里删掉旧名 `super-desktop`** —— 两个键同时存在
+/// 会让 claude.exe 把同一个 server 注册两次，模型会看到两套前缀不同、功能相同的
+/// 工具（`mcp__gui__*` 与 `mcp__super-desktop__*`）。
+///
+/// 返回「是否删掉了旧条目」，供日志判断迁移是否发生。
+fn write_gui_mcp_entry(
+    config_path: &std::path::Path,
+    mcp_port: u16,
+) -> Result<bool, String> {
+    let mut config: serde_json::Value = if config_path.exists() {
+        std::fs::read_to_string(config_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+
+    let root = config
+        .as_object_mut()
+        .ok_or_else(|| "config root is not an object".to_string())?;
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "mcpServers is not an object".to_string())?;
+
+    let removed_legacy = servers.remove("super-desktop").is_some();
+    servers.insert(
+        "gui".to_string(),
+        serde_json::json!({
+            "type": "http",
+            "url": format!("http://127.0.0.1:{mcp_port}/mcp")
+        }),
+    );
+
+    let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    std::fs::write(config_path, json).map_err(|e| e.to_string())?;
+    Ok(removed_legacy)
 }
 
 /// 把 `gui_deliver` 写进工作区的 allow 列表，使它**不弹权限框**。
@@ -4814,7 +4847,7 @@ fn register_super_desktop_mcp(work_dir: &str) {
 /// `ask` —— 于是每次交付都要用户点一次确认。交付只是往会话里放一张只读卡片、
 /// 不碰任何文件，逐次询问只有噪音。
 ///
-/// 只加**这一个工具**，不加 `mcp__super-desktop` 前缀：那会把建块、删块、删桌面
+/// 只加**这一个工具**，不加 `mcp__gui` 前缀：那会把建块、删块、删桌面
 /// 一起放行，是完全不同的风险。
 ///
 /// 写进 `.claude/settings.local.json`（localSettings 源，和项目内其它本地覆盖同层），
@@ -4831,7 +4864,7 @@ fn ensure_deliver_permission(work_dir: &str) {
         root = serde_json::json!({});
     }
 
-    const RULE: &str = "mcp__super-desktop__gui_deliver";
+    const RULE: &str = "mcp__gui__gui_deliver";
 
     let Some(obj) = root.as_object_mut() else { return };
     let permissions = obj
@@ -4958,7 +4991,7 @@ pub(crate) fn build_ide_backend_command(work_dir: &str) -> Result<Command, Strin
     }
 
     // Ensure Super Desktop MCP is registered for this workspace
-    register_super_desktop_mcp(work_dir);
+    register_gui_mcp(work_dir);
 
     // Block until the MCP server actually responds (Rust listener + JS bridge
     // both up) before starting the IDE backend. If the backend connects to the
@@ -7211,6 +7244,75 @@ async fn note_get_all_tag_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── .mcp.json 的 GUI server 条目 ──
+
+    fn read_mcp(path: &std::path::Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// 旧名必须被**同一次写入**删掉：两个键并存 → 同一个 server 注册两次，
+    /// 模型会看到两套前缀不同、功能相同的工具。
+    #[test]
+    fn write_mcp_entry_replaces_legacy_name() {
+        let dir = std::env::temp_dir().join(format!("gui-mcp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".mcp.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"super-desktop":{"type":"http","url":"http://127.0.0.1:13920/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let removed = write_gui_mcp_entry(&path, 13999).unwrap();
+        assert!(removed, "应当报告删除了旧条目");
+
+        let cfg = read_mcp(&path);
+        let servers = cfg["mcpServers"].as_object().unwrap();
+        assert!(!servers.contains_key("super-desktop"), "旧名必须被删掉");
+        assert_eq!(servers["gui"]["url"], "http://127.0.0.1:13999/mcp");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 用户自己的其它 MCP server（memory / playwright …）不能被碰。
+    #[test]
+    fn write_mcp_entry_preserves_other_servers() {
+        let dir = std::env::temp_dir().join(format!("gui-mcp-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".mcp.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"memory":{"type":"http","url":"http://x/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let removed = write_gui_mcp_entry(&path, 13999).unwrap();
+        assert!(!removed, "没有旧条目可删");
+
+        let cfg = read_mcp(&path);
+        let servers = cfg["mcpServers"].as_object().unwrap();
+        assert!(servers.contains_key("memory"), "其它 server 必须原样保留");
+        assert!(servers.contains_key("gui"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 文件不存在时新建，且是合法的 .mcp.json。
+    #[test]
+    fn write_mcp_entry_creates_missing_file() {
+        let dir = std::env::temp_dir().join(format!("gui-mcp-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".mcp.json");
+
+        let removed = write_gui_mcp_entry(&path, 14001).unwrap();
+        assert!(!removed);
+
+        let cfg = read_mcp(&path);
+        assert_eq!(cfg["mcpServers"]["gui"]["url"], "http://127.0.0.1:14001/mcp");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// 「关闭后台会话」依赖 `kill_process_tree` 真能把目标干掉。
     ///

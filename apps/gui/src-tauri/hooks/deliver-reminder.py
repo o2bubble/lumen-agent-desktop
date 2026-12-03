@@ -9,11 +9,11 @@ GUI 每次启动写到 ~/.claude/hooks/ 并在 ~/.claude/settings.json 注册 St
 
 判据：
   本轮（最后一条真实用户消息之后）有 Edit/Write/NotebookEdit，
-  且最后一次编辑之后没有 deliver / gui_deliver → block。
+  且最后一次编辑之后没有 deliver / gui_deliver → block（工具全名 mcp__gui__…）。
 
 fail-open：任何异常、解析失败、超时都放行。宁可漏提醒，也不能把会话卡住。
 loop guard：stop_hook_active 为真时直接放行（引擎用它防死循环）。
-纯 CLI 会话没有 super-desktop MCP → 工作区 .mcp.json 里找不到就跳过。
+纯 CLI 会话没有 GUI 的 MCP server → 工作区 .mcp.json 里找不到就跳过。
 
 ⚠️ **todo 收尾检查不在这里**。那是引擎自己的行为、与 GUI 无关，
 内置在 CLI 的 `src/query/todoStopCheck.ts`（跟着二进制分发）。
@@ -66,12 +66,18 @@ def is_deliver(name: str) -> bool:
     return any(name == n or name.endswith("__" + n) for n in DELIVER_NAMES)
 
 
+# server 名 2026-12-03 起是 `gui`，之前是 `super-desktop`。两个都认：
+# 工作区 .mcp.json 由 GUI 启动时重写，但旧工作区可能还没被重写过。
+GUI_SERVER_NAMES = ("gui", "super-desktop")
+
+
 def gui_present(cwd: str) -> bool:
-    """工作区有没有挂 super-desktop MCP —— 没有就说明是纯 CLI 会话。"""
+    """工作区有没有挂 GUI 的 MCP server —— 没有就说明是纯 CLI 会话。"""
     path = os.path.join(cwd, ".mcp.json")
     try:
         with open(path, encoding="utf-8") as f:
-            return "super-desktop" in f.read()
+            text = f.read()          # 只读一次 —— 生成器里重复 read() 第二次拿到空串
+        return any(f'"{n}"' in text for n in GUI_SERVER_NAMES)
     except Exception:
         return False
 
@@ -119,7 +125,7 @@ def main() -> int:
 
     cwd = payload.get("cwd") or os.getcwd()
 
-    # 只有挂了 super-desktop 的会话才有 deliver 工具
+    # 只有挂了 GUI MCP server（gui / 旧名 super-desktop）的会话才有 deliver 工具
     if not (gui_present(cwd) and edited_without_deliver(lines)):
         return 0
 
@@ -130,7 +136,7 @@ def main() -> int:
         "decision": "block",
         "reason": (
             "本轮用 Edit/Write/NotebookEdit 改过文件，但还没调用 "
-            "mcp__super-desktop__gui_deliver。请在回复前调用它一次，"
+            "mcp__gui__gui_deliver。请在回复前调用它一次，"
             "把这次创建/修改/删除的文件列出来。"
             "（这是 Stop hook 的强制检查，不是建议）"
         ),

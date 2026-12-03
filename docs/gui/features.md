@@ -239,7 +239,7 @@
 
 ### 3.15 交付收尾检查（Stop hook）
 - **是什么**：每轮对话结束前，如果这一轮改过文件却没交付清单，就拦住让 AI 补上。
-- **怎么用**：无需操作，自动运行，只在插了 super-desktop 的会话里生效（纯命令行没有 `gui_deliver` 工具）。要关掉就删 `~/.claude/settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook —— 但下次启动 GUI 会重新装回。提醒**只拦一次**，AI 解释清楚后再结束就放行。
+- **怎么用**：无需操作，自动运行，只在挂了 GUI MCP server（`gui`）的会话里生效（纯命令行没有 `gui_deliver` 工具）。要关掉就删 `~/.claude/settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook —— 但下次启动 GUI 会重新装回。提醒**只拦一次**，AI 解释清楚后再结束就放行。
 - **已知盲区**：通过终端命令（`rm`、`mv`、`git checkout`）改的文件检测不到。
 - **来源**：`gui/src-tauri/hooks/deliver-reminder.py`、`gui/src-tauri/src/settings.rs`（`sync_deliver_hook`）
 

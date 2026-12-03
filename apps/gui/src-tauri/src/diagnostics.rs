@@ -632,7 +632,7 @@ pub fn check_cloud_server(reachable: bool, url: &str) -> DiagnosticCheck {
     DiagnosticCheck::new("cloud_server", status, "云服务器", detail)
 }
 
-/// MCP super-desktop：内嵌在 GUI 进程内的 MCP 服务器，端口为动态分配
+/// MCP gui（原 super-desktop）：内嵌在 GUI 进程内的 MCP 服务器，端口为动态分配
 /// （13920-14000 首个空闲，多实例各自不同）。直接读本实例 mcp::mcp_port()，
 /// 不探测固定端口——那在多实例场景会误报「未运行」。
 pub fn check_mcp_service(port: u16) -> DiagnosticCheck {
