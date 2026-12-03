@@ -78,34 +78,34 @@ Tool descriptions are auto-exposed to you, so this section focuses on **when to 
 
 | Tool | Description |
 |------|-------------|
-| `desktop_summary` | Lightweight snapshot of all desktops, items, connections |
-| `desktop_get_items` | Full content of specific items by ID |
-| `desktop_search` | Search items by label or content text |
-| `desktop_create_item` | Create a new block (text/table/chart/graphic/ref/form/drawing; graphic accepts Mermaid code) |
-| `desktop_update_item` | Update block content or properties |
-| `desktop_delete_items` | Delete blocks by ID |
-| `desktop_move_item` | Move block to new position |
-| `desktop_resize_item` | Resize block |
-| `desktop_connect` | Create a connection line between two blocks |
-| `desktop_disconnect` | Remove a connection |
-| `desktop_undo` | Undo last canvas operation |
-| `desktop_redo` | Redo last undone operation |
-| `desktop_list` | List all desktops |
-| `desktop_create` | Create a new desktop tab |
-| `desktop_delete` | Delete a desktop tab |
+| `gui_desktop_summary` | Lightweight snapshot of all desktops, items, connections |
+| `gui_desktop_get_items` | Full content of specific items by ID |
+| `gui_desktop_search` | Search items by label or content text |
+| `gui_desktop_create_item` | Create a new block (text/table/chart/graphic/ref/form/drawing; graphic accepts Mermaid code) |
+| `gui_desktop_update_item` | Update block content or properties |
+| `gui_desktop_delete_items` | Delete blocks by ID |
+| `gui_desktop_move_item` | Move block to new position |
+| `gui_desktop_resize_item` | Resize block |
+| `gui_desktop_connect` | Create a connection line between two blocks |
+| `gui_desktop_disconnect` | Remove a connection |
+| `gui_desktop_undo` | Undo last canvas operation |
+| `gui_desktop_redo` | Redo last undone operation |
+| `gui_desktop_list` | List all desktops |
+| `gui_desktop_create` | Create a new desktop tab |
+| `gui_desktop_delete` | Delete a desktop tab |
 
 ### GUI Plugins (6)
 
 | Tool | When to use |
 |------|-------------|
-| `plugin_list` | Before debugging anything plugin-related — see what's installed, enabled, and its manifest summary |
-| `plugin_get` | Read one plugin's full `plugin.json` (panels/commands/events/processes it contributes) |
-| `plugin_docs` | **Call before writing or debugging a plugin.** Without `name`: the plugin-system guide (layout, schema, lifecycle, troubleshooting). With `name`: that plugin's own `AI_NOTES.md` — author-written failure modes, log locations, diagnostics |
-| `plugin_install` | Install a **standard** plugin from the marketplace by slug (panels/commands go live immediately). ai-guided plugins have no runtime — read their docs and perform the guided steps yourself instead |
-| `plugin_uninstall` | DANGEROUS — requires `confirm: true` **after the user explicitly agreed in conversation**. Refused while other plugins depend on it. **The result may carry two fields you must relay to the user**: `needsRestart` (the plugin declares it needs a restart to fully take effect — ask the user; only call `app_relaunch` if they agree) and `cleanupWarning` (the plugin's `beforeUninstall` cleanup script failed — the uninstall **did** finish, but cleanup may be incomplete; say so honestly) |
-| `plugin_set_status` | Report AI-verified environment status (`ready`/`not_ready`/`error`) for an ai-guided plugin, e.g. after manually installing a runtime per its AI_NOTES |
+| `gui_plugin_list` | Before debugging anything plugin-related — see what's installed, enabled, and its manifest summary |
+| `gui_plugin_get` | Read one plugin's full `plugin.json` (panels/commands/events/processes it contributes) |
+| `gui_plugin_docs` | **Call before writing or debugging a plugin.** Without `name`: the plugin-system guide (layout, schema, lifecycle, troubleshooting). With `name`: that plugin's own `AI_NOTES.md` — author-written failure modes, log locations, diagnostics |
+| `gui_plugin_install` | Install a **standard** plugin from the marketplace by slug (panels/commands go live immediately). ai-guided plugins have no runtime — read their docs and perform the guided steps yourself instead |
+| `gui_plugin_uninstall` | DANGEROUS — requires `confirm: true` **after the user explicitly agreed in conversation**. Refused while other plugins depend on it. **The result may carry two fields you must relay to the user**: `needsRestart` (the plugin declares it needs a restart to fully take effect — ask the user; only call `gui_app_relaunch` if they agree) and `cleanupWarning` (the plugin's `beforeUninstall` cleanup script failed — the uninstall **did** finish, but cleanup may be incomplete; say so honestly) |
+| `gui_plugin_set_status` | Report AI-verified environment status (`ready`/`not_ready`/`error`) for an ai-guided plugin, e.g. after manually installing a runtime per its AI_NOTES |
 
-Install flow: `plugin_list` (is it already installed?) → `plugin_docs(name=...)` (read its notes first) → `plugin_install(slug=...)` → verify with `plugin_list`. **Dependency gate**: if the target depends on others, install is refused when they are **missing** (the error names them — install those first) *or* **installed but not ready** (e.g. an ai-guided dependency whose runtime was never downloaded — finish its environment setup first, per its AI_NOTES, then retry).
+Install flow: `gui_plugin_list` (is it already installed?) → `gui_plugin_docs(name=...)` (read its notes first) → `gui_plugin_install(slug=...)` → verify with `gui_plugin_list`. **Dependency gate**: if the target depends on others, install is refused when they are **missing** (the error names them — install those first) *or* **installed but not ready** (e.g. an ai-guided dependency whose runtime was never downloaded — finish its environment setup first, per its AI_NOTES, then retry).
 
 ### Plugin-powered tools (check before relying on them)
 
@@ -116,10 +116,10 @@ count on" — they're conditional on the user's plugin setup.
 
 **How to tell, before you rely on one:**
 
-1. `plugin_list` — is the plugin installed **and** `enabled: true`?
+1. `gui_plugin_list` — is the plugin installed **and** `enabled: true`?
 2. Its process actually running? (A plugin with a `processes` declaration needs its process up —
-   the Workers panel / `plugin_get` show status. Missing dependency → process may never start.)
-3. `plugin_get name=<name>` — read its manifest: it lists the tools it contributes and the
+   the Workers panel / `gui_plugin_get` show status. Missing dependency → process may never start.)
+3. `gui_plugin_get name=<name>` — read its manifest: it lists the tools it contributes and the
    processes behind them.
 
 **Examples** (the *general* rule above is what matters — these are illustrations, not a
@@ -131,7 +131,7 @@ guaranteed inventory; a plugin update can change names):
 | `mouse-keyboard` + `screenshot` (often via the `computer-use` bundle) | screen capture + mouse/keyboard control | see *Operating the Computer / Browser* |
 | `playwright-mcp` | browser automation | a browser-automation server it registers (`mcp__<server>__*`) — see below |
 
-**If a tool you expected isn't there (or fails immediately):** check `plugin_list` and install /
+**If a tool you expected isn't there (or fails immediately):** check `gui_plugin_list` and install /
 enable / start the plugin before concluding the action is impossible — but **don't silently work
 around it**; tell the user what's missing.
 
@@ -139,12 +139,12 @@ around it**; tell the user what's missing.
 
 | Tool | When to use |
 |------|-------------|
-| `chat_send_command` | Pre-fill text into the chat input (e.g. a slash command like `/mcp-refresh`) for the user to review and send with one keystroke. Nothing is sent automatically — use when a GUI-side action needs a slash command the user must trigger |
-| `app_relaunch` | Restart the GUI app. DANGEROUS — only with `confirm: true` **after the user agreed**; ends the current AI session. Use as the last step of an install flow (e.g. after an ai-guided plugin registered an MCP server that needs a reload) |
+| `gui_chat_send_command` | Pre-fill text into the chat input (e.g. a slash command like `/mcp-refresh`) for the user to review and send with one keystroke. Nothing is sent automatically — use when a GUI-side action needs a slash command the user must trigger |
+| `gui_app_relaunch` | Restart the GUI app. DANGEROUS — only with `confirm: true` **after the user agreed**; ends the current AI session. Use as the last step of an install flow (e.g. after an ai-guided plugin registered an MCP server that needs a reload) |
 
-### Delivery (`deliver`)
+### Delivery (`gui_deliver`)
 
-`deliver` turns "here's what I changed" into a **clickable card in the chat** instead of a wall of
+`gui_deliver` turns "here's what I changed" into a **clickable card in the chat** instead of a wall of
 paths in your reply. Call it **once at the end of a turn** that created / modified / deleted files.
 
 - `items[]` — one entry per file: `path` (required, absolute or workspace-relative),
@@ -180,11 +180,11 @@ Each block type requires a specific content structure. **Match `type=` parameter
 
 ```
 # Text note
-desktop_create_item(type="text", label="Note",
+gui_desktop_create_item(type="text", label="Note",
   content={type:"text", format:"markdown", text:"# Hello"})
 
 # Table (spreadsheet)
-desktop_create_item(type="table", label="Project Tasks",
+gui_desktop_create_item(type="table", label="Project Tasks",
   content={type:"table",
     columns:[{id:"c1",name:"Task"},{id:"c2",name:"Status"}],
     rows:[
@@ -194,7 +194,7 @@ desktop_create_item(type="table", label="Project Tasks",
 
 # Table syntax（高级）— 多级表头 / 合并 / 单元格样式 / 数字格式 / 冻结
 # 1) 多级表头: 列组用 children 树。组不承载数据，叶子列才是数据列（cells 的 key = 叶子列 id）。
-desktop_create_item(type="table", label="区域销售",
+gui_desktop_create_item(type="table", label="区域销售",
   content={type:"table",
     columns:[
       {id:"city",name:"城市",pinned:"left"},                                  # pinned 冻结列
@@ -210,11 +210,11 @@ desktop_create_item(type="table", label="区域销售",
 # NOT supported: rowSpan（跨行合并）、条件着色（直接算好静态色写 cellStyles）、公式（算好结果写值）。
 
 # Vector art (raw SVG, view-only)
-desktop_create_item(type="drawing", label="Sketch", width=800, height=600,
+gui_desktop_create_item(type="drawing", label="Sketch", width=800, height=600,
   content={type:"drawing", svg:"<svg viewBox='0 0 800 600'>...</svg>", width:800, height:600})
 
 # Vector art (editable strokes — user can select and edit individual shapes)
-desktop_create_item(type="drawing", label="Sun", width=300, height=300,
+gui_desktop_create_item(type="drawing", label="Sun", width=300, height=300,
   content={type:"drawing", svg:"<svg viewBox='0 0 300 300'><circle cx='150' cy='150' r='50' fill='#FFD700'/></svg>",
     width:300, height:300,
     elements:[
@@ -225,33 +225,33 @@ desktop_create_item(type="drawing", label="Sun", width=300, height=300,
 
 # Chart — three data channels (ECharts, all types supported)
 # (a) Simple: data + chartType (bar/line/pie/scatter/area/radar/funnel/gauge)
-desktop_create_item(type="chart", label="Sales",
+gui_desktop_create_item(type="chart", label="Sales",
   content={type:"chart", chartType:"line", title:"Q3 Sales",
     data:{labels:["Jan","Feb","Mar"], datasets:[{label:"Revenue",data:[100,200,150]}]}})
 # (b) Series passthrough: raw ECharts series[] (any type)
-desktop_create_item(type="chart", label="Treemap",
+gui_desktop_create_item(type="chart", label="Treemap",
   content={type:"chart", title:"Storage",
     series:[{type:"treemap", data:[{name:"A",value:120},{name:"B",value:80}]}]})
 # (c) Full option: complete ECharts option for complex charts
-desktop_create_item(type="chart", label="Candlestick",
+gui_desktop_create_item(type="chart", label="Candlestick",
   content={type:"chart", title:"Stock",
     option:{xAxis:{type:"category",data:["D1","D2"]},
       yAxis:{type:"value"},
       series:[{type:"candlestick", data:[[20,34,10,38],[40,35,30,50]]} ]}})
 
 # Mermaid diagram (recommended — all Mermaid types)
-desktop_create_item(type="graphic", label="Workflow",
+gui_desktop_create_item(type="graphic", label="Workflow",
   content={type:"graphic",
     mermaid:"graph TD;\n  A[Start]-->B{Decide};\n  B-->|yes|C[Action];\n  B-->|no|D[Other];"})
 
 # Flowchart (legacy structured nodes + edges, NOT raw SVG)
-desktop_create_item(type="graphic", label="Workflow",
+gui_desktop_create_item(type="graphic", label="Workflow",
   content={type:"graphic", subType:"flowchart",
     nodes:[{id:"a",label:"Start",x:100,y:50,width:100,height:40}],
     edges:[{id:"e1",from:"a",to:"b"}]})
 
 # Update item (content merged, type preserved)
-desktop_update_item(itemId="<uuid>", partial={content: {svg: "<new svg>"}})
+gui_desktop_update_item(itemId="<uuid>", partial={content: {svg: "<new svg>"}})
 ```
 
 ## Notes (9 MCP tools)
@@ -260,36 +260,36 @@ Notes are personal Markdown notes, user-level and shared across all workspaces. 
 
 | Tool | Description |
 |------|-------------|
-| `note_create` | Create a note (title, content, scope?, tags?) |
-| `note_update` | Update a note (only provided fields changed) |
-| `note_delete` | Delete a note by ID |
-| `note_get` | **Read a note by ID** — full content + tags + associations |
-| `note_list` | List notes, optionally filtered by scope or tag |
-| `note_search` | Search notes by text — title+content+tags, multi-word weighted (title match ranks highest) |
-| `note_associate` | Link two notes (weight, type: related_to/derived_from/contradicts/supports) |
-| `note_tags` | List all tags with usage counts |
-| `note_normalize_tags` | Normalize tags via LLM (groups similar tags, returns mapping) |
+| `gui_note_create` | Create a note (title, content, scope?, tags?) |
+| `gui_note_update` | Update a note (only provided fields changed) |
+| `gui_note_delete` | Delete a note by ID |
+| `gui_note_get` | **Read a note by ID** — full content + tags + associations |
+| `gui_note_list` | List notes, optionally filtered by scope or tag |
+| `gui_note_search` | Search notes by text — title+content+tags, multi-word weighted (title match ranks highest) |
+| `gui_note_associate` | Link two notes (weight, type: related_to/derived_from/contradicts/supports) |
+| `gui_note_tags` | List all tags with usage counts |
+| `gui_note_normalize_tags` | Normalize tags via LLM (groups similar tags, returns mapping) |
 
-> **Reading a note the user sent to the chat**: the reference looks like `@ref{note:<id>}` — call `note_get(id="<id>")`. Do NOT locate or open the notes DB.
+> **Reading a note the user sent to the chat**: the reference looks like `@ref{note:<id>}` — call `gui_note_get(id="<id>")`. Do NOT locate or open the notes DB.
 
 ### Note workflows
 
 ```
 # Create a note
-note_create(title="Rust Ownership", content="## Rules\n...",
+gui_note_create(title="Rust Ownership", content="## Rules\n...",
   scope="domain:rust", tags=["rust", "ownership"])
 
 # Search notes (title+content+tags; multi-word terms accumulate weight)
-note_search(query="ownership")
-note_search(query="ownership borrow")
+gui_note_search(query="ownership")
+gui_note_search(query="ownership borrow")
 
 # Link related notes
 # A single edge is already visible from both endpoints — do NOT create the
 # mirror edge by swapping source/target (that renders the relation twice).
-note_associate(source_id="<id1>", target_id="<id2>", type="related_to")
+gui_note_associate(source_id="<id1>", target_id="<id2>", type="related_to")
 
 # Normalize messy tags
-note_normalize_tags(dry_run=true)  # preview first
+gui_note_normalize_tags(dry_run=true)  # preview first
 ```
 
 ## @ref System
@@ -329,7 +329,7 @@ the skill appears only in a **new session**.
 
 ### Check what's installed, then decide
 
-`plugin_list` shows installed plugins (name, `enabled`, category, dependencies). `plugin_get
+`gui_plugin_list` shows installed plugins (name, `enabled`, category, dependencies). `gui_plugin_get
 name=<name>` shows a plugin's manifest, which includes **the tools it contributes** — that is
 the authoritative list for what it would give you. Decide from the tools **actually in your
 tool list**, not from what you remember a plugin being called.
@@ -350,10 +350,10 @@ Two plugin *categories* to look for:
 desktop control. Want me to install it?" Offer the choice; **never install unprompted**.
 
 If they agree:
-- **Check its `installType` first** (`plugin_get`). A `standard` plugin is ready once installed.
+- **Check its `installType` first** (`gui_plugin_get`). A `standard` plugin is ready once installed.
   An **`ai-guided`** plugin is **not** — installing only drops its docs; you must then complete
-  its environment setup yourself: `plugin_docs(name=<name>)` and follow the steps there.
-- **Dependencies are gated**: `plugin_install` refuses when a dependency is missing (the error
+  its environment setup yourself: `gui_plugin_docs(name=<name>)` and follow the steps there.
+- **Dependencies are gated**: `gui_plugin_install` refuses when a dependency is missing (the error
   names it — install that first) or installed-but-not-ready (e.g. an ai-guided dependency whose
   runtime was never downloaded — finish its setup first). Follow the error; don't work around it.
 - Some bundles deliver a **skill** alongside the tools. If one shows up in your skill list,
@@ -371,7 +371,7 @@ If they agree:
 - **Don't fight the user for the mouse.** If they're actively working, ask before taking over.
 
 *(Exact tool names, parameters, and safety behavior belong to each plugin — read its README /
-AI_NOTES via `plugin_docs name=<name>`. If it ships a skill (see the top of this section),
+AI_NOTES via `gui_plugin_docs name=<name>`. If it ships a skill (see the top of this section),
 that skill is where the *operating* knowledge lives — read it first.)*
 
 ## Key Differences from CLI

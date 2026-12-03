@@ -14,7 +14,7 @@
 | 2 | `process_alive` 非 Windows 恒 `false` | 同上，锁竞争时误判持有者已死 | `src/lib.rs` |
 | 3 | **`app_data_dir_early()` 与 Tauri 的 `app_data_dir()` 在 mac 上不同路径** | GUI 写 `~/Library/Application Support/<id>`，早期逻辑读 `~/.config/<id>` → 清理工具看不到别的实例（会把别人正在用的工作区当清理目标）、server 看不到实例 | `shared/src/instances.rs` |
 | 4 | GUI 从 Finder 启动时 PATH 里没有 Homebrew | `node` / `git` / `python`（用户自己装的）全部找不到 | `src/lib.rs` `prepend_tool_dirs`（补 `/opt/homebrew/bin` 等） |
-| 5 | `app_relaunch` 在 mac 上直接 spawn 二进制 | 绕过 LaunchServices：Dock 归属、激活策略、TCC 权限都不对 | `src/lib.rs` 新增 `spawn_detached_instance()` |
+| 5 | `gui_app_relaunch` 在 mac 上直接 spawn 二进制 | 绕过 LaunchServices：Dock 归属、激活策略、TCC 权限都不对 | `src/lib.rs` 新增 `spawn_detached_instance()` |
 | 6 | 更新完成后不重启、也不杀旧进程 | 用户必须手动打开新版本；server 带着旧代码继续跑（Windows 侧 2026-10-27 同一个坑） | `src/update.rs` `launch_updater_and_exit` |
 | 7 | macOS 提权安装的 shell 引用错误 | 单引号里转义 `\` / `"` 反而改写路径；`claude` 组件取「zip 里第一个文件」而不是按名字找 | `src/update.rs` |
 | 8 | mac 上只 kill 直接子进程 | `node` 再 spawn 的孙进程被 init 收养 → 孤儿（cwd 钉在插件目录 → 卸载报 os error 32） | `src/lib.rs` 新增 `kill_process_tree()`；`plugin_process.rs` / `backend.rs` 改用它 |

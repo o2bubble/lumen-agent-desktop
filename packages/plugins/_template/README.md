@@ -46,7 +46,7 @@
 
 ## 相关文档
 
-- 插件系统通用指南（AI 读）：MCP 工具 `plugin_docs`（不带 `name`）——
+- 插件系统通用指南（AI 读）：MCP 工具 `gui_plugin_docs`（不带 `name`）——
   含目录布局、manifest schema、生命周期、排查清单
-- 插件专属文档（AI 读）：`plugin_docs name=<插件名>` → 该插件的 AI_NOTES.md
+- 插件专属文档（AI 读）：`gui_plugin_docs name=<插件名>` → 该插件的 AI_NOTES.md
 - 发布：`python scripts/publish-plugin.py --manifest meta.yaml --zip <name>.zip --api-key <key>`

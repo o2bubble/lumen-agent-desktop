@@ -325,7 +325,7 @@ export default function PluginMarketPanel() {
       addStatusMessage(`${i18nT("pluginMarket.installSuccess")}`, "success");
       await refreshInstalled();
       await refreshPluginRegistry();
-      // 落盘成功 → 发提示词(AI 接手配置; plugin_get/plugin_set_status 从此可用)。
+      // 落盘成功 → 发提示词(AI 接手配置; gui_plugin_get/gui_plugin_set_status 从此可用)。
       // 未受信任插件(无官方签名): 注入安全审查要求——AI 先读全部代码评估风险,
       // 用 AskUserQuestion 让用户选择继续/取消, 不得未经审查直接配置。
       const untrusted = !trustedSlugs.has(pkg.slug);

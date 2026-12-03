@@ -4807,7 +4807,7 @@ fn register_super_desktop_mcp(work_dir: &str) {
     }
 }
 
-/// 把 `deliver` 写进工作区的 allow 列表，使它**不弹权限框**。
+/// 把 `gui_deliver` 写进工作区的 allow 列表，使它**不弹权限框**。
 ///
 /// 为什么需要：MCP 工具的 `checkPermissions` 一律返回 `passthrough`
 /// （`src/services/mcp/client.ts`），而 `permissions.ts` 把 passthrough 翻成
@@ -4831,7 +4831,7 @@ fn ensure_deliver_permission(work_dir: &str) {
         root = serde_json::json!({});
     }
 
-    const RULE: &str = "mcp__super-desktop__deliver";
+    const RULE: &str = "mcp__super-desktop__gui_deliver";
 
     let Some(obj) = root.as_object_mut() else { return };
     let permissions = obj

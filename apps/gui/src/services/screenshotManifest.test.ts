@@ -24,8 +24,8 @@ describe("screenshot plugin.json 的 mcpTools", () => {
     const m = (r as { ok: true; manifest: PluginManifest }).manifest;
     const got = collectPluginMcpTools([m], "windows");
     expect(got.map((t) => t.fullName)).toEqual([
-      "plugin_screenshot_fullscreen",
-      "plugin_screenshot_region",
+      "gui_plugin_screenshot_fullscreen",
+      "gui_plugin_screenshot_region",
     ]);
     expect(got[0].processId).toBe("screenshot-server");
   });

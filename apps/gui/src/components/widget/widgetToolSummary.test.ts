@@ -33,12 +33,24 @@ describe("prettyToolName", () => {
     expect(prettyToolName("mcp__playwright__browser_navigate")).toBe("playwright: browser_navigate");
   });
 
-  it("插件贡献的工具：plugin_<插件名>_<工具名> → 插件名: 工具名", () => {
-    // 真实格式见 pluginRegistry.ts:658 —— 是**一个**下划线，不是 mcp__ 那种
+  it("插件贡献的工具：gui_plugin_<插件名>_<工具名> → 插件名: 工具名", () => {
+    // 真实格式见 pluginRegistry.ts 的 PLUGIN_MCP_PREFIX —— 是**一个**下划线，不是 mcp__ 那种
+    expect(prettyToolName("gui_plugin_config-export_export_profile")).toBe(
+      "config-export: export_profile",
+    );
+    expect(prettyToolName("gui_plugin_git-viewer_view_diff")).toBe("git-viewer: view_diff");
+  });
+
+  it("改名前的旧插件工具名也认（历史会话里存的是旧形）", () => {
     expect(prettyToolName("plugin_config-export_export_profile")).toBe(
       "config-export: export_profile",
     );
-    expect(prettyToolName("plugin_git-viewer_view_diff")).toBe("git-viewer: view_diff");
+  });
+
+  it("宿主自带工具：gui_<类型>_<工具> → 去掉类型段", () => {
+    expect(prettyToolName("gui_desktop_summary")).toBe("summary");
+    expect(prettyToolName("gui_note_search")).toBe("search");
+    expect(prettyToolName("gui_deliver")).toBe("deliver");
   });
 
   it("太长的 MCP 名只留工具部分（挂件宽度有限）", () => {

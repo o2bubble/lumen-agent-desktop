@@ -38,7 +38,7 @@
 
 - 市场未签名插件（无 Ed25519 官方签名验证通过）会以「未受信任」徽标展示，
   且只能 AI 安装。AI 收到安装指令后**必须先安全审查**：
-  1. `plugin_get` 读 manifest → 检查 processes 声明（命令执行）/ settings / 依赖 / 网络
+  1. `gui_plugin_get` 读 manifest → 检查 processes 声明（命令执行）/ settings / 依赖 / 网络
   2. 读包内 README.md / AI_NOTES.md → 看它做什么、往哪连、写什么
   3. 若 zip 可解压源码，审查关键代码：发起网络请求 / 文件写入 / 命令 exec 的点
   4. 用 AskUserQuestion 让用户确认「继续/取消」，如实呈现风险（有恶意迹象 = 取消）
@@ -68,7 +68,7 @@
 
 ### 第 0 步：前置检测（依赖插件）
 
-- 依赖的插件（如 `nodejs`）是否就绪：`plugin_list` 看 `enabled: true` 且
+- 依赖的插件（如 `nodejs`）是否就绪：`gui_plugin_list` 看 `enabled: true` 且
   `aiStatus: "ready"`；未就绪 → 先完成它的 AI_NOTES，再回来。
 - 依赖插件的运行时是否真能用（**别只看插件在列**，跑它声明的验证命令）。
 
@@ -94,7 +94,7 @@
 ### 最后一步：上报就绪状态
 
 ```
-plugin_set_status(name="<插件名>", status="ready", detail={
+gui_plugin_set_status(name="<插件名>", status="ready", detail={
   "version": "<关键组件版本>",
   "arch": "<平台-架构>",
   "endpoint": "<实际命中的端点/来源>",
@@ -118,9 +118,9 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 
 > **[按需]** 有 `contributes.panels` 或 `processes` 时保留。
 
-1. `plugin_list` 看插件在列且 `enabled: true`、`processes` 含 <进程 id>；
+1. `gui_plugin_list` 看插件在列且 `enabled: true`、`processes` 含 <进程 id>；
    不在列 → 扫描失败/被禁用，看 GUI 日志。
-2. `plugin_get name=<插件名>` 看进程状态（`running` → 有 port；`error` → 看错误信息）；
+2. `gui_plugin_get name=<插件名>` 看进程状态（`running` → 有 port；`error` → 看错误信息）；
 3. 进程 error 常见因：
    - <依赖缺失（如 node 不可用）→ 先修依赖>
    - <cwd/相对路径问题：args 相对路径在 cwd=插件目录下解析>
@@ -153,7 +153,7 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 - 工具清单：`<tool_a>` / `<tool_b>` —— <各自用途一句话>
 - 注册路径：<写到哪个配置文件（如 `~/.claude.json` 的 `mcpServers.<name>`）；scope 说明>
 - 生效方式：<如"配置有 freshness watcher，外部写入自动拾取；主路径调
-  `chat_send_command(text="/mcp-refresh")`，无需重启">
+  `gui_chat_send_command(text="/mcp-refresh")`，无需重启">
 - 前置：<该进程必须 running；port 从哪来>
 
 ## 故障模式与诊断
@@ -163,7 +163,7 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 
 ### 1. 「<用户可感知的症状，如"装了但面板没出现">」
 
-- 先查什么（应调用的工具/字段，如 `plugin_list` 的 `enabled`）
+- 先查什么（应调用的工具/字段，如 `gui_plugin_list` 的 `enabled`）
 - 可能原因 → 对应处理
 - <平台差异导致的预期行为，写明"这是系统行为，不是安装故障">
 
@@ -186,7 +186,7 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 - **大件落点**：<本插件若下载大文件（运行时/浏览器/模型），写明位置与体积量级，
   并说明"在插件目录外/内"以及插件更新是否影响它——排查磁盘告警时必知>
 - 进程信号：<stderr 去向、stdout 约定（如 `PLUGIN_PORT=`）、GUI 日志关键字>
-- 运行时就绪标记：`plugin_get name=<插件名>` 的 `aiStatus` 字段（内存态，GUI 重启清空）
+- 运行时就绪标记：`gui_plugin_get name=<插件名>` 的 `aiStatus` 字段（内存态，GUI 重启清空）
 - 临时区：<下载中转目录，装完即清>
 
 ## 卸载指导
@@ -195,8 +195,8 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 
 1. <清理本插件写入的外部配置（如 `~/.claude.json` 的条目）——改前备份>
 2. <停止/清理后台进程（若平台不自动处理）>
-3. `plugin_set_status(name="<插件名>", status="not_ready")`（内存态自然过期）
-4. `plugin_uninstall name=<插件名> confirm:true`（**用户明确同意后**）
+3. `gui_plugin_set_status(name="<插件名>", status="not_ready")`（内存态自然过期）
+4. `gui_plugin_uninstall name=<插件名> confirm:true`（**用户明确同意后**）
 5. <残留说明：哪些会随目录删除、哪些**不会**（如用户级缓存/全局包）
   —— 想删需另行处理，如实告知>
 
@@ -204,13 +204,13 @@ plugin_set_status(name="<插件名>", status="ready", detail={
 
 <!-- 声明了才写；没有就删本节。
 
-`plugin_uninstall` 的返回里会带两个可选字段，**都要转告用户**：
+`gui_plugin_uninstall` 的返回里会带两个可选字段，**都要转告用户**：
 
 - `hookWarning`：`beforeUninstall` 脚本没跑成 → **卸载已完成**，但清理可能不完整。
   如实说明（别瞒着用户让他以为清干净了）。
 - `needsRestart: true`：本插件声明了"卸载后需重启才生效"（原因：<写清楚为什么，
   如 runtime 注入了运行中进程的 PATH>）。**问用户**要不要现在重启；同意后再调
-  `app_relaunch confirm:true`（重启会中断当前 AI 会话，不能替他决定）。
+  `gui_app_relaunch confirm:true`（重启会中断当前 AI 会话，不能替他决定）。
   用户拒绝也完全可以（下次自己重启）。
 -->
 

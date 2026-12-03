@@ -1,10 +1,10 @@
-"""Stop hook: 本轮改过文件但没调 deliver → block，提示补交。
+"""Stop hook: 本轮改过文件但没调 gui_deliver → block，提示补交。
 
 **该文件编译期嵌入 claude-code-gui.exe**（settings.rs 的 include_str!），
 GUI 每次启动写到 ~/.claude/hooks/ 并在 ~/.claude/settings.json 注册 Stop hook。
 改这里不需要动安装器；发一版 GUI 即自动同步到所有用户。
 
-为什么需要：deliver 的使用时机写在 MCP instructions 里，但那是提示词，
+为什么需要：gui_deliver 的使用时机写在 MCP instructions 里，但那是提示词，
 实测不可靠（2026-11-05 连续几轮都没调）。改用 Stop hook 强制。
 
 判据：
@@ -25,7 +25,11 @@ import os
 import sys
 
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
-DELIVER = "deliver"
+
+# 新旧两个名字都认。`deliver` 是 2026-12-03 加 `gui_` 前缀之前的旧名 ——
+# 用户的 ~/.claude 是**多版本 GUI 共用**的：装了新版但旧版还开着时，
+# 旧版调的是 `deliver`。只认新名会让旧版会话每轮都被误拦。
+DELIVER_NAMES = ("gui_deliver", "deliver")
 
 
 def is_real_user_prompt(obj: dict) -> bool:
@@ -59,7 +63,7 @@ def tool_names(obj: dict):
 
 
 def is_deliver(name: str) -> bool:
-    return name == DELIVER or name.endswith("__" + DELIVER)
+    return any(name == n or name.endswith("__" + n) for n in DELIVER_NAMES)
 
 
 def gui_present(cwd: str) -> bool:
@@ -126,7 +130,7 @@ def main() -> int:
         "decision": "block",
         "reason": (
             "本轮用 Edit/Write/NotebookEdit 改过文件，但还没调用 "
-            "mcp__super-desktop__deliver。请在回复前调用它一次，"
+            "mcp__super-desktop__gui_deliver。请在回复前调用它一次，"
             "把这次创建/修改/删除的文件列出来。"
             "（这是 Stop hook 的强制检查，不是建议）"
         ),

@@ -7,7 +7,7 @@
   overlaps   检查某个矩形会不会和已有的压上
   arrange    给一批 item 排成一列 / 一行
 
-输入统一是 `desktop_summary` 的输出（JSON）。设计成无依赖、无副作用 ——
+输入统一是 `gui_desktop_summary` 的输出（JSON）。设计成无依赖、无副作用 ——
 纯几何计算，输入输出都是 JSON，可以直接被管道串起来。
 
 为什么要有这个脚本：矩形重叠「看着简单」，但真放到画布上要同时考虑
@@ -28,14 +28,14 @@ SCAN_STEP = 20
 
 
 def load_items(path):
-    """读 desktop_summary 的输出，返回统一的矩形列表。"""
+    """读 gui_desktop_summary 的输出，返回统一的矩形列表。"""
     if path == "-":
         data = json.load(sys.stdin)
     else:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
 
-    # desktop_summary 的形状可能是 {desktops:[{items:[...]}]} 或直接 [{...}]
+    # gui_desktop_summary 的形状可能是 {desktops:[{items:[...]}]} 或直接 [{...}]
     items = []
     if isinstance(data, dict):
         for d in data.get("desktops", []):
@@ -135,7 +135,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p1 = sub.add_parser("find-slot", help="找一块放得下的空位")
-    p1.add_argument("--items", required=True, help="desktop_summary 输出（- 表示 stdin）")
+    p1.add_argument("--items", required=True, help="gui_desktop_summary 输出（- 表示 stdin）")
     p1.add_argument("--w", type=float, required=True)
     p1.add_argument("--h", type=float, required=True)
     p1.add_argument("--gap", type=float, default=GAP)

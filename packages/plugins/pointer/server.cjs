@@ -20,7 +20,7 @@
 //   进程常驻 + render.py 轮询 /state 后，**窗口常驻、数据热更新**。
 //
 // 端到端流程：
-//   AI 调 plugin_pointer_point
+//   AI 调 gui_plugin_pointer_point
 //     → POST /__mcp  {tool:"point", args:{...}}
 //     → 更新 state；若绘制进程没在跑，spawn render.py
 //     → render.py 轮询 GET /state → 画 → UpdateLayeredWindow 上屏

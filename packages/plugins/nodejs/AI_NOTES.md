@@ -73,7 +73,7 @@
 验证通过后调用 MCP 工具上报（GUI 重启后状态清空，需重新验证再报）：
 
 ```
-plugin_set_status(name="nodejs", status="ready", detail={
+gui_plugin_set_status(name="nodejs", status="ready", detail={
   "version": "v22.x.x",
   "arch": "<win-x64|darwin-arm64|linux-x64|...>",
   "endpoint": "<实际命中的下载端点>",
@@ -163,7 +163,7 @@ npm install -g <pkg> --prefix ~/.local           # 需自行确保 ~/.local/bin 
 ## 故障模式与诊断
 
 ### 1. 「装了但 AI Bash 里 node 不可用」
-- 先 `plugin_list` 看插件在列且 `enabled: true`、`aiStatus` 是否为 `ready`；
+- 先 `gui_plugin_list` 看插件在列且 `enabled: true`、`aiStatus` 是否为 `ready`；
 - `aiStatus` 缺失 → 环境安装未完成或未上报——从第 1 步重走；
 - **Windows**：`runtime/node.exe` 存在但 Bash 不可用 → 当前会话可能是推送前启动的旧引擎——
   让用户重启会话（通道 A 兜底会在启动时注册）。
@@ -181,7 +181,7 @@ npm install -g <pkg> --prefix ~/.local           # 需自行确保 ~/.local/bin 
   `bin/`、`lib/`、`include/` 等目录直接在 runtime/ 下）。
 
 ### 4. 「插件进程里 node 可用性异常」
-- 依赖插件的进程 PATH 由平台在 spawn 时注入（前置段）——`plugin_get` 看该插件
+- 依赖插件的进程 PATH 由平台在 spawn 时注入（前置段）——`gui_plugin_get` 看该插件
   processes 声明；进程 error 时看 Worker 面板状态与日志。
 
 ### 5. 「卸载被拒绝」
@@ -204,13 +204,13 @@ npm install -g <pkg> --prefix ~/.local           # 需自行确保 ~/.local/bin 
 - 安装目录：`%APPDATA%/com.claudecode.gui/plugins/nodejs/`（Win）/
   `~/Library/Application Support/com.claudecode.gui/plugins/nodejs/`（mac）/
   `~/.config/com.claudecode.gui/plugins/nodejs/`（Linux）
-- 运行时就绪标记：`plugin_get name=nodejs` 的 `aiStatus` 字段（内存态，GUI 重启清空）
+- 运行时就绪标记：`gui_plugin_get name=nodejs` 的 `aiStatus` 字段（内存态，GUI 重启清空）
 - 下载临时区：`%TEMP%/nodejs-plugin-download/`（Win）/ `/tmp/nodejs-plugin-download/`（unix）——装完即清
 
 ## 配置依赖
 
 - dependencies: 无
-- installType: ai-guided——**卸载指导**：直接调 `plugin_uninstall`（用户同意后），
+- installType: ai-guided——**卸载指导**：直接调 `gui_plugin_uninstall`（用户同意后），
   Node 运行时在 runtime/ 内随目录一起删除，无系统残留
 - **`needsRestart: true`** —— ⚠️ 卸载后**要问用户是否重启**（见下）
 - platforms: ["windows","macos","linux"]
@@ -224,6 +224,6 @@ npm install -g <pkg> --prefix ~/.local           # 需自行确保 ~/.local/bin 
 - 表现为 `node` 命令"回落到系统安装"，而不是干净地"这个插件没了"
 - 若系统本来没装 Node → 表现为 `node: command not found`（而插件明明卸载成功了）
 
-所以卸载完成后，`plugin_uninstall` 的返回值会带 `needsRestart: true` 与说明 ——
-**你要据此询问用户**是否现在重启（用户同意后再调 `app_relaunch` 带 `confirm:true`）。
+所以卸载完成后，`gui_plugin_uninstall` 的返回值会带 `needsRestart: true` 与说明 ——
+**你要据此询问用户**是否现在重启（用户同意后再调 `gui_app_relaunch` 带 `confirm:true`）。
 用户拒绝也完全可以（那就下次自己重启），但**必须如实告知**这一点。

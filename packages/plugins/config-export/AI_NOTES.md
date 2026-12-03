@@ -104,7 +104,7 @@
 ### 1. 面板显示「未拿到插件进程端口」
 
 `port` 参数缺失 → 进程没起来。查：
-- `plugin_list` 看 `config-export` 的 processes 状态（`error` = 启动即退）
+- `gui_plugin_list` 看 `config-export` 的 processes 状态（`error` = 启动即退）
 - 依赖 `nodejs` 是否已装且就绪（本插件 `dependencies: ["nodejs"]`）
 - 进程 stderr 在 GUI 日志里（`[plugin:config-export-server stderr]`）
 

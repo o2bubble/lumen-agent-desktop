@@ -1090,7 +1090,7 @@ export function sanitizeRevealPath(raw: unknown): string | null {
  *
  *  为什么给插件这个能力：导出/恢复类插件需要"把流程交给 AI"，
  *  但插件面板不能直接跟 AI 对话。填进输入框后**由用户按发送**，
- *  用户始终掌握"要不要执行"这个决定（与 `chat_send_command` 同一哲学）。
+ *  用户始终掌握"要不要执行"这个决定（与 `gui_chat_send_command` 同一哲学）。
  *
  *  安全边界：只是**文本**，不自动发送；长度上限防滥用。 */
 export function sanitizeChatPrompt(raw: unknown): { text: string } | null {

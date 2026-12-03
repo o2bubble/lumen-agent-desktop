@@ -4,13 +4,13 @@
 
 | 工具 | 用途 |
 |---|---|
-| `plugin_screenshot_fullscreen` | 截整个显示器 |
-| `plugin_screenshot_region` | 截指定矩形 |
-| `plugin_mouse-keyboard_control` | 所有鼠标键盘操作（下面详述） |
+| `gui_plugin_screenshot_fullscreen` | 截整个显示器 |
+| `gui_plugin_screenshot_region` | 截指定矩形 |
+| `gui_plugin_mouse-keyboard_control` | 所有鼠标键盘操作（下面详述） |
 
 ---
 
-## `plugin_screenshot_fullscreen`
+## `gui_plugin_screenshot_fullscreen`
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -29,7 +29,7 @@
 
 返回：`{ path, name, meta: { width, height, monitorOrigin, monitorIndex, region } }` + 图片本体。
 
-## `plugin_screenshot_region`
+## `gui_plugin_screenshot_region`
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -42,7 +42,7 @@
 
 ---
 
-## `plugin_mouse-keyboard_control`
+## `gui_plugin_mouse-keyboard_control`
 
 ### 通用参数
 

@@ -10,25 +10,37 @@ import type { ToolUse } from "../../stores/chatStore";
 /**
  * 工具名 → 挂件显示名。
  *
- * 两种真实格式（别凭印象，见 pluginRegistry.ts:658）：
- *   1. 插件市场贡献的工具：`plugin_<pluginName>_<toolName>`
- *      例：`plugin_config-export_export_profile`
+ * 真实格式（别凭印象，见 pluginRegistry.ts 的 PLUGIN_MCP_PREFIX）：
+ *   1. 插件贡献的工具：`gui_plugin_<pluginName>_<toolName>`
+ *      例：`gui_plugin_config-export_export_profile`
+ *      （2026-12-03 前是 `plugin_<…>`，历史会话里仍是旧形）
  *   2. 原生 MCP server：`mcp__<server>__<tool>`
  *      例：`mcp__memory__memory_search`
+ *   3. 宿主自带工具：`gui_<类型>_<工具>`，只显示名字部分
  */
 export function prettyToolName(name: string): string {
   if (!name) return "工具";
 
-  // 格式 1：plugin_<插件名>_<工具名>
-  // 插件名里可能有 `-`，工具名里可能有 `_` —— 只能按**第一个** `_` 切
-  if (name.startsWith("plugin_")) {
-    const rest = name.slice("plugin_".length);
+  // 格式 1：gui_plugin_<插件名>_<工具名>，及改名前的旧形 plugin_<…>
+  const PLUGIN_PREFIXES = ["gui_plugin_", "plugin_"];
+  const prefix = PLUGIN_PREFIXES.find((p) => name.startsWith(p));
+  if (prefix) {
+    const rest = name.slice(prefix.length);
+    // 插件名里可能有 `-`，工具名里可能有 `_` —— 只能按**第一个** `_` 切
     const i = rest.indexOf("_");
     if (i > 0) {
       const server = rest.slice(0, i);
       const tool = rest.slice(i + 1);
       return server.length + tool.length > 28 ? tool : `${server}: ${tool}`;
     }
+  }
+
+  // 格式 3：宿主的 gui_<类型>_<工具> —— `gui_` 与类型段都是给机器看的，都不显示。
+  // `gui_deliver` 这种没有类型段的，去掉 `gui_` 即可。
+  if (name.startsWith("gui_")) {
+    const rest = name.slice(4);
+    const i = rest.indexOf("_");
+    return i > 0 ? rest.slice(i + 1) : rest;
   }
 
   // 格式 2：mcp__<server>__<tool>

@@ -35,7 +35,7 @@
 ### 1. 按快捷键没反应
 按这个顺序查（**别跳步**）：
 
-1. **进程起来了吗** —— 调 `plugin_list`，看 screenshot 的 processes 里 `screenshot-server` 是不是
+1. **进程起来了吗** —— 调 `gui_plugin_list`，看 screenshot 的 processes 里 `screenshot-server` 是不是
    `running`。若卡在 `starting`，见下面第 3 条。
 2. **工作区绑定了吗** —— 进程声明的是 `startOn: "workspace_bound"`。**没绑定工作区时进程根本不会启动**
    （这是设计，不是故障）。绑定后 GUI 会自动拉起它。
@@ -139,7 +139,7 @@ document 上，**不用改**）；`draggable="false"` + `-webkit-user-drag: none
   进程会跳过它并返回 `failed`，其余照删。
 
 ### 8. AI 调用截屏工具失败
-工具名是 `plugin_screenshot_fullscreen` / `plugin_screenshot_region`（宿主加命名空间
+工具名是 `gui_plugin_screenshot_fullscreen` / `gui_plugin_screenshot_region`（宿主加命名空间
 前缀；插件自己声明的只是短名 `fullscreen` / `region`）。
 
 排查顺序：

@@ -30,8 +30,8 @@
 
 按顺序查：
 
-1. **插件装了吗、启用了吗** → `plugin_list` 看 `computer-use` 在列且 `enabled: true`
-2. **两个依赖装了吗** → `plugin_list` 看 `mouse-keyboard` / `screenshot`
+1. **插件装了吗、启用了吗** → `gui_plugin_list` 看 `computer-use` 在列且 `enabled: true`
+2. **两个依赖装了吗** → `gui_plugin_list` 看 `mouse-keyboard` / `screenshot`
    （依赖没装的话本插件会被拒绝安装，见下）
 3. **链接建了吗** →
    - Windows：`dir %USERPROFILE%\.claude\skills` 看有没有 `computer-use`
@@ -116,6 +116,6 @@ SKILL.md 里写的都是**实测过的**事实（如"锁 10 秒自动续期"、"
 
 ## 相关
 
-- 操作能力本体：`plugin_docs name=mouse-keyboard`
-- 看屏能力本体：`plugin_docs name=screenshot`
+- 操作能力本体：`gui_plugin_docs name=mouse-keyboard`
+- 看屏能力本体：`gui_plugin_docs name=screenshot`
 - 技能链接机制：宿主侧 `sync_plugin_skill_links`（Rust）+ `syncPluginSkillLinks`（前端）

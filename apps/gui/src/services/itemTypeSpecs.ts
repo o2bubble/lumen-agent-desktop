@@ -279,7 +279,7 @@ export function validateContent(
 // ── 生成 MCP 工具描述 ──
 
 /**
- * 从规格表生成 `desktop_create_item` 的类型说明部分。
+ * 从规格表生成 `gui_desktop_create_item` 的类型说明部分。
  *
  * **只给字段名和一句话**，不给样例、不给易错点 —— 那些在
  * `super-desktop` 技能的 `references/item-types.md` 里。
@@ -305,7 +305,7 @@ export function describeTypesForMcp(): string {
   return lines.join("\n");
 }
 
-// ── desktop_create_item 的完整工具描述 ──
+// ── gui_desktop_create_item 的完整工具描述 ──
 
 /**
  * 结构部分由 `describeTypesForMcp()` 生成（和校验同源），

@@ -234,12 +234,12 @@
 ### 3.14 交付卡片
 - **是什么**：AI 改完文件后，会在回复末尾列出这次**创建 / 修改 / 删除**的文件，渲染成可点的卡片。点文本文件进编辑器，点图片 / PDF 直接预览。
 - **怎么用**：无需操作，AI 收尾时自动交付。卡片长期留在会话里，之后想回顾改了什么往上翻即可。
-- **为什么有时它会「被强制」交付一次**：`deliver` 的调用时机原本只写在工具说明里，实测会漏（改完文件直接结束）。GUI 因此在 `~/.claude/settings.json` 注册了一个 **Stop hook**：本轮用过 `Edit`/`Write` 却始终没交付时，拦住会话让 AI 补上。已知盲区：通过终端命令（`rm`、`mv`、`git checkout`）改的文件检测不到。想关掉就删掉 `settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook（下次启动 GUI 会重新安装）。
+- **为什么有时它会「被强制」交付一次**：`gui_deliver` 的调用时机原本只写在工具说明里，实测会漏（改完文件直接结束）。GUI 因此在 `~/.claude/settings.json` 注册了一个 **Stop hook**：本轮用过 `Edit`/`Write` 却始终没交付时，拦住会话让 AI 补上。已知盲区：通过终端命令（`rm`、`mv`、`git checkout`）改的文件检测不到。想关掉就删掉 `settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook（下次启动 GUI 会重新安装）。
 - **来源**：`gui/src/services/deliverSpec.ts`、`gui/src-tauri/hooks/deliver-reminder.py`、`gui/src-tauri/src/settings.rs`（`sync_deliver_hook`）
 
 ### 3.15 交付收尾检查（Stop hook）
 - **是什么**：每轮对话结束前，如果这一轮改过文件却没交付清单，就拦住让 AI 补上。
-- **怎么用**：无需操作，自动运行，只在插了 super-desktop 的会话里生效（纯命令行没有 `deliver` 工具）。要关掉就删 `~/.claude/settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook —— 但下次启动 GUI 会重新装回。提醒**只拦一次**，AI 解释清楚后再结束就放行。
+- **怎么用**：无需操作，自动运行，只在插了 super-desktop 的会话里生效（纯命令行没有 `gui_deliver` 工具）。要关掉就删 `~/.claude/settings.json` 里指向 `deliver-reminder.sh` 的那条 Stop hook —— 但下次启动 GUI 会重新装回。提醒**只拦一次**，AI 解释清楚后再结束就放行。
 - **已知盲区**：通过终端命令（`rm`、`mv`、`git checkout`）改的文件检测不到。
 - **来源**：`gui/src-tauri/hooks/deliver-reminder.py`、`gui/src-tauri/src/settings.rs`（`sync_deliver_hook`）
 
@@ -408,7 +408,7 @@
 
 ### 7.3 关联
 - **是什么**：笔记之间的关联（相关 / 派生 / 冲突 / 支持），显示在编辑区下方「关联 N 篇」，展开可跳转。
-- **怎么用**：**关联由 AI 通过 MCP 工具创建**（`note_associate`）；界面上可查看、点标题跳转。同一关系只需建一次（两端都能看到）。
+- **怎么用**：**关联由 AI 通过 MCP 工具创建**（`gui_note_associate`）；界面上可查看、点标题跳转。同一关系只需建一次（两端都能看到）。
 - **来源**：`gui/src/components/chat/NoteEditor.tsx`、`gui/src/services/mcpBridge.ts`
 
 ### 7.4 发送到聊天 / 桌面
@@ -616,7 +616,7 @@
 
 - 画布上的**图表（chart）块**：**确认** —— 只有 AI 能创建。
   画布右键菜单只提供 添加文本 / 添加表单 / 添加绘图（`SuperDesktopCanvas.tsx` 的 `addItem` 调用），
-  全仓组件里没有创建 `type: "chart"` 的路径；AI 侧经 MCP `desktop_create_item` 可建。
+  全仓组件里没有创建 `type: "chart"` 的路径；AI 侧经 MCP `gui_desktop_create_item` 可建。
 - **超级桌面**设置分类当前是空态「暂无可配置项」——不是缺失，是还没有设置项。
 - **技能**设置分类当前为空。
 - `settings.workDirectory`、`settings.browse`、`settings.switchWorkspace` 三条中文文案存在但**代码里没有任何引用**——工作目录的切换已由「工作区选择器」承担（见 1.2）。

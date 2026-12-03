@@ -1,6 +1,6 @@
 ---
 name: super-desktop
-description: "Practical habits for arranging content on the GUI's Super Desktop canvas — the infinite pan/zoom board where AI places text blocks, tables, charts, diagrams, forms and drawings. Covers: computing non-overlapping positions (items are absolutely positioned, nothing auto-lays-out), measuring how tall a block will render, choosing canvas regions that are actually free, and the coordinate conventions the canvas uses. Triggers when the user asks you to put something on a desktop, build a dashboard/diagram/briefing board, arrange blocks visually, or when an existing desktop needs items added without colliding with what is already there — and as a prerequisite before any multi-item desktop_create_item sequence."
+description: "Practical habits for arranging content on the GUI's Super Desktop canvas — the infinite pan/zoom board where AI places text blocks, tables, charts, diagrams, forms and drawings. Covers: computing non-overlapping positions (items are absolutely positioned, nothing auto-lays-out), measuring how tall a block will render, choosing canvas regions that are actually free, and the coordinate conventions the canvas uses. Triggers when the user asks you to put something on a desktop, build a dashboard/diagram/briefing board, arrange blocks visually, or when an existing desktop needs items added without colliding with what is already there — and as a prerequisite before any multi-item gui_desktop_create_item sequence."
 ---
 
 # 超级桌面排版
@@ -17,12 +17,12 @@ description: "Practical habits for arranging content on the GUI's Super Desktop 
 **不要凭感觉给坐标。** 这是所有排版失败的头号来源。
 
 ```
-① 看：desktop_summary —— 现有 item 的 id / 位置 / 尺寸 / 类型
+① 看：gui_desktop_summary —— 现有 item 的 id / 位置 / 尺寸 / 类型
 ② 算：用脚本算出空格在哪（别心算）
-③ 放：desktop_create_item
+③ 放：gui_desktop_create_item
 ```
 
-`desktop_summary` 返回的是**当前真实状态**。不要用几轮之前的记忆去推 ——
+`gui_desktop_summary` 返回的是**当前真实状态**。不要用几轮之前的记忆去推 ——
 用户可能自己拖过、删过。
 
 ---
@@ -65,7 +65,7 @@ python scripts/layout.py overlaps --items items.json --x 100 --y 200 --w 520 --h
 python scripts/layout.py arrange --items items.json --sizes '[["520","360"],["520","360"]]'
 ```
 
-`items.json` 直接用 `desktop_summary` 的输出。
+`items.json` 直接用 `gui_desktop_summary` 的输出。
 
 **为什么必须用脚本**：矩形重叠检测看着简单，实际要考虑间距、
 要考虑「放得下」而不是「勉强塞进去」。心算几次就会出错，
@@ -116,7 +116,7 @@ drawing 是一堆绝对坐标的线条 —— 改一个字要重算全图。
 
 ## 六、更新而不是重建
 
-改内容用 `desktop_update_item`，**不要删了重建** ——
+改内容用 `gui_desktop_update_item`，**不要删了重建** ——
 重建会丢位置、丢用户的调整。
 
 对 table：`partial.content` 要给**完整表格**（不是 diff）。
@@ -127,7 +127,7 @@ drawing 是一堆绝对坐标的线条 —— 改一个字要重算全图。
 
 | 现象 | 原因 |
 |---|---|
-| item 叠在一起 | 没用 `desktop_summary` 就给了坐标 |
+| item 叠在一起 | 没用 `gui_desktop_summary` 就给了坐标 |
 | 报错 "Missing required field" | content 缺必填字段，错误信息里有正确样例 |
 | 报错 "Field X should be array" | 字段类型不对，按样例改 |
 | Mermaid 渲染不出来 | 代码里语法错，先在 skill 里核对写法 |

@@ -97,9 +97,9 @@ The `@ref{...}` syntax is the GUI's universal resource locator. Users send refer
 @ref{desktop-item:form/<uuid>}
 ```
 
-**When user sends this**: Call `desktop_get_items` MCP tool to read the block content, then act on it. Pass the item's raw id (the part **after** the leading `<type>/` — the item id is a bare UUID with no `/`). The tool also tolerates the full `type/<uuid>` form (it strips the leading type segment automatically), so either works.
+**When user sends this**: Call `gui_desktop_get_items` MCP tool to read the block content, then act on it. Pass the item's raw id (the part **after** the leading `<type>/` — the item id is a bare UUID with no `/`). The tool also tolerates the full `type/<uuid>` form (it strips the leading type segment automatically), so either works.
 
-**Action**: Activates the Super Desktop panel, focuses and pans to the target item (blue glow animation 3s pulse). The item UUID comes from `desktop_get_items` MCP tool output.
+**Action**: Activates the Super Desktop panel, focuses and pans to the target item (blue glow animation 3s pulse). The item UUID comes from `gui_desktop_get_items` MCP tool output.
 
 Content types in path: `text`, `table`, `chart`, `graphic`, `ref`, `filegroup`, `image`, `form`, `drawing`.
 
@@ -112,9 +112,9 @@ Content types in path: `text`, `table`, `chart`, `graphic`, `ref`, `filegroup`, 
 @ref{note:abc123|Rust ownership notes}
 ```
 
-**When user sends this**: Call `note_get` MCP tool with the ID to read the full note content.
+**When user sends this**: Call `gui_note_get` MCP tool with the ID to read the full note content.
 
-**Action**: Activates the Notes panel and loads the specified note. The note ID comes from `note_list` or `note_create` MCP tool output.
+**Action**: Activates the Notes panel and loads the specified note. The note ID comes from `gui_note_list` or `gui_note_create` MCP tool output.
 
 **To read/write notes**: Use the `note_*` MCP tools (9 tools: create, update, delete, get, list, search, associate, tags, normalize_tags). Notes are user-level and shared across workspaces. **Read/write notes ONLY through these MCP tools — never open the notes database file directly** (the GUI holds it open).
 
@@ -136,7 +136,7 @@ When a user sends a message containing `@ref{file:src/main.ts}`, the link appear
 
 1. Parse the reference from the user's text
 2. Use `Read` tool to get file content
-3. Use `desktop_get_items` MCP tool to read desktop item content
+3. Use `gui_desktop_get_items` MCP tool to read desktop item content
 4. Act on the referenced resource
 
 ## Implementation

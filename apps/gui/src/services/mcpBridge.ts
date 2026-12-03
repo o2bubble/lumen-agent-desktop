@@ -87,11 +87,20 @@ async function handleMcpRequest(req: McpRequest): Promise<void> {
     // 所以无条件 await 即可 —— durability 语义归属 store，调用点零判断。
     await forceSaveDesktop();
 
-    // Notify NotesPanel if a note was mutated. note_create is two-phase: the
+    // Notify NotesPanel if a note was mutated. gui_note_create is two-phase: the
     // pre-check returns conflict_detected having written nothing, so emitting
     // there would make the panel reload its list for no reason.
-    const NOTE_MUTATIONS = new Set(["note_create","note_update","note_delete","note_associate","note_disassociate","note_normalize_tags","note_apply_tag_mapping"]);
-    const notePhaseWroteNothing = toolName === "note_create" &&
+    // 只列**本 server 暴露过的** MCP 工具。`note_disassociate` /
+    // `note_apply_tag_mapping` 是 Tauri command 名，从来不是 MCP 工具，
+    // 放在这里永远不会命中 —— 已删除。
+    const NOTE_MUTATIONS = new Set([
+      "gui_note_create",
+      "gui_note_update",
+      "gui_note_delete",
+      "gui_note_associate",
+      "gui_note_normalize_tags",
+    ]);
+    const notePhaseWroteNothing = toolName === "gui_note_create" &&
       typeof result === "object" && result !== null &&
       ["conflict_detected", "skipped", "rejected"].includes((result as { status?: string }).status ?? "");
     if (NOTE_MUTATIONS.has(toolName) && !notePhaseWroteNothing) windowBus.emit(Events.NOTES_CHANGED, {});
@@ -279,7 +288,7 @@ export function buildToolContent(result: unknown, isImageTool: boolean): { conte
  *
  * 早先这里写成 `const result = await invoke("run_cli_print", { prompt })` 直接用
  * 返回值 —— 两个错误叠在一起：缺必填的 `workDir`（invoke 直接报错），且即便补上，
- * 拿到的也只是 request_id 而非输出。表现即 `note_normalize_tags` 必现失败
+ * 拿到的也只是 request_id 而非输出。表现即 `gui_note_normalize_tags` 必现失败
  * （"missing required key workDir"）。
  *
  * @param wantKey 期望的顶层键名；缺失即报错（防模型返回别的 JSON 结构时静默拿到空对象）
@@ -377,40 +386,40 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       // 后面 push 插件工具（宽类型）就会报"缺少属性"。
       const base: { tools: McpToolDef[] } = {
         tools: [
-          { name: "desktop_summary", description: "Get lightweight summary of all desktops and items (no content payloads)", inputSchema: { type: "object", properties: { viewportW: { type: "number" }, viewportH: { type: "number" } } } },
-          { name: "desktop_get_items", description: "Get full content of specific items by ID", inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
-          { name: "desktop_search", description: "Search items by keyword (label + content text)", inputSchema: { type: "object", properties: { query: { type: "string" }, desktopId: { type: "string" } }, required: ["query"] } },
-          { name: "desktop_list", description: "List all desktops", inputSchema: { type: "object", properties: {} } },
-          { name: "desktop_create", description: "Create a new desktop", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
-          { name: "desktop_delete", description: "Delete a desktop by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-          { name: "desktop_create_item", description: describeCreateItemTool(), inputSchema: { type: "object", properties: { desktopId: { type: "string" }, type: { type: "string", enum: allAcceptedTypeNames() }, label: { type: "string" }, x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" }, content: { type: "object" } }, required: ["desktopId", "type", "label"] } },
-          { name: "desktop_update_item", description: "Update an item's properties (e.g. partial.content.mermaid to change a Mermaid graphic's code; for tables: partial.content={...full table content} — cellStyles/formats/columns.children 语法见 desktop_create_item 的 table 说明)", inputSchema: { type: "object", properties: { itemId: { type: "string" }, partial: { type: "object" } }, required: ["itemId"] } },
-          { name: "desktop_delete_items", description: "Delete items by ID", inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
-          { name: "desktop_move_item", description: "Move an item to new canvas coordinates", inputSchema: { type: "object", properties: { itemId: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, required: ["itemId", "x", "y"] } },
-          { name: "desktop_resize_item", description: "Resize an item", inputSchema: { type: "object", properties: { itemId: { type: "string" }, width: { type: "number" }, height: { type: "number" } }, required: ["itemId", "width", "height"] } },
-          { name: "desktop_connect", description: "Create a connection between two item anchors", inputSchema: { type: "object", properties: { desktopId: { type: "string" }, from: { type: "object" }, to: { type: "object" }, label: { type: "string" } }, required: ["desktopId", "from", "to"] } },
-          { name: "desktop_disconnect", description: "Remove a connection by ID", inputSchema: { type: "object", properties: { connectionId: { type: "string" } }, required: ["connectionId"] } },
-          { name: "desktop_undo", description: "Undo the last operation on a desktop", inputSchema: { type: "object", properties: { desktopId: { type: "string" } }, required: ["desktopId"] } },
-          { name: "desktop_redo", description: "Redo the last undone operation", inputSchema: { type: "object", properties: { desktopId: { type: "string" } }, required: ["desktopId"] } },
+          { name: "gui_desktop_summary", description: "Get lightweight summary of all desktops and items (no content payloads)", inputSchema: { type: "object", properties: { viewportW: { type: "number" }, viewportH: { type: "number" } } } },
+          { name: "gui_desktop_get_items", description: "Get full content of specific items by ID", inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
+          { name: "gui_desktop_search", description: "Search items by keyword (label + content text)", inputSchema: { type: "object", properties: { query: { type: "string" }, desktopId: { type: "string" } }, required: ["query"] } },
+          { name: "gui_desktop_list", description: "List all desktops", inputSchema: { type: "object", properties: {} } },
+          { name: "gui_desktop_create", description: "Create a new desktop", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+          { name: "gui_desktop_delete", description: "Delete a desktop by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+          { name: "gui_desktop_create_item", description: describeCreateItemTool(), inputSchema: { type: "object", properties: { desktopId: { type: "string" }, type: { type: "string", enum: allAcceptedTypeNames() }, label: { type: "string" }, x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" }, content: { type: "object" } }, required: ["desktopId", "type", "label"] } },
+          { name: "gui_desktop_update_item", description: "Update an item's properties (e.g. partial.content.mermaid to change a Mermaid graphic's code; for tables: partial.content={...full table content} — cellStyles/formats/columns.children 语法见 gui_desktop_create_item 的 table 说明)", inputSchema: { type: "object", properties: { itemId: { type: "string" }, partial: { type: "object" } }, required: ["itemId"] } },
+          { name: "gui_desktop_delete_items", description: "Delete items by ID", inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
+          { name: "gui_desktop_move_item", description: "Move an item to new canvas coordinates", inputSchema: { type: "object", properties: { itemId: { type: "string" }, x: { type: "number" }, y: { type: "number" } }, required: ["itemId", "x", "y"] } },
+          { name: "gui_desktop_resize_item", description: "Resize an item", inputSchema: { type: "object", properties: { itemId: { type: "string" }, width: { type: "number" }, height: { type: "number" } }, required: ["itemId", "width", "height"] } },
+          { name: "gui_desktop_connect", description: "Create a connection between two item anchors", inputSchema: { type: "object", properties: { desktopId: { type: "string" }, from: { type: "object" }, to: { type: "object" }, label: { type: "string" } }, required: ["desktopId", "from", "to"] } },
+          { name: "gui_desktop_disconnect", description: "Remove a connection by ID", inputSchema: { type: "object", properties: { connectionId: { type: "string" } }, required: ["connectionId"] } },
+          { name: "gui_desktop_undo", description: "Undo the last operation on a desktop", inputSchema: { type: "object", properties: { desktopId: { type: "string" } }, required: ["desktopId"] } },
+          { name: "gui_desktop_redo", description: "Redo the last undone operation", inputSchema: { type: "object", properties: { desktopId: { type: "string" } }, required: ["desktopId"] } },
           // ── Notes tools ──
-          { name: "note_create", description: "Create a note (two-phase). WITHOUT `action`: the server checks for similar notes and either stores directly ({status:'stored'}) or returns {status:'conflict_detected', candidates:[...]} WITHOUT persisting — then re-call with action=store|update|merge|skip plus target_ids/merged_content. Ignoring a conflict_detected response leaves the note unstored. Scope: global (default), domain:<name>, or project:<name>.", inputSchema: { type: "object", properties: { title: { type: "string" }, content: { type: "string" }, scope: { type: "string" }, tags: { type: "array", items: { type: "string" } }, action: { type: "string", enum: ["store", "update", "merge", "skip"], description: "Decision action, used to resolve a conflict_detected response. store=create anyway; update=overwrite target; merge=fold targets into the first and delete the rest; skip=nothing persisted" }, target_ids: { type: "array", items: { type: "string" }, description: "Target note ids for update/merge (required for both)" }, merged_content: { type: "string", description: "Content for update/merge; defaults to `content`" } }, required: ["title", "content"] } },
-          { name: "note_update", description: "Update a note. Only provided fields are changed. tags replaces all tags.", inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, content: { type: "string" }, scope: { type: "string" }, tags: { type: "array", items: { type: "string" } } }, required: ["id"] } },
-          { name: "note_delete", description: "Delete a note by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-          { name: "note_get", description: "Get full note content + tags + associations", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-          { name: "note_list", description: "List notes, optionally filtered by scope or tag", inputSchema: { type: "object", properties: { scope: { type: "string" }, tag: { type: "string" }, limit: { type: "number" } } } },
-          { name: "note_search", description: "Search notes by text (FTS5 + jieba word segmentation, BM25-ranked). Chinese queries match sub-words, so shorter distinctive terms work well; synonyms spread across separate calls are more effective than one long phrase. Each result carries `strategy` ('fts' or 'like') reporting which retrieval path ran. scope narrows to a scope, or a prefix when it ends with '*'.", inputSchema: { type: "object", properties: { query: { type: "string" }, scope: { type: "string" }, limit: { type: "number" } }, required: ["query"] } },
-          { name: "note_associate", description: "Link two notes. related_to / contradicts / supports are symmetric and derived_from is directed (source was learned from target). A single edge is already visible from both endpoints — do NOT create the mirror edge by swapping source/target, that renders the relation twice.", inputSchema: { type: "object", properties: { source_id: { type: "string" }, target_id: { type: "string" }, weight: { type: "number" }, type: { type: "string", enum: ["related_to","derived_from","contradicts","supports"] } }, required: ["source_id", "target_id"] } },
-          { name: "note_tags", description: "List all tags with usage counts", inputSchema: { type: "object", properties: { scope: { type: "string" } } } },
-          { name: "note_normalize_tags", description: "Normalize tags by grouping similar ones via LLM. Returns mapping of old→canonical tags.", inputSchema: { type: "object", properties: { dry_run: { type: "boolean" } } } },
+          { name: "gui_note_create", description: "Create a note (two-phase). WITHOUT `action`: the server checks for similar notes and either stores directly ({status:'stored'}) or returns {status:'conflict_detected', candidates:[...]} WITHOUT persisting — then re-call with action=store|update|merge|skip plus target_ids/merged_content. Ignoring a conflict_detected response leaves the note unstored. Scope: global (default), domain:<name>, or project:<name>.", inputSchema: { type: "object", properties: { title: { type: "string" }, content: { type: "string" }, scope: { type: "string" }, tags: { type: "array", items: { type: "string" } }, action: { type: "string", enum: ["store", "update", "merge", "skip"], description: "Decision action, used to resolve a conflict_detected response. store=create anyway; update=overwrite target; merge=fold targets into the first and delete the rest; skip=nothing persisted" }, target_ids: { type: "array", items: { type: "string" }, description: "Target note ids for update/merge (required for both)" }, merged_content: { type: "string", description: "Content for update/merge; defaults to `content`" } }, required: ["title", "content"] } },
+          { name: "gui_note_update", description: "Update a note. Only provided fields are changed. tags replaces all tags.", inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, content: { type: "string" }, scope: { type: "string" }, tags: { type: "array", items: { type: "string" } } }, required: ["id"] } },
+          { name: "gui_note_delete", description: "Delete a note by ID", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+          { name: "gui_note_get", description: "Get full note content + tags + associations", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+          { name: "gui_note_list", description: "List notes, optionally filtered by scope or tag", inputSchema: { type: "object", properties: { scope: { type: "string" }, tag: { type: "string" }, limit: { type: "number" } } } },
+          { name: "gui_note_search", description: "Search notes by text (FTS5 + jieba word segmentation, BM25-ranked). Chinese queries match sub-words, so shorter distinctive terms work well; synonyms spread across separate calls are more effective than one long phrase. Each result carries `strategy` ('fts' or 'like') reporting which retrieval path ran. scope narrows to a scope, or a prefix when it ends with '*'.", inputSchema: { type: "object", properties: { query: { type: "string" }, scope: { type: "string" }, limit: { type: "number" } }, required: ["query"] } },
+          { name: "gui_note_associate", description: "Link two notes. related_to / contradicts / supports are symmetric and derived_from is directed (source was learned from target). A single edge is already visible from both endpoints — do NOT create the mirror edge by swapping source/target, that renders the relation twice.", inputSchema: { type: "object", properties: { source_id: { type: "string" }, target_id: { type: "string" }, weight: { type: "number" }, type: { type: "string", enum: ["related_to","derived_from","contradicts","supports"] } }, required: ["source_id", "target_id"] } },
+          { name: "gui_note_tags", description: "List all tags with usage counts", inputSchema: { type: "object", properties: { scope: { type: "string" } } } },
+          { name: "gui_note_normalize_tags", description: "Normalize tags by grouping similar ones via LLM. Returns mapping of old→canonical tags.", inputSchema: { type: "object", properties: { dry_run: { type: "boolean" } } } },
           // ── Plugin tools ──
-          { name: "plugin_list", description: "List installed GUI plugins: name + enabled/disabled + manifest summary (panels/commands/events/processes counts + category/dependencies/installType). Use to check what is installed before debugging.", inputSchema: { type: "object", properties: {} } },
-          { name: "plugin_get", description: "Get one plugin's full plugin.json manifest (parsed JSON) by pluginName.", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
-          { name: "plugin_docs", description: "Plugin documentation for AI. Without 'name': plugin system guide (directory layout, plugin.json schema, lifecycle, troubleshooting checklist) — call before writing or debugging plugins. With 'name': that plugin's AI_NOTES.md (author-written, plugin-specific failure modes / log locations / diagnostics), falling back to the general guide when unavailable.", inputSchema: { type: "object", properties: { name: { type: "string", description: "Optional pluginName — return that plugin's AI_NOTES.md troubleshooting doc" } } } },
-          { name: "plugin_install", description: "Install a GUI plugin from the marketplace by slug (downloads zip, extracts, rescans — panels/commands become live). Only for standard plugins; ai-guided plugins have no runtime — read their docs and perform the guided steps yourself instead. Returns {installed, pluginName} or dependency error.", inputSchema: { type: "object", properties: { slug: { type: "string" } }, required: ["slug"] } },
-          { name: "plugin_uninstall", description: "Uninstall a GUI plugin by pluginName. DANGEROUS — only call with confirm:true AFTER the user explicitly agreed in conversation. Refused when other installed plugins depend on it (uninstall them first). Kills the plugin's processes and deletes its directory (for ai-guided runtime plugins this also removes the downloaded runtime). ai-guided plugins: follow their uninstall guidance instead when applicable.", inputSchema: { type: "object", properties: { name: { type: "string" }, confirm: { type: "boolean" } }, required: ["name", "confirm"] } },
-          { name: "plugin_set_status", description: "Report an AI-verified environment status for an ai-guided plugin (e.g. after manually installing a runtime per its AI_NOTES guidance). status: ready | not_ready | error. In-memory only (cleared on GUI restart — re-verify then). Reference info for later debugging: plugin_list/plugin_get expose it as aiStatus; the GUI does not act on it.", inputSchema: { type: "object", properties: { name: { type: "string" }, status: { type: "string", enum: ["ready", "not_ready", "error"] }, detail: { type: "object", description: "Optional free-form details: version, verify command output, error reason, etc." } }, required: ["name", "status"] } },
-          { name: "app_relaunch", description: "Restart the GUI application (spawns a fresh instance, then exits — the current AI session ends with it). DANGEROUS: only call with confirm:true AFTER the user explicitly agreed in conversation. Use as the LAST step of an installation flow (e.g. after an ai-guided plugin registered an MCP server that needs a session reload). All unsaved session state is preserved on disk by the backend; the new instance starts fresh.", inputSchema: { type: "object", properties: { confirm: { type: "boolean" } }, required: ["confirm"] } },
-          { name: "chat_send_command", description: "Pre-fill a command or prompt (e.g. a slash command like '/mcp-refresh') into the chat input box for the user to review and send with one keystroke — the user stays in control (this is the confirmation itself: nothing is sent automatically). Use when a GUI-side action needs the user to trigger a slash command but you want to spare them typing it. The text is placed at the start of the input box and highlighted by focus; tell the user to press Enter to send.", inputSchema: { type: "object", properties: { text: { type: "string", description: "Command/prompt text to pre-fill (e.g. '/mcp-refresh')" } }, required: ["text"] } },
+          { name: "gui_plugin_list", description: "List installed GUI plugins: name + enabled/disabled + manifest summary (panels/commands/events/processes counts + category/dependencies/installType). Use to check what is installed before debugging.", inputSchema: { type: "object", properties: {} } },
+          { name: "gui_plugin_get", description: "Get one plugin's full plugin.json manifest (parsed JSON) by pluginName.", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+          { name: "gui_plugin_docs", description: "Plugin documentation for AI. Without 'name': plugin system guide (directory layout, plugin.json schema, lifecycle, troubleshooting checklist) — call before writing or debugging plugins. With 'name': that plugin's AI_NOTES.md (author-written, plugin-specific failure modes / log locations / diagnostics), falling back to the general guide when unavailable.", inputSchema: { type: "object", properties: { name: { type: "string", description: "Optional pluginName — return that plugin's AI_NOTES.md troubleshooting doc" } } } },
+          { name: "gui_plugin_install", description: "Install a GUI plugin from the marketplace by slug (downloads zip, extracts, rescans — panels/commands become live). Only for standard plugins; ai-guided plugins have no runtime — read their docs and perform the guided steps yourself instead. Returns {installed, pluginName} or dependency error.", inputSchema: { type: "object", properties: { slug: { type: "string" } }, required: ["slug"] } },
+          { name: "gui_plugin_uninstall", description: "Uninstall a GUI plugin by pluginName. DANGEROUS — only call with confirm:true AFTER the user explicitly agreed in conversation. Refused when other installed plugins depend on it (uninstall them first). Kills the plugin's processes and deletes its directory (for ai-guided runtime plugins this also removes the downloaded runtime). ai-guided plugins: follow their uninstall guidance instead when applicable.", inputSchema: { type: "object", properties: { name: { type: "string" }, confirm: { type: "boolean" } }, required: ["name", "confirm"] } },
+          { name: "gui_plugin_set_status", description: "Report an AI-verified environment status for an ai-guided plugin (e.g. after manually installing a runtime per its AI_NOTES guidance). status: ready | not_ready | error. In-memory only (cleared on GUI restart — re-verify then). Reference info for later debugging: gui_plugin_list/gui_plugin_get expose it as aiStatus; the GUI does not act on it.", inputSchema: { type: "object", properties: { name: { type: "string" }, status: { type: "string", enum: ["ready", "not_ready", "error"] }, detail: { type: "object", description: "Optional free-form details: version, verify command output, error reason, etc." } }, required: ["name", "status"] } },
+          { name: "gui_app_relaunch", description: "Restart the GUI application (spawns a fresh instance, then exits — the current AI session ends with it). DANGEROUS: only call with confirm:true AFTER the user explicitly agreed in conversation. Use as the LAST step of an installation flow (e.g. after an ai-guided plugin registered an MCP server that needs a session reload). All unsaved session state is preserved on disk by the backend; the new instance starts fresh.", inputSchema: { type: "object", properties: { confirm: { type: "boolean" } }, required: ["confirm"] } },
+          { name: "gui_chat_send_command", description: "Pre-fill a command or prompt (e.g. a slash command like '/mcp-refresh') into the chat input box for the user to review and send with one keystroke — the user stays in control (this is the confirmation itself: nothing is sent automatically). Use when a GUI-side action needs the user to trigger a slash command but you want to spare them typing it. The text is placed at the start of the input box and highlighted by focus; tell the user to press Enter to send.", inputSchema: { type: "object", properties: { text: { type: "string", description: "Command/prompt text to pre-fill (e.g. '/mcp-refresh')" } }, required: ["text"] } },
           // ── 交付 ──
           // 卡片完全由 chat 侧按 tool.input 渲染，本工具只负责"验一遍 + 回一句
           // 确认"。`_meta` 让工具不被 tool-search 延迟加载（见 deliverSpec 注释）。
@@ -419,7 +428,7 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       };
 
       // ── 插件贡献的工具（contributes.mcpTools）──
-      // 工具名已由 collectPluginMcpTools 加上 `plugin_<插件名>_` 前缀，插件**结构上**
+      // 工具名已由 collectPluginMcpTools 加上 `gui_plugin_<插件名>_` 前缀，插件**结构上**
       // 无法覆盖上面任何一个宿主工具。描述里标注来源，便于 AI 与用户辨别出处。
       for (const t of await getPluginTools()) {
         base.tools.push({
@@ -451,13 +460,13 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       };
     }
 
-    case "desktop_summary":
+    case "gui_desktop_summary":
       return computeDesktopSummary({
         viewportW: params.viewportW as number | undefined,
         viewportH: params.viewportH as number | undefined,
       });
 
-    case "desktop_get_items":
+    case "gui_desktop_get_items":
       // 容忍 @ref 的 `type/<uuid>` 路径形式(剥掉首段)：item id 是裸 UUID 无 "/"，
       // 传 `text/<uuid>` 也正确解析, 避免"用 UUID 查不到内容"的坑。
       return getDesktopItems((params.ids as string[]).map((id) => {
@@ -465,23 +474,23 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
         return i > 0 ? id.slice(i + 1) : id;
       }));
 
-    case "desktop_search":
+    case "gui_desktop_search":
       return searchItems(params.query as string, params.desktopId as string | undefined);
 
-    case "desktop_list":
+    case "gui_desktop_list":
       return getDesktops();
 
     // ── Mutation tools ──
 
-    case "desktop_create":
+    case "gui_desktop_create":
       return createDesktop(params.name as string);
 
-    case "desktop_delete": {
+    case "gui_desktop_delete": {
       deleteDesktop(params.id as string);
       return { success: true };
     }
 
-    case "desktop_create_item": {
+    case "gui_desktop_create_item": {
       const dId = params.desktopId as string;
       // 契约与校验都来自 itemTypeSpecs —— 以前这里是一串 `itemType === ... ? ...`
       // 三元链，别名对不上就静默降级成 text（filegroup 就是这么坏的）。
@@ -501,7 +510,7 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       });
     }
 
-    case "desktop_update_item": {
+    case "gui_desktop_update_item": {
       const partial = { ...(params.partial as any) };
       // Merge content shallowly so the type discriminator survives
       if (partial.content && typeof partial.content === "object") {
@@ -520,24 +529,24 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       return { success: true };
     }
 
-    case "desktop_delete_items": {
+    case "gui_desktop_delete_items": {
       for (const id of params.ids as string[]) {
         removeItem(id);
       }
       return { success: true };
     }
 
-    case "desktop_move_item": {
+    case "gui_desktop_move_item": {
       moveItem(params.itemId as string, params.x as number, params.y as number);
       return { success: true };
     }
 
-    case "desktop_resize_item": {
+    case "gui_desktop_resize_item": {
       resizeItem(params.itemId as string, params.width as number, params.height as number);
       return { success: true };
     }
 
-    case "desktop_connect": {
+    case "gui_desktop_connect": {
       return addConnection(params.desktopId as string, {
         from: params.from as any,
         to: params.to as any,
@@ -545,23 +554,23 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
       });
     }
 
-    case "desktop_disconnect": {
+    case "gui_desktop_disconnect": {
       removeConnection(params.connectionId as string);
       return { success: true };
     }
 
-    case "desktop_undo": {
+    case "gui_desktop_undo": {
       return undoHistory(params.desktopId as string);
     }
 
-    case "desktop_redo": {
+    case "gui_desktop_redo": {
       return redoHistory(params.desktopId as string);
     }
 
     // ── Notes tools ──
 
-    case "note_create":
-      return invoke("note_create", { input: {
+    case "gui_note_create":
+      return invoke("gui_note_create", { input: {
         title: params.title as string,
         content: params.content as string,
         scope: (params.scope as string) || "global",
@@ -571,8 +580,8 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
         merged_content: params.merged_content as string | undefined,
       }});
 
-    case "note_update":
-      return invoke("note_update", {
+    case "gui_note_update":
+      return invoke("gui_note_update", {
         id: params.id as string,
         input: {
           title: params.title,
@@ -582,28 +591,28 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
         },
       });
 
-    case "note_delete":
-      return invoke("note_delete", { id: params.id as string });
+    case "gui_note_delete":
+      return invoke("gui_note_delete", { id: params.id as string });
 
-    case "note_get":
-      return invoke("note_get", { id: params.id as string });
+    case "gui_note_get":
+      return invoke("gui_note_get", { id: params.id as string });
 
-    case "note_list":
-      return invoke("note_list", {
+    case "gui_note_list":
+      return invoke("gui_note_list", {
         scope: params.scope || undefined,
         tag: params.tag || undefined,
         limit: (params.limit as number) || undefined,
       });
 
-    case "note_search":
-      return invoke("note_search", {
+    case "gui_note_search":
+      return invoke("gui_note_search", {
         query: params.query as string,
         scope: params.scope || undefined,
         limit: (params.limit as number) || undefined,
       });
 
-    case "note_associate":
-      return invoke("note_associate", { input: {
+    case "gui_note_associate":
+      return invoke("gui_note_associate", { input: {
         source_id: params.source_id as string,
         target_id: params.target_id as string,
         weight: (params.weight as number) ?? 0.5,
@@ -611,10 +620,10 @@ async function dispatchTool(name: string, params: Record<string, unknown>): Prom
         bidirectional: !!(params.bidirectional),
       }});
 
-    case "note_tags":
-      return invoke("note_tags", { scope: params.scope || undefined });
+    case "gui_note_tags":
+      return invoke("gui_note_tags", { scope: params.scope || undefined });
 
-    case "note_normalize_tags": {
+    case "gui_note_normalize_tags": {
       const dryRun = !!(params.dry_run);
       const tagNames: string[] = await invoke("note_get_all_tag_names");
       if (tagNames.length === 0) return { mappings: {}, merged_count: 0, dry_run: dryRun };
@@ -647,7 +656,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
 
     // ── Plugin tools ──
 
-    case "plugin_list": {
+    case "gui_plugin_list": {
       const { getInstalledPluginEntries: getInstalledPlugins } = await import("./pluginRegistry");
       const { getSettings } = await import("../stores/settingsStore");
       const disabled = new Set(getSettings().disabledPlugins ?? []);
@@ -682,7 +691,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       return { plugins: out };
     }
 
-    case "plugin_get": {
+    case "gui_plugin_get": {
       const { getInstalledPluginEntries: getInstalledPlugins } = await import("./pluginRegistry");
       const { getSettings } = await import("../stores/settingsStore");
       const { getPluginProcesses } = await import("./pluginProcessBridge");
@@ -713,7 +722,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       };
     }
 
-    case "plugin_docs": {
+    case "gui_plugin_docs": {
       // 无 name → 内置通用指南。有 name → 插件专属 AI_NOTES.md 三级回退：
       // 本地已装目录 → 市场 server（ai_notes 透传字段）→ 提示无专属文档 + 通用指南兜底。
       const name = params.name as string | undefined;
@@ -747,7 +756,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
     // **搬迁到插件侧**（contributes.mcpTools + 插件进程的 /__mcp 端点）。宿主的
     // `callPluginMcpTool` 会处理转发、进程未运行时给出明确错误 —— 与其它插件一致。
 
-    case "plugin_install": {
+    case "gui_plugin_install": {
       const slug = params.slug as string;
       if (!slug) throw new Error("slug is required");
       const { skillMarketplace } = await import("./skillMarketplace");
@@ -764,14 +773,14 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
         if (chk.missing.length > 0) {
           throw new Error(
             `Missing dependencies: ${chk.missing.join(", ")}. ` +
-            `Install them first (plugin_install slug=<each>).`,
+            `Install them first (gui_plugin_install slug=<each>).`,
           );
         }
         if (chk.notReady.length > 0) {
           const detailLines = chk.notReady.map((x) => `${x.name}: ${x.reason}`).join("; ");
           throw new Error(
             `Dependencies installed but NOT READY: ${detailLines}. ` +
-            `Finish their environment setup first (plugin_docs name=<dep> for the guided steps), ` +
+            `Finish their environment setup first (gui_plugin_docs name=<dep> for the guided steps), ` +
             `then retry. (Installing this plugin now would produce a plugin that cannot run.)`,
           );
         }
@@ -790,7 +799,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       return { installed: true, pluginName };
     }
 
-    case "plugin_uninstall": {
+    case "gui_plugin_uninstall": {
       const pluginName = params.name as string;
       const confirm = params.confirm === true;
       if (!pluginName) throw new Error("name is required");
@@ -804,7 +813,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       addStatusMessage(`Plugin uninstalled: ${pluginName}`, "success");
       // ⚠️ **不在这里弹重启确认** —— 重启是破坏性操作（会中断当前 AI 会话），
       // 必须由**用户**决定。AI 代卸路径把它作为**结果字段**回给 AI，
-      // 由 AI 在对话里询问用户（与 app_relaunch 的 confirm 门同一原则）。
+      // 由 AI 在对话里询问用户（与 gui_app_relaunch 的 confirm 门同一原则）。
       return {
         uninstalled: true,
         pluginName,
@@ -812,7 +821,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
           ? {
               needsRestart: true,
               note: "该插件声明卸载后需重启本应用才完全生效。请询问用户是否现在重启；" +
-                    "用户同意后再调用 app_relaunch（带 confirm:true）。",
+                    "用户同意后再调用 gui_app_relaunch（带 confirm:true）。",
             }
           : {}),
         ...(result?.hookWarning
@@ -821,7 +830,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       };
     }
 
-    case "plugin_set_status": {
+    case "gui_plugin_set_status": {
       const pluginName = params.name as string;
       const status = params.status as "ready" | "not_ready" | "error";
       const detail = params.detail as Record<string, unknown> | undefined;
@@ -830,14 +839,14 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       const { getInstalledPluginEntries } = await import("./pluginRegistry");
       const installed = await getInstalledPluginEntries();
       if (!installed.has(pluginName)) {
-        throw new Error(`Plugin not found: ${pluginName}. Check plugin_list for installed names.`);
+        throw new Error(`Plugin not found: ${pluginName}. Check gui_plugin_list for installed names.`);
       }
       const { setPluginAiStatus } = await import("./pluginStatusStore");
       setPluginAiStatus(pluginName, status, detail);
       return { reported: true, pluginName, status };
     }
 
-    case "app_relaunch": {
+    case "gui_app_relaunch": {
       // 危险操作门: AI 必须在对话里得到用户明确同意后才能传 confirm:true。
       // 调用即终止本进程（含本 AI 会话）——响应必须先于 relaunch 发出。
       // Rust 侧 spawn 新实例 → 800ms → exit(0); 本函数 return 后由
@@ -849,12 +858,12 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
       const result = { relaunching: true, note: "GUI is restarting now. The current session ends here — the new instance will pick up fresh MCP config from ~/.claude.json." };
       // 延迟执行: 让 respond() 先把工具结果送达 AI（写回 HTTP 响应）, 再退进程。
       setTimeout(() => {
-        invoke("app_relaunch").catch((e) => console.error("[mcpBridge] relaunch failed:", e));
+        invoke("gui_app_relaunch").catch((e) => console.error("[mcpBridge] relaunch failed:", e));
       }, 500);
       return result;
     }
 
-    case "chat_send_command": {
+    case "gui_chat_send_command": {
       // 把命令/提示词预填进聊天输入框, 用户审阅后一键发送——确认门就是发送本身,
       // 不自动发。复用 CHAT_INSERT_TEXT 通路（命令面板/划词发送同源）。
       const text = params.text as string;
@@ -864,7 +873,7 @@ Only include tags that need to be renamed. Tags that are already canonical shoul
     }
 
     default: {
-      // 不是宿主工具 → 可能是插件贡献的（名形如 `plugin_<插件名>_<工具>`）。
+      // 不是宿主工具 → 可能是插件贡献的（名形如 `gui_plugin_<插件名>_<工具>`）。
       // 现算一次工具表（不缓存）：插件可能刚装上，缓存会让新工具"看不见"。
       const t = (await getPluginTools()).find((x) => x.fullName === name);
       if (t) return await callPluginMcpTool(t, params);

@@ -9,8 +9,8 @@ description: "READ THIS BEFORE DRIVING THE DESKTOP — practical, hard-won habit
 
 | 能力 | 工具 | 说明 |
 |---|---|---|
-| **看** | `plugin_screenshot_fullscreen` / `plugin_screenshot_region` | 截屏返回图片，**你能直接看到** |
-| **做** | `plugin_mouse-keyboard_control` | 移动/点击/拖拽/滚动/按键/输入中文，支持批量 |
+| **看** | `gui_plugin_screenshot_fullscreen` / `gui_plugin_screenshot_region` | 截屏返回图片，**你能直接看到** |
+| **做** | `gui_plugin_mouse-keyboard_control` | 移动/点击/拖拽/滚动/按键/输入中文，支持批量 |
 
 它们是**分开的两个插件**，但只有配合起来才可靠。本技能讲的就是怎么配合。
 
@@ -91,7 +91,7 @@ description: "READ THIS BEFORE DRIVING THE DESKTOP — practical, hard-won habit
 ### 先校准，再操作
 
 需要**所有显示器的布局**时（如"把窗口拖到另一个屏幕"、跨屏操作），
-用 `plugin_mouse-keyboard_control { "action": "screen_info" }`：
+用 `gui_plugin_mouse-keyboard_control { "action": "screen_info" }`：
 
 ```jsonc
 {
@@ -611,7 +611,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/window-bounds.ps1 -H
 
 ```powershell
 ✗ [WinCtl]::SetCursorPos($x, $y); mouse_event(LEFTDOWN...)   # 绕过了全部保护
-✓ plugin_mouse-keyboard_control { action: "click", x, y }     # 走插件
+✓ gui_plugin_mouse-keyboard_control { action: "click", x, y }     # 走插件
 ```
 
 **为什么不能图省事**：插件那层不是包装，是**保护** ——

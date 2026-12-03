@@ -1,4 +1,4 @@
-// ── pluginDocs — 插件系统 AI 文档（plugin_docs MCP 工具内容）──
+// ── pluginDocs — 插件系统 AI 文档（gui_plugin_docs MCP 工具内容）──
 // 面向 AI 的插件开发/排查指南，内置常量零网络依赖。与 .scratch/gui-plugin-system
 // 的 PRD 保持概念一致；更新 PRD 时同步本文件。
 
@@ -12,7 +12,7 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 - 安装位置: \`%APPDATA%/com.claudecode.gui/plugins/<pluginName>/\`（Tauri app_data_dir）
 - 每个插件一个目录，目录名 = plugin.json 的 pluginName
 - 依赖文件: \`plugin.json\`（必须）、\`README.md\`（可选，给人看，详情页正文）、
-  \`AI_NOTES.md\`（可选，给 AI 看，排查文档——AI 排查该插件故障时 plugin_docs name=<name> 会返回它）
+  \`AI_NOTES.md\`（可选，给 AI 看，排查文档——AI 排查该插件故障时 gui_plugin_docs name=<name> 会返回它）
 
 ## plugin.json 最小骨架
 
@@ -122,7 +122,7 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
   ⚠️ **拼错的键不报错**：不在上面的表里就静默兜底成 \`grid3x3\`，
   看起来「有图标」但和别的插件撞车（\`fileText\`、\`table\` 这类 lucide 名字
   看着像对、其实不是 IconKey）。要新图形请直接用上面的 \`svg:\` 写法。
-  查已用：逐个 \`plugin_get\` 看已装插件的 icon（**别跑 \`grep plugins/*/plugin.json\`** ——
+  查已用：逐个 \`gui_plugin_get\` 看已装插件的 icon（**别跑 \`grep plugins/*/plugin.json\`** ——
   用户环境只有安装目录、没有源码仓库）
 - \`settings\`: 插件设置声明（轻量 JSON Schema：type/title/default/options 等），
   设置面板按插件分组渲染
@@ -195,12 +195,12 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 
 ## 排查清单（面板没出现/命令缺失/进程没起）
 
-1. **目录存在?** plugin_list 看已装列表；目录名必须等于 pluginName（大小写敏感）
-2. **plugin.json 合法?** plugin_get 看解析结果；JSON 语法错/缺 pluginName → 扫描跳过
+1. **目录存在?** gui_plugin_list 看已装列表；目录名必须等于 pluginName（大小写敏感）
+2. **plugin.json 合法?** gui_plugin_get 看解析结果；JSON 语法错/缺 pluginName → 扫描跳过
    （GUI 日志有 [pluginRegistry] warn）
-3. **被禁用?** plugin_list 的 disabled 字段；启用 = 从 settings.disabledPlugins 移除
+3. **被禁用?** gui_plugin_list 的 disabled 字段；启用 = 从 settings.disabledPlugins 移除
 4. **面板 userManaged?** userManaged:false 的面板不进图标栏/下拉（系统面板，如详情页）
-5. **进程状态?** plugin_get 的 processes 字段；starting 卡住 = 没打印 PLUGIN_PORT；
+5. **进程状态?** gui_plugin_get 的 processes 字段；starting 卡住 = 没打印 PLUGIN_PORT；
    error = 启动即退（看进程 stderr）
 6. **命令没进调色板?** commands[].id 会加前缀 plugin:<name>:<id>；onInvoke 是触发名
 7. **改了 plugin.json 没生效?** 重扫由安装/启停触发；手动改文件后需触发重扫（重装或
@@ -297,18 +297,18 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 
 | 工具 | 用途 | 门禁 |
 |---|---|---|
-| \`plugin_list\` | 已装插件 + enabled/disabled + manifest 摘要 + \`aiStatus\` | — |
-| \`plugin_get\` | 单插件完整 manifest JSON | — |
-| \`plugin_docs\` | 本文档；传 \`name\` 返回该插件的 AI_NOTES.md | — |
-| \`plugin_install\` | 从市场按 slug 安装（**仅 standard** —— ai-guided 会拒绝并让你按文档自己装） | 先**依赖校验**（未装/未就绪都会拒绝并说明） |
-| \`plugin_uninstall\` | 卸载插件 | ⚠️ **必须在对话里得到用户明确同意**后才可传 \`confirm:true\`；有依赖方时拒绝 |
-| \`plugin_set_status\` | 上报 ai-guided 插件的环境状态（\`ready\`/\`not_ready\`/\`error\`） | 内存态，GUI 重启即清空 → 需重新验证再报 |
+| \`gui_plugin_list\` | 已装插件 + enabled/disabled + manifest 摘要 + \`aiStatus\` | — |
+| \`gui_plugin_get\` | 单插件完整 manifest JSON | — |
+| \`gui_plugin_docs\` | 本文档；传 \`name\` 返回该插件的 AI_NOTES.md | — |
+| \`gui_plugin_install\` | 从市场按 slug 安装（**仅 standard** —— ai-guided 会拒绝并让你按文档自己装） | 先**依赖校验**（未装/未就绪都会拒绝并说明） |
+| \`gui_plugin_uninstall\` | 卸载插件 | ⚠️ **必须在对话里得到用户明确同意**后才可传 \`confirm:true\`；有依赖方时拒绝 |
+| \`gui_plugin_set_status\` | 上报 ai-guided 插件的环境状态（\`ready\`/\`not_ready\`/\`error\`） | 内存态，GUI 重启即清空 → 需重新验证再报 |
 
 **禁用**仍是纯用户操作（设置里的 disabledPlugins），AI 无对应工具。
 
 **卸载的收尾**：返回里可能带 \`needsRestart\`（该插件声明了"卸载后需重启"）与
 \`hookWarning\`（\`beforeUninstall\` 没跑成 —— 卸载已完成但清理可能不完整）。
-**这两个都要转告用户**：前者问他要不要现在重启（用户同意才调 \`app_relaunch\`），
+**这两个都要转告用户**：前者问他要不要现在重启（用户同意才调 \`gui_app_relaunch\`），
 后者如实说明。
 
 ## 市场发布（服务端）
@@ -338,7 +338,7 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 
 - 市场未签名插件（无 Ed25519 官方签名验证通过）会以「未受信任」徽标展示,
   且只能 AI 安装。AI 收到安装指令后**必须先安全审查**:
-  1. \`plugin_get\` 读 manifest → 检查 processes 声明(命令执行)/settings/依赖/网络
+  1. \`gui_plugin_get\` 读 manifest → 检查 processes 声明(命令执行)/settings/依赖/网络
   2. 读包内 README.md / AI_NOTES.md → 看它做什么、往哪连、写什么
   3. 若 zip 可解压源码, 审查关键代码: 发起网络请求/文件写入/命令 exec 的点
   4. 用 AskUserQuestion 让用户确认「继续/取消」, 如实呈现风险(有恶意迹象=取消)
@@ -357,7 +357,7 @@ export const PLUGIN_DOCS = `# Claude Code GUI 插件系统 — AI 指南
 ## 故障模式与诊断
 
 ### 1. <用户可感知的症状，如"装了但面板没出现">
-- 先查什么（应调用的工具/字段，如 plugin_list 的 enabled）
+- 先查什么（应调用的工具/字段，如 gui_plugin_list 的 enabled）
 - 可能原因 → 对应处理
 
 ### 2. <下一个症状>

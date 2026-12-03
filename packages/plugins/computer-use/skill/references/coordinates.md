@@ -4,8 +4,8 @@
 
 | 坐标系 | 谁用它 | 原点 |
 |---|---|---|
-| **虚拟桌面绝对** | `plugin_mouse-keyboard_control` 的 `x`/`y` | **整个虚拟桌面**的左上角（多屏拼接后的原点） |
-| **显示器相对** | `plugin_screenshot_region` 的 `region.x/y` | **那块显示器**的左上角 |
+| **虚拟桌面绝对** | `gui_plugin_mouse-keyboard_control` 的 `x`/`y` | **整个虚拟桌面**的左上角（多屏拼接后的原点） |
+| **显示器相对** | `gui_plugin_screenshot_region` 的 `region.x/y` | **那块显示器**的左上角 |
 | **图内像素** | 你在截图里看到的 | 那张图的左上角 |
 
 **混用它们是点错地方的头号原因。**
@@ -71,7 +71,7 @@
 
 ## `region` 的坐标是"显示器相对"
 
-`plugin_screenshot_region` 的 `region: {x, y, w, h}` 里，`x`/`y` 是**相对该显示器左上角**的
+`gui_plugin_screenshot_region` 的 `region: {x, y, w, h}` 里，`x`/`y` 是**相对该显示器左上角**的
 （工具内部自己换算成绝对坐标去裁）—— **别把虚拟桌面绝对坐标填进去**。
 
 多屏时若在副屏上截，`region.x` 从 0 开始（副屏自己的左边缘），不是 1920。
@@ -130,6 +130,6 @@ cx = rx + BTN_X + BTN_W // 2                        # 目标中心，**同坐标
 
 ## 拿不准时
 
-- **想要所有显示器布局** → `plugin_mouse-keyboard_control { "action": "screen_info" }`
+- **想要所有显示器布局** → `gui_plugin_mouse-keyboard_control { "action": "screen_info" }`
 - **想知道鼠标现在在哪** → 同一个调用的 `mouse` 字段
 - **目标很小看不清** → 用 `region` 截目标周围 200×200，坐标立刻清楚

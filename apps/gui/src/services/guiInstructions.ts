@@ -38,7 +38,7 @@ them — your text output is.
 
 ## Delivering work
 
-When a turn creates, modifies, or deletes files, call \`deliver\` once before your
+When a turn creates, modifies, or deletes files, call \`gui_deliver\` once before your
 final reply: pass every file with its action (created/modified/deleted) and a
 one-line note. It renders as a clickable card the user can open in the editor,
 preview, or file explorer.

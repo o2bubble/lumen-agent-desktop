@@ -152,7 +152,7 @@ export interface PluginSkillDecl {
  * 不让插件填 URL 是为了收窄攻击面（路径拼接、SSRF）—— 与 `/__command` 同心智，
  * 但**不复用** `/__command`（那个返回的是 host actions 语义）。
  *
- * AI 看到的工具名是 `plugin_<pluginName>_<name>`（宿主拼），插件无法覆盖宿主工具。
+ * AI 看到的工具名是 `gui_plugin_<pluginName>_<name>`（宿主拼），插件无法覆盖宿主工具。
  */
 export interface PluginMcpTool {
   /** 工具短名（插件内唯一）。完整名由宿主加命名空间前缀。 */
@@ -717,12 +717,12 @@ export interface PluginDirEntry {
   manifestJson?: string;
   /** 可选包根 README.md 内容（详情页正文, list_plugin_manifests 顺带返回） */
   readme?: string | null;
-  /** 可选包根 AI_NOTES.md 内容（AI 排查文档, MCP plugin_docs 本地优先源） */
+  /** 可选包根 AI_NOTES.md 内容（AI 排查文档, MCP gui_plugin_docs 本地优先源） */
   aiNotes?: string | null;
 }
 
 /** 拉取已装插件原始条目（list_plugin_manifests）。非 Tauri 环境返回空 Map。
- *  MCP plugin_list/plugin_get 与市场面板共用——数据源单一。 */
+ *  MCP gui_plugin_list/gui_plugin_get 与市场面板共用——数据源单一。 */
 export async function getInstalledPluginEntries(): Promise<Map<string, PluginDirEntry>> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -763,8 +763,16 @@ export function pluginSupportsPlatform(platforms: string[], platform: GuiPlatfor
 
 // ─── 插件 MCP 工具（contributes.mcpTools）───
 
-/** 插件 MCP 工具在 AI 侧的名字前缀（`plugin_<插件名>_<工具名>`）。 */
-export const PLUGIN_MCP_PREFIX = "plugin_";
+/**
+ * 插件 MCP 工具在 AI 侧的名字前缀：`gui_plugin_<插件名>_<工具名>`。
+ *
+ * `gui_` 与宿主自带工具同一命名空间（宿主是 `gui_<类型>_<工具名>`）——
+ * 插件贡献的工具本来就是 GUI 能力的一部分，不该看起来像另一个东西。
+ * 插件名段保证插件之间、插件与宿主之间都不撞名。
+ *
+ * 2026-12-03 之前是 `plugin_<插件名>_<工具名>`（没有 `gui_`）。
+ */
+export const PLUGIN_MCP_PREFIX = "gui_plugin_";
 
 /** 聚合后的插件 MCP 工具 —— 带上归属与进程定位信息，供 mcpBridge 转发用。 */
 export interface CollectedMcpTool extends PluginMcpTool {
@@ -783,9 +791,9 @@ export interface CollectedMcpTool extends PluginMcpTool {
  *
  * 1. **平台过滤** —— 插件声明了 platforms 且不含当前平台 → 它的工具不暴露
  *    （否则 AI 会看到一个注定失败的工具）。
- * 2. **命名空间 + 冲突消解** —— 工具名一律加 `plugin_` 前缀，插件**结构上**
- *    无法覆盖宿主工具（否则插件声明个 `note_delete` 就能劫持）。插件之间重名时
- *    后者让位并记 warning。
+ * 2. **命名空间 + 冲突消解** —— 工具名一律加 `gui_plugin_<插件名>_` 前缀，
+ *    插件**结构上**无法覆盖宿主工具（否则插件声明个 `gui_note_delete` 就能劫持）。
+ *    插件之间重名时后者让位并记 warning。
  *
  * `process` 缺省 = 该插件唯一进程；声明了多个进程又没指明 → 跳过（宿主无法定位，
  * 暴露出去只会是死工具）。
@@ -972,7 +980,7 @@ export function pluginEventTopic(pluginName: string, event: string): string {
  * 卸载插件（plugin-nodejs-runtime T5）：先做依赖反查（其它**已启用**插件的
  * dependencies 引用它 → 拒绝并列清单，禁用的 dependent 不阻止——与 PATH 聚合
  * 排除规则一致），通过后调 Rust 删除目录并重扫。所有卸载路径（市场面板/详情
- * 面板/MCP plugin_uninstall）必须走本函数，保证反查判定单一。
+ * 面板/MCP gui_plugin_uninstall）必须走本函数，保证反查判定单一。
  * @throws Error 反查命中时（message 列出 dependents），调用方按普通失败展示
  */
 /** 卸载结果 —— 调用方据此决定是否提示"需要重启"。 */

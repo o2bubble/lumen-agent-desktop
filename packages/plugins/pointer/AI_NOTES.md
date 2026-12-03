@@ -16,7 +16,7 @@
 3. **指**：本插件的 `point` 工具 —— 画出来
 
 ```
-plugin_pointer_point({
+gui_plugin_pointer_point({
   rects: [{ x: 1580, y: 42, w: 120, h: 36, label: "1" }],
   arrows: [{ fromX: 1400, fromY: 200, toX: 1600, toY: 80 }],
   labels: [{ x: 1200, y: 260, text: "① 先点这里的齿轮" }]

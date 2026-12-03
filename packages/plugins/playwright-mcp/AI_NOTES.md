@@ -20,10 +20,10 @@
 
 本插件 dependencies 含 `nodejs`——先验证其运行时可用：
 
-1. `plugin_list` 确认 nodejs 已装且 enabled
+1. `gui_plugin_list` 确认 nodejs 已装且 enabled
 2. 验证 node 真能跑：`node --version`（应 ≥ 18；MCP 需要 npx）和 `npm --version`
 3. 若 Bash 找不到 node → nodejs 插件的 runtime 未就绪：读其 AI_NOTES
-   （`plugin_docs name=nodejs`）先完成它的环境安装，再回来。
+   （`gui_plugin_docs name=nodejs`）先完成它的环境安装，再回来。
    ⚠️ **macOS/Linux 注意**：nodejs 插件在 unix 上 node 在 `runtime/bin/node`，
    用绝对路径验证（详情见其 AI_NOTES 第 6 步），不要断言"直接 node 可用"。
 
@@ -31,7 +31,7 @@
 
 1. 读 `~/.claude.json`（Python: `json.load`），查 `mcpServers.playwright` 是否存在
 2. 若存在 → 快速验证可用性：`npx @playwright/mcp --version`（120s 超时）
-   - 成功 → **整个安装跳过**，`plugin_set_status(name="playwright-mcp", status="ready", detail={...})` 并告知用户已配置
+   - 成功 → **整个安装跳过**，`gui_plugin_set_status(name="playwright-mcp", status="ready", detail={...})` 并告知用户已配置
    - 失败（npx 报错/超时）→ 继续，重写配置
 3. ⚠️ **改 `~/.claude.json` 必须用 Python round-trip**：
    ```python
@@ -113,22 +113,22 @@
 
 ### 第 5 步：上报 + 刷新生效（无需重启）
 
-1. `plugin_set_status(name="playwright-mcp", status="ready", detail={
+1. `gui_plugin_set_status(name="playwright-mcp", status="ready", detail={
      "browser": "<选定>", "config": "~/.claude.json mcpServers.playwright",
      "verify": "npx @playwright/mcp --version → 0.0.x"})`
-2. **生效方式（主路径）：调 `chat_send_command(text="/mcp-refresh")`**——
+2. **生效方式（主路径）：调 `gui_chat_send_command(text="/mcp-refresh")`**——
    该工具把命令预填进用户聊天输入框（用户审阅后回车即发, 不自动发送）。
    机制：配置读取有 freshness watcher（fs.watchFile 监听 `~/.claude.json`
    mtime），外部写入会被自动拾取进缓存；`/mcp-refresh` 重读全部 scope 配置
    并对新服务器建立连接——**无需重启**, 当前会话即可用 `mcp__playwright__*`。
 3. **备用：重启**。若刷新后工具仍未出现（watcher 边缘时序/缓存异常），
-   询问用户"是否立即重启 GUI？"→ 同意后调 `app_relaunch`
+   询问用户"是否立即重启 GUI？"→ 同意后调 `gui_app_relaunch`
    **confirm:true**（调用即结束本会话，必须是最后一步动作）。
 
 ## 故障模式与诊断
 
 ### 1. 「刷新了但没有 mcp__playwright__ 工具」
-- `plugin_list` 看本插件 enabled
+- `gui_plugin_list` 看本插件 enabled
 - 用 Python 重新读 `~/.claude.json` 确认 `mcpServers.playwright` 还在
   （可能被其它工具写丢了 → 按第 3 步重写）
 - `npx @playwright/mcp --version` 手动验证；报错看是网络（下载失败）还是参数
@@ -139,7 +139,7 @@
 - **macOS**：检查是否允许 Chrome 启动（首次授权弹窗没点掉 → 浏览器起不来）
 
 ### 3. 「npx 不存在」
-- nodejs 插件 runtime 未就绪或 PATH 未注入 → 读 `plugin_docs name=nodejs` 排查
+- nodejs 插件 runtime 未就绪或 PATH 未注入 → 读 `gui_plugin_docs name=nodejs` 排查
   （unix 上注意其 `runtime/bin/node` 绝对路径）
 
 ### 4. 「.claude.json 被写坏（中文乱码/解析失败）」
@@ -161,7 +161,7 @@
 ## 卸载指导（ai-guided）
 1. Python round-trip 从 `~/.claude.json` 的 `mcpServers` 删除 `playwright` 键
    （改前同样备份）
-2. `plugin_set_status(name="playwright-mcp", status="not_ready")`（内存态自然过期）
+2. `gui_plugin_set_status(name="playwright-mcp", status="not_ready")`（内存态自然过期）
 3. 引导用户重启 GUI（同第 5 步）生效
 
 ## 配置依赖

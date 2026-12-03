@@ -12,13 +12,13 @@ standard 插件——无手动配置步骤, 除依赖检查外 AI 通常无需�
 
 ## 面板/进程不工作 → 诊断顺序
 
-1. `plugin_list` 看 git-viewer 在列且 `enabled: true`、`processes` 含 git-viewer-server；
-2. `plugin_get name=git-viewer` 看进程状态（running → 有 port; error → 看错误信息）；
+1. `gui_plugin_list` 看 git-viewer 在列且 `enabled: true`、`processes` 含 git-viewer-server；
+2. `gui_plugin_get name=git-viewer` 看进程状态（running → 有 port; error → 看错误信息）；
 3. 进程 error 常见因：
    - **未装 nodejs 插件**（dependencies: ["nodejs"]）——先装 nodejs 并让它就绪
      （nodejs 是 ai-guided, 见其 AI_NOTES 装 Node LTS）；
    - `node` 在 Git Bash 里可用但插件进程不可用：进程 PATH 由平台注入（runtime 目录
-     前置）, 依赖 nodejs 插件的 runtime 目录存在且未禁用——`plugin_list` 确认 nodejs
+     前置）, 依赖 nodejs 插件的 runtime 目录存在且未禁用——`gui_plugin_list` 确认 nodejs
      已启用, 不行则重启 GUI；
 4. 面板 iframe 空白 → GUI 是否符合 09.09.x（plugins:// 协议 0.1.0 需要最新 GUI）；
 5. git 未找到（`git --version` 失败）→ 面板显示「请先安装 git」——GUI 安装包自带
@@ -33,7 +33,7 @@ standard 插件——无手动配置步骤, 除依赖检查外 AI 通常无需�
 
 ## 卸载指导
 
-standard 插件可直接卸载（`plugin_uninstall name=git-viewer confirm:true` 用户同意后）;
+standard 插件可直接卸载（`gui_plugin_uninstall name=git-viewer confirm:true` 用户同意后）;
 无依赖其它包的残留（zip 内全是本插件文件）。
 
 ## 配置依赖
@@ -58,7 +58,7 @@ manifest 的 `processes` 声明是 `"command": "node"` + `"args": ["git-viewer-s
 ## MCP 工具
 
 三个只读工具 **由本插件声明**（`contributes.mcpTools`）。AI 拿到的完整名是
-**`plugin_git-viewer_view_diff`** / `plugin_git-viewer_history` / `plugin_git-viewer_branches`
+**`gui_plugin_git-viewer_view_diff`** / `gui_plugin_git-viewer_history` / `gui_plugin_git-viewer_branches`
 （前缀 `plugin_<插件名>_` 由宿主加；**pluginName 里的连字符保留**）。
 
 - **⚠️ 工具只在本插件装了且启用时才出现** —— 2026-09-18 从宿主搬来（此前写死在宿主里，

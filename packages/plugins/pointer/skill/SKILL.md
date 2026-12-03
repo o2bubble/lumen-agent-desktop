@@ -8,7 +8,7 @@ description: "画在用户屏幕上的「教鞭」—— 用箭头/方框/圆圈
 在用户屏幕上画**箭头 / 方框 / 圆圈 / 文字标签**，指给他「点这里」。
 
 > **透明 + 点击穿透**：不挡用户操作，`duration` 秒后自动消失。
-> 工具名：`plugin_pointer_point`（还有 `clear: true` 用于提前清除）。
+> 工具名：`gui_plugin_pointer_point`（还有 `clear: true` 用于提前清除）。
 
 ## 什么时候用
 
@@ -25,8 +25,8 @@ description: "画在用户屏幕上的「教鞭」—— 用箭头/方框/圆圈
 ## 标准闭环（三步，别跳）
 
 1. **查**：`gui-manual` 技能 —— 知道功能在哪个面板/菜单（用户问的是 GUI 功能时）
-2. **看**：`plugin_screenshot_fullscreen` / `plugin_screenshot_region` —— 定位目标的**实际屏幕坐标**
-3. **指**：`plugin_pointer_point` —— 画出来
+2. **看**：`gui_plugin_screenshot_fullscreen` / `gui_plugin_screenshot_region` —— 定位目标的**实际屏幕坐标**
+3. **指**：`gui_plugin_pointer_point` —— 画出来
 
 **第 2 步不能省。** 凭印象给的坐标几乎肯定是错的（窗口可能被移动过、分辨率变了、
 布局和你想的不一样）。
@@ -64,7 +64,7 @@ description: "画在用户屏幕上的「教鞭」—— 用箭头/方框/圆圈
 ## 用法
 
 ```jsonc
-plugin_pointer_point({
+gui_plugin_pointer_point({
   circles: [{ x: 1850, y: 38, r: 40, label: "1" }],       // 圈小目标（图标/按钮）
   arrows:  [{ fromX: 1400, fromY: 200, toX: 1600, toY: 80 }],  // 箭头（toX/toY 是**箭尖**）
   rects:   [{ x: 1580, y: 42, w: 120, h: 36, label: "1" }],    // 框较大的目标
@@ -89,7 +89,7 @@ plugin_pointer_point({
 3. 若 `overlayOpen` 恒 `true` 但没画面 → 状态卡死（已知问题，已修）
 4. 若 `reopened: true` 但**没有 render 进程** → server 可能崩了（查 GUI 日志有无 `EPIPE`）
 
-> 详细排查（含进程/端口/日志位置）见 **`plugin_docs name="pointer"`**。
+> 详细排查（含进程/端口/日志位置）见 **`gui_plugin_docs name="pointer"`**。
 
 ### 画了但用户说"没看到"
 

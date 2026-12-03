@@ -47,8 +47,8 @@
 
 | 工具 | 用途 |
 |---|---|
-| `plugin_screenshot_fullscreen` | 截一整块显示器（默认主屏，可传 `monitor` 指定第几块） |
-| `plugin_screenshot_region` | 截指定矩形（物理像素，相对目标显示器左上角） |
+| `gui_plugin_screenshot_fullscreen` | 截一整块显示器（默认主屏，可传 `monitor` 指定第几块） |
+| `gui_plugin_screenshot_region` | 截指定矩形（物理像素，相对目标显示器左上角） |
 
 两个工具都有个可选的 `clearScreen` 参数：**是否在截图前最小化 GUI 让开位置**。
 不传则跟随你的设置，AI 也可以按情况自己决定 —— 它知道你是正在看 GUI（那就别打扰），

@@ -14,7 +14,7 @@ describe("buildGuiInstructions — 通道约定", () => {
   });
 
   it("提到 deliver 工具名，否则模型无从知道要调它", () => {
-    expect(buildGuiInstructions()).toContain("deliver");
+    expect(buildGuiInstructions()).toContain("gui_deliver");
   });
 
   it("明确禁止把路径再抄一遍（否则正文和卡片重复）", () => {

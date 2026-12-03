@@ -44,7 +44,7 @@ export interface DeliverPayload {
 const ACTIONS: readonly DeliverAction[] = ["created", "modified", "deleted"];
 
 /** MCP 工具注册名（mcpBridge 的 tools/list 与 dispatch 都用它）。 */
-export const DELIVER_TOOL_NAME = "deliver";
+export const DELIVER_TOOL_NAME = "gui_deliver";
 
 /**
  * 工具定义（description + inputSchema + `_meta`）。
@@ -109,14 +109,25 @@ export const DELIVER_TOOL_DEF = {
 } as const;
 
 /**
+ * 旧版工具名。2026-12-03 统一加 `gui_` 前缀前的名字。
+ *
+ * 必须继续认它：**历史会话记录**里存的是 `mcp__super-desktop__deliver`，
+ * 「只看交付」筛选要能认出老卡片；否则升级后翻旧会话会看到一片空白。
+ */
+const LEGACY_DELIVER_TOOL_NAME = "deliver";
+
+/**
  * 判断一个工具名是不是 deliver。
  *
- * 不能只比 `=== "deliver"`：MCP 工具发给模型的名字是 `mcp__<server>__deliver`
+ * 不能只比 `=== "gui_deliver"`：MCP 工具发给模型的名字是 `mcp__<server>__gui_deliver`
  * （`buildMcpToolName`），服务器名随用户改名而变；而
  * `CLAUDE_AGENT_SDK_MCP_NO_PREFIX` 模式下又是不带前缀的裸名。两种都要认。
+ * 另外兼容改名前的旧名（见 LEGACY_DELIVER_TOOL_NAME）。
  */
 export function isDeliverTool(name: string): boolean {
-  return name === DELIVER_TOOL_NAME || name.endsWith(`__${DELIVER_TOOL_NAME}`);
+  return [DELIVER_TOOL_NAME, LEGACY_DELIVER_TOOL_NAME].some(
+    (n) => name === n || name.endsWith(`__${n}`),
+  );
 }
 
 function asString(v: unknown): string | undefined {

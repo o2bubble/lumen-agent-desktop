@@ -13,7 +13,7 @@ function handlerContent(type: string, content: unknown) {
   return v.content;
 }
 
-describe("desktop_create_item 的真实路径", () => {
+describe("gui_desktop_create_item 的真实路径", () => {
   it("AI 写 filegroup（MCP enum 里的写法）→ 建出文件组，不是文本", () => {
     const content = handlerContent("filegroup", {
       files: [{ type: "file", path: "README.md" }],
