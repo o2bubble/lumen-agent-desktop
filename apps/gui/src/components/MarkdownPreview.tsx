@@ -1,15 +1,84 @@
 // ── 编辑器 Markdown 渲染预览 — 只读视图 ──
 // 用 renderMarkdownPreview 纯函数渲染, 套 md-body 样式(与消息区 markdown 一致)。
+//
+// ## 本地图片为什么要单独处理
+//
+// WebView 里的 `<img src="a.png">` 是**相对页面 URL** 请求的（dev 是
+// http://localhost:1420/，打包后是 tauri://localhost/），所以 md 里写的相对
+// 路径必然 404；绝对路径也不会被 Tauri 放行。唯一可行的是读盘转 data URL ——
+// 与 FilePreview / 桌面 ImageItem 同一套 `read_bytes`。
+//
+// 读盘是异步的，所以流程是「先渲染 HTML → 找出本地图片 → 逐张读 → 替换 src」。
+// 读失败的图保留原 src（浏览器显示破图），并在控制台留一行原因。
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdownPreview } from "../utils/markdownPreview";
+import { collectLocalImages, imageMimeOf, replaceImageSrc } from "../utils/mdImagePaths";
 
 interface Props {
   content: string;
+  /**
+   * md 文件自身的绝对路径 —— 用来解析图片的相对路径。
+   *
+   * 缺省时跳过本地图片解析：没有基准目录就无从解析，硬猜只会读错文件。
+   * （只渲染一段 markdown 字符串、没有文件上下文的场景就是这么用的。）
+   */
+  path?: string;
 }
 
-export default function MarkdownPreview({ content }: Props) {
+export default function MarkdownPreview({ content, path }: Props) {
   const html = useMemo(() => renderMarkdownPreview(content), [content]);
+
+  // 已解析出来的图片：原 src → data URL；读失败记 null
+  const [images, setImages] = useState<Record<string, string | null>>({});
+  const inflight = useRef<Set<string>>(new Set());
+
+  // 内容或文件变了 → 丢掉旧的解析结果
+  useEffect(() => {
+    setImages({});
+    inflight.current = new Set();
+  }, [html, path]);
+
+  useEffect(() => {
+    if (!path) return;
+    const refs = collectLocalImages(html, path);
+    if (refs.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const mod = await import("@tauri-apps/api/core").catch(() => null);
+      if (!mod || cancelled) return;
+      for (const ref of refs) {
+        if (cancelled) return;
+        if (inflight.current.has(ref.src)) continue;
+        inflight.current.add(ref.src);
+        try {
+          const b64: string = await mod.invoke("read_bytes", { path: ref.absPath });
+          if (cancelled) return;
+          setImages((prev) => ({
+            ...prev,
+            [ref.src]: `data:${imageMimeOf(ref.absPath)};base64,${b64}`,
+          }));
+        } catch (e) {
+          if (cancelled) return;
+          // 保留原 src（浏览器显示破图），但留一条线索便于排查路径写错
+          console.warn(`[MarkdownPreview] 图片读取失败: ${ref.absPath}`, e);
+          setImages((prev) => ({ ...prev, [ref.src]: null }));
+          inflight.current.delete(ref.src); // 允许后续重试（文件稍后创建）
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [html, path]);
+
+  // 把已解析的图注入 HTML；没解析出来的保持原样
+  const finalHtml = useMemo(() => {
+    let out = html;
+    for (const [src, dataUrl] of Object.entries(images)) {
+      if (dataUrl) out = replaceImageSrc(out, src, dataUrl);
+    }
+    return out;
+  }, [html, images]);
 
   // 外层撑满编辑区(bg-root 填满, 两侧不露出编辑器残留), 文字在内层保持阅读宽度居中
   return (
@@ -25,7 +94,7 @@ export default function MarkdownPreview({ content }: Props) {
           fontSize: "calc(var(--font-scale, 1) * 14px)",
           lineHeight: 1.6,
         }}
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={{ __html: finalHtml }}
       />
     </div>
   );

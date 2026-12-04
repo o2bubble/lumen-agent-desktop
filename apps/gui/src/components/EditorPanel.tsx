@@ -212,7 +212,13 @@ export function EditorPanel() {
             name={activeTab.name}
           />
         ) : showMdPreview ? (
-          <MarkdownPreview key={activeTab.path} content={activeTab.content} />
+          // path：md 里图片的相对路径要靠它解析成绝对路径再 read_bytes。
+          // key 带 refreshNonce：md 被外部改动时重挂，图片也重新读一遍。
+          <MarkdownPreview
+            key={`${activeTab.path}#${activeTab.refreshNonce ?? 0}`}
+            content={activeTab.content}
+            path={activeTab.path}
+          />
         ) : (
           // 不设 key：切文件时复用同一 Monaco 实例、经 path 换 model（@monaco-editor/react 支持），
           // 避免每次重挂 Monaco 触发懒加载渲染竞态(React #300/#310) + 重载闪烁。
