@@ -1,109 +1,101 @@
-# Tickets: GUI server 陈旧进程对账（spec: .scratch/server-stale-after-upgrade/PRD.md）
+# Tickets: Tab 自带布局（spec: .scratch/tab-scoped-layout/PRD.md）
 
-升级只换磁盘文件、不换内存进程 → 托盘/GUI 跑旧代码。让 GUI 在连接 server 时
-对账「磁盘 exe 的 sha」与「server 自报的 exe sha」，不一致就优雅重启 daemon。
+让标签自带一棵布局子树：标签内容区可以 split、拖标签、调比例，切走整块隐藏、
+切回原样恢复。只做布局系统的**第 1 段**（第 2 段浮窗、第 3 段浮窗 UX 不在本组）。
 
-Work the **frontier**: any ticket whose blockers are all done. 本组近似线性，Ticket 3 可并行。
+Work the **frontier**: any ticket whose blockers are all done.
 
-## 1. server 报告自身身份 + 可被要求优雅退出
+## 1. 模型 + 树遍历递归
 
-**Status:** done
+**Status:** ready-for-agent
 
-**What to build:** server 进程新增两个 WS RPC，让 GUI 能判断「对面是不是磁盘上那个 exe」并请它退出。
+**What to build:** `TabInstance` 新增可选 `layout?: LayoutNode`（缺失 = 单面板，即现状）。
+所有树遍历函数递归进 `tab.layout`，使按 id 寻址的既有操作（切分、移动、关闭、
+可见性、比例、按面板查找、插件面板移除、标题刷新、临时面板过滤）在内部布局里
+同样生效。守住「复合标签（children）与 layout 互斥」。
 
 **Blocked by:** None — can start immediately
 
-- [x] `server_identity` → `{ exeSha256: string, startedAt: string, pid: number }`；
-      `exeSha256` 是**启动时**对 `std::env::current_exe()` 内容算一次的 sha256（十六进制小写），
-      缓存在 `ServerCtx`（新增字段），每请求不重算
-- [x] `server_shutdown` → 先回成功，再通过现有的 `ctx.shutdown_tx.send_replace(true)`
-      触发既有的 lifecycle watcher 退出（**复用现有机制**，不要新写退出路径）；
-      退出前给 100–200ms 让回复写回客户端
-- [x] server crate 新增 `sha2 = "0.10"` 依赖（GUI crate 已有同版本，保持一致）
-- [x] 测试（沿用 `ping_roundtrips_over_ws` 的先例，起真实 RPC server）：
-      · `server_identity` 返回 64 位 hex，且等于测试进程 `current_exe()` 内容的 sha256
-      · 连续两次调用结果相同（缓存语义）
-      · `server_shutdown` 调用方收到成功回复，且该 server 实例随后 `stopped()`
+- [ ] `TabInstance` 加 `layout?: LayoutNode`；序列化/反序列化带上它（版本号留给 Ticket 2）
+- [ ] 遍历递归：查找组、查找首个组、按面板查找、查找父 split、两种树映射、移除并合并、可折叠包装列、临时面板过滤、标题刷新、插件停用移除
+- [ ] 复合标签与 layout 互斥（创建路径与反序列化都拒绝同时存在）
+- [ ] 不变量测试（TDD 先红）：内部组能被找到、内部面板能被按 panelId 找到、内部切分/关闭/移动生效、临时面板在内部被过滤、互斥校验
 
-## 2. GUI 连接时对账（纯函数 + 接线）
+## 2. 持久化 v2 + 迁移
 
-**Status:** done
+**Status:** ready-for-agent
 
-**What to build:** GUI 每次（重新）连上 server 时，比对磁盘 exe 与 server 自报的 sha；
-不一致（或对面不认识身份 RPC = 老版本）就让它退出、拉新的、再连上。
+**What to build:** 布局 schema 版本 1 → 2；v1→v2 是恒等迁移（存量数据没有 layout）。
+带内部布局的布局数据序列化 → 反序列化 → 深比较等价；内部 sizes 走既有校验归一化。
 
 **Blocked by:** 1
 
-- [x] 纯函数 `identity_verdict(local, remote)`（无 IO）返回三值：
-      · 本地 sha 读取失败（exe 不存在/读不了）→ `SkipCheck`
-      · 远端 sha == 本地 → `Attach`
-      · 远端 sha != 本地 → `Replace`
-      · 远端 RPC「方法不存在」→ `Replace`（老版本迁移路径）
-      · 其他 RPC 错误 → `Replace`（保守）
-- [x] `ensure_server` 接线：连接成功后取本地 `find_server_exe()` 的 sha256（`sha2`，GUI crate 已有），
-      调 `server_identity` 拿远端值，按 verdict 分派；`Attach`/`SkipCheck` 走现状
-- [x] `Replace` 路径：`server_shutdown` → 有界等待端口释放 → `spawn_daemon()` →
-      复用现有 re-attach 轮询；shutdown 失败/超时 → **优先按 pid 强杀**
-      （`server_identity` 自报的 pid）；拿不到 pid（老版本）才按镜像名 →
-      再 spawn。**绝不按端口杀**（端口可能被第三方占用）
-      〔2026-12-03 偏离：原写按镜像名，多环境会误伤，改为 pid 优先；详见文末记录〕
-- [x] `server_state` 已有缓存 client 时直接返回，不做检查（对账只在（重新）连接时发生）
-- [x] 日志各一条 info：`server identity: local=… remote=… → verdict` 与替换动作
-- [x] 单测覆盖 verdict 五个分支（`#[cfg(test)]` 于 `server_client.rs`）
-- [x] 既有降级阶梯（attach → spawn → re-attach → 本地 SQLite）语义不变；
-      server 不存在时行为与今天一致
+- [ ] `LAYOUT_SCHEMA_VERSION` 2 + `LAYOUT_MIGRATIONS` 加 v1→v2 恒等迁移
+- [ ] 往返测试：含内部布局的树 serialize→deserialize 深比较等价
+- [ ] 迁移测试：v1 数据（无 version 字段与 version:1 两种）迁移后结构与内容不变
+- [ ] 损坏数据兜底：内部 layout 非法（非对象/缺 tree）时不崩、回退单面板
 
-## 3. 安装器覆盖安装前结束 server
+## 3. 渲染：内部布局递归 + 保持挂载
 
-**Status:** done
+**Status:** ready-for-agent
 
-**What to build:** `setup.exe` 覆盖安装时不再被 server 文件锁挡住（陈旧进程本身由 Ticket 2 兜底）。
+**What to build:** 带布局的标签在内容区递归渲染自己的子树（复用现有 SplitView /
+TabGroupView），切走时保持挂载（`display:none`），切回状态不丢。渲染器要能把
+任意子树作为根渲染，拖拽目标注册要能标注所属作用域（供 Ticket 5 用）。
 
-**Blocked by:** None — can start immediately
+**Blocked by:** 1
 
-- [x] `setup.iss` 的 `KillLockingProcesses` 增加 `taskkill /F /IM claude-gui-server.exe /T`，
-      与现有两条并列，并写一句注释说明「只为文件锁；陈旧进程由运行时对账处理」
-- [x] 用 ISCC 编译一次安装器（或 `build/installer/build.ps1 -Quick` 的前置步骤）确认语法通过；
-      若本机无 ISCC，至少跑一次 Inno 语法层面的检查或说明未验证
+- [ ] 标签内容区：有 `layout` 时渲染子树，否则走 `resolveTabRender`（现状）
+- [ ] 保持挂载：非活动带布局标签用 `display:none` 隐藏而非卸载（参考最小化浮窗的做法）
+- [ ] 单面板标签维持现状（只有活动标签渲染）
+- [ ] 内部布局的组/标签正常参与拖拽注册（默认同作用域，跨层裁决在 Ticket 5）
+- [ ] dev 真机验证：切走/切回时滚动位置与编辑器状态保持
 
-## 4. 验证与收尾
+## 4. 创建 / 解散 / 最后一组保护 + 右键菜单
 
-**Status:** done
+**Status:** ready-for-agent
 
-**What to build:** 两个 crate 的测试全绿、文档与人工验证清单就位、ticket 勾选。
+**What to build:** 标签右键 →「在标签内新建布局」子菜单（列出可加入且未在该标签里的
+面板）→ 水平 split 两半：左原面板、右选中面板。右键 →「合并为单面板」保留活动内部面板。
+关闭内部布局中最后一个组的最后一个标签被拒绝。
 
-**Blocked by:** 1, 2, 3
+**Blocked by:** 1, 3
 
-- [x] `cargo test`（GUI crate 与 server crate 各自）全绿；记录命令与结果
-- [x] 前端不受影响，不跑 vitest 全量（无前端改动）；`tsc` 不需要
-- [x] 人工验证清单写进交付说明：
-      · 升级场景：手动替换 dist 下的 `claude-gui-server.exe` → 启动 GUI →
-        日志出现 `→ replace` → 托盘为新版
-      · 稳态场景：重启 GUI → 日志 `→ attach`，server pid 不变
-      · 无 server 场景：临时改名 server exe → GUI 落本地 SQLite，不报错
-- [x] 勾选 Ticket 1–3 的验收项，在文末追加 `## Comments` 记录实测结果
+- [ ] 创建：子菜单选面板 → `layout = split(h)[group(原面板), group(新面板)] sizes [50,50]`
+- [ ] 复合标签上「新建内部布局」禁用（已能显示多个面板）
+- [ ] 内部布局里的标签不再出现「新建内部布局」（UI 只做一层嵌套）
+- [ ] 解散：「合并为单面板」，panelId/title/icon 取活动内部面板
+- [ ] 最后一组保护：菜单禁用；直接调用无操作 + 状态提示
+- [ ] 不变量测试：创建/解散后的结构、互斥、拒绝行为
 
-## Comments
+## 5. 拖拽作用域 + 跨层模式
 
-### 2026-12-03 验证记录（Ticket 4）
+**Status:** ready-for-agent
 
-**自动化**：
-- `cargo test --manifest-path apps/gui/src-tauri/server/Cargo.toml` → **52 passed / 0 failed**
-- `cargo test --manifest-path apps/gui/src-tauri/Cargo.toml --lib` → **398 passed / 0 failed / 5 ignored**
-- 变异验证（两次）：① 把 `sha == local` 改成 `!=` → 3 条测试变红；
-  ② 本工单新增的 addr_override 测试覆盖默认/合法/非法/0 五种输入
+**What to build:** 拖拽状态记录所属作用域；默认只接受同作用域落点（窗口四边属于外层，
+内部拖动时默认拒绝）。跨层模式是全局开关（跨窗口同步，沿用现有布局模式的做法），
+入口在标签右键菜单，开启期间有持续可见提示。作用域裁决抽成**纯函数**并单测。
 
-**人工三场景（隔离端口 8799，全程未触碰用户的 8766）**：
-1. 稳态：启动 GUI → `server identity: local=f39d4ec6 remote=f39d4ec6 → attach`，server 复用
-2. 升级：把运行中的 server.exe 改名、放入尾部追加 1 字节的新 exe（sha f39d4ec6 → add41407）
-   → 启动第二个 GUI → `→ replace` → `server exited gracefully after server_shutdown`
-   → `local=add41407 remote=add41407 → attach`，端口 pid 408 → 2568
-3. 无 server：移走 server.exe 启动 → 无监听、无报错、落本地 SQLite，GUI 正常存活
+**Blocked by:** 1, 3
 
-**执行中批准的偏离（写入 spec 的「实现决策」）**：
-- 新增 `CLAUDE_GUI_SERVER_PORT` 覆盖（缺省 8766）—— 用于隔离测试与多环境并存
-- 强杀改为「有 pid 杀 pid（`server_identity` 自报），无 pid 才按镜像名」——
-  镜像名会杀掉机器上所有同名 server，多环境时会误伤
+- [ ] 纯函数 `shouldAcceptTarget(mode, sourceScope, targetScope)`（新小模块，不依赖 DOM）
+- [ ] 拖拽状态带作用域；候选目标筛选时调用纯函数；注册机制不动
+- [ ] 跨层模式：模块级开关 + 跨窗口同步 + 右键菜单入口 + 可见提示
+- [ ] 单测（参照现有链接裁决纯函数的写法）：同作用域接受、跨作用域默认拒绝、跨层模式接受、窗口四边在内部拖动默认拒绝
+- [ ] dev 真机：外层拖拽行为与改动前完全一致
 
-**已知（非本工单引入）**：启动时 ensure_server 可能被并发调用两次，
-两个 server 同时 spawn，先绑上端口的赢、另一个退码 2 —— 既有行为，本次未改。
+## 6. 激活路径 + 标题镜像 + i18n 收尾
+
+**Status:** ready-for-agent
+
+**What to build:** 「面板在哪」的树内命中带上所属外层标签；激活路径先切外层再定位内层。
+带布局标签的 panelId/title/icon 镜像当前活动内部面板（标签条可读 + 降级可用）。
+补齐 zh/en 文案、标签角标区分。
+
+**Blocked by:** 1, 4
+
+- [ ] `findPanelLocation` 树内命中带外层标签信息；激活时先展开外层组切标签，再定位内层
+- [ ] 工具栏面板下拉 / 聊天引用跳转走同一激活路径（不各自特判）
+- [ ] 标题镜像：序列化前与标题刷新后，带布局标签的 panelId/title/icon 同步为活动内部面板
+- [ ] 带布局标签的角标（视觉区分）
+- [ ] zh/en 文案补齐（创建/解散/跨层模式/提示）
