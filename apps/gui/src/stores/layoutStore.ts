@@ -175,10 +175,10 @@ export function serializeLayout(): object {
  */
 function filterEphemeralTab(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
-    const tabs = node.tabs.map(filterEphemeralTabInstance);
-    const next = tabs.filter((t) => !isEphemeral(t.panelId));
-    const tabsChanged = tabs.some((t, i) => t !== node.tabs[i]);
-    if (next.length === node.tabs.length && !tabsChanged) return node; // 无需改动，保持引用
+    const internal = node.tabs.map(filterEphemeralTabInstance);
+    // 「无改动」也要跑 serializeTab —— 否则持久化主路径会直接透传内存对象，且
+    // tab.layout 的写出根本没机会执行（早先 M9 变异验证抓到的空洞）。
+    const next = internal.filter((t) => !isEphemeral(t.panelId)).map(serializeTab);
     const activeKept = next.some((t) => t.id === node.activeTabId);
     return {
       ...node,

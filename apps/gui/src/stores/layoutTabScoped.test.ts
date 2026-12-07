@@ -69,14 +69,18 @@ describe("模型 + 持久化", () => {
   });
 
   it("结构指纹：内部 tab 的 id/panelId/title/activeTabId 与内部 sizes 原样写进序列化结果", () => {
-    // 不靠往返比较 —— 往返两边都不写 layout 时会「等价」通过（M9 变异验证发现的空洞）
-    setTree(treeWithLayout());
+    // 不靠往返比较 —— 往返两边都不写 layout 时会「等价」通过（M9 变异验证发现的空洞）。
+    // 再塞一个 ephemeral tab：同时覆盖「剔除 ephemeral」与「layout 必须写进输出」两件事
+    // （早先 serializeTab 是死代码 —— 持久化主路径直接透传内存对象，见 layoutStore 注释）。
+    setTree(split("root", [group("outer-g", [tabWithLayout(), tab("settings", "ephemeral-tab")])]));
     const saved: any = serializeLayout();
-    const inner = saved.tree.children[0].tabs[0].layout;
+    const g = saved.tree.children[0] as TabGroup;
+    expect(g.tabs.map((t) => t.id)).toEqual(["tab-sk-outer"]); // ephemeral 已被剔除 → 证明走了序列化
+    const inner = g.tabs[0].layout as SplitNode;
     expect(inner).toMatchObject({
       type: "split", id: "inner-split", direction: "horizontal", sizes: [50, 50],
     });
-    expect(inner.children.map((g: any) => [g.id, g.tabs.map((t: any) => t.id), g.activeTabId])).toEqual([
+    expect(inner.children.map((c: any) => [c.id, c.tabs.map((t: any) => t.id), c.activeTabId])).toEqual([
       ["inner-a", ["in-a"], "in-a"],
       ["inner-b", ["in-b"], "in-b"],
     ]);
