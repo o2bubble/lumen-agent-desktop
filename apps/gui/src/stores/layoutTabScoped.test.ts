@@ -12,6 +12,7 @@ import {
   findGroup, findFirstGroup, findTabByPanelId, findParentSplit, findCollapsibleWrapper,
   removeTab, moveTab, splitGroup, closeGroup, setActiveTab, setActiveChild,
   updateSizes, toggleGroupCollapse, toggleGroupHidden, findPanelLocation, activatePanel,
+  LAYOUT_SCHEMA_VERSION, migrateLayoutData, runLayoutMigrations,
 } from "./layoutStore";
 import { removePanelsFromTree } from "./pluginLayout";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -133,6 +134,182 @@ describe("模型 + 持久化", () => {
     expect(t.children?.length).toBe(1); // 复合结构保留
     expect(t.layout).toBeUndefined();   // layout 被丢弃
     expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+// ── Ticket 2：持久化 v2 + 迁移 ──
+//
+// v1→v2 是恒等迁移（存量数据没有 layout，结构不变），v2 的**唯一**区别是
+// 标签可以自带 layout。这些测试钉住两件事：
+//   · 新格式（带内部布局）能无损往返，且内部 sizes 经既有归一化后仍守恒；
+//   · 旧格式（v0 / v1）升级到 v2 时**除了版本号，结构一个字节都不许变**。
+
+describe("持久化 v2：带内部布局的往返", () => {
+  it("内部 sizes 非等分也能深比较等价地往返（sizes 原样写、原样读）", () => {
+    const inner = split("inner-split", [
+      group("inner-a", [tab("sk-left", "in-a")]),
+      group("inner-b", [tab("sk-right", "in-b")]),
+    ]);
+    inner.sizes = [30, 70];
+    setTree(split("root", [group("outer-g", [{ ...tab("sk-outer", "tab-sk-outer"), layout: inner }])]));
+    const saved: any = serializeLayout();
+    expect(LAYOUT_SCHEMA_VERSION).toBe(2);
+    expect(saved.version).toBe(2);
+    const before = JSON.parse(JSON.stringify(saved));
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect(back.version).toBe(2);
+    expect(back.tree).toEqual(before.tree);
+    const rt = ((back.tree as SplitNode).children[0] as TabGroup).tabs[0].layout as SplitNode;
+    expect(rt.sizes).toEqual([30, 70]);
+  });
+
+  it("多层嵌套的内部结构（split 里套 split、activeTabId 不在首项）往返不丢", () => {
+    const nested: SplitNode = {
+      type: "split", id: "n-root", direction: "vertical", sizes: [25, 75],
+      children: [
+        group("n-top", [tab("notes", "n-t1")]),
+        {
+          type: "split", id: "n-h", direction: "horizontal", sizes: [40, 60],
+          children: [
+            group("n-l", [tab("sk-left", "n-l1"), tab("sk-right", "n-l2")], "n-l2"),
+            group("n-r", [tab("terminal", "n-r1")]),
+          ],
+        },
+      ],
+    };
+    setTree(split("root", [group("outer-g", [{ ...tab("sk-outer", "tab-sk-outer"), layout: nested }])]));
+    const saved: any = serializeLayout();
+    // 结构指纹先行 —— 往返两边都写不出 layout 时会「等价」通过（M9 的教训）
+    expect(saved.tree.children[0].tabs[0].layout).toMatchObject({ type: "split", id: "n-root", sizes: [25, 75] });
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect(back.tree).toEqual(saved.tree);
+    const inner = ((back.tree as SplitNode).children[0] as TabGroup).tabs[0].layout as SplitNode;
+    expect(inner.sizes).toEqual([25, 75]);
+    const rightSplit = inner.children[1] as SplitNode;
+    expect(rightSplit.sizes).toEqual([40, 60]);
+    expect(rightSplit.children[0]).toMatchObject({ id: "n-l", activeTabId: "n-l2" });
+  });
+
+  it("内部 sizes 和不为 100 时经归一化（守恒），其余结构不变", () => {
+    const data = {
+      version: 2,
+      tree: {
+        type: "group", id: "g",
+        tabs: [{
+          id: "t", panelId: "sk-outer", title: "o",
+          layout: {
+            type: "split", id: "is", direction: "horizontal", sizes: [2, 6],
+            children: [group("a", [tab("sk-left", "a1")]), group("b", [tab("sk-right", "b1")])],
+          },
+        }],
+        activeTabId: "t",
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const out = deserializeLayout(data);
+    const s = (out.tree as TabGroup).tabs[0].layout as SplitNode;
+    expect(s.sizes).toEqual([25, 75]);
+    expect((s.children[0] as TabGroup).tabs[0].id).toBe("a1");
+    expect((s.children[1] as TabGroup).tabs[0].id).toBe("b1");
+  });
+});
+
+describe("迁移 v0 / v1 → v2：结构与内容不变，只有版本号变", () => {
+  // 一份没有 layout 的 v1 数据（存量用户的典型形态）
+  const legacyTree = {
+    type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+    children: [
+      { type: "group", id: "sidebar-left", tabs: [{ id: "t1", panelId: "sessions", title: "会话" }], activeTabId: "t1" },
+      { type: "group", id: "chat-messages-group", tabs: [], activeTabId: null },
+    ],
+  };
+  const rest = { floatingPanels: [], tauriWindows: [] };
+
+  it("无 version（v0）→ 迁移后结构不变、version=2，from=0", () => {
+    const raw: any = { tree: legacyTree, ...rest };
+    const r = migrateLayoutData(JSON.parse(JSON.stringify(raw)));
+    expect(r.from).toBe(0);
+    expect(r.ok).toBe(true);
+    expect(r.data.version).toBe(2);
+    const { version, ...withoutVersion } = r.data;
+    expect(withoutVersion).toEqual(raw);
+  });
+
+  it("version:1 → 迁移后结构不变、version=2，from=1", () => {
+    const raw: any = { version: 1, tree: legacyTree, ...rest };
+    const r = migrateLayoutData(JSON.parse(JSON.stringify(raw)));
+    expect(r.from).toBe(1);
+    expect(r.ok).toBe(true);
+    expect(r.data.version).toBe(2);
+    const { version, ...withoutVersion } = r.data;
+    expect(withoutVersion).toEqual({ tree: legacyTree, ...rest });
+  });
+
+  it("v0 → v2 走**两条**迁移（0→1、1→2），每一级都被调用且顺序正确", () => {
+    const trace: number[] = [];
+    const chain = {
+      0: (d: any) => { trace.push(0); return { ...d, version: 1 }; },
+      1: (d: any) => { trace.push(1); return { ...d, version: 2 }; },
+    };
+    const r = runLayoutMigrations({ tree: legacyTree }, 0, 2, chain);
+    expect(r.ok).toBe(true);
+    expect(trace).toEqual([0, 1]);
+    expect(r.data.version).toBe(2);
+    expect(r.data.tree).toEqual(legacyTree);
+  });
+
+  it("从 v0 和 v1 迁移到 v2 的结果相同（v1 只是打了戳）", () => {
+    const fromV0 = migrateLayoutData({ tree: legacyTree, ...rest }).data;
+    const fromV1 = migrateLayoutData({ version: 1, tree: legacyTree, ...rest }).data;
+    expect(fromV0).toEqual(fromV1);
+  });
+
+  it("真实迁移链在 v0→v2 上无断点（不是靠注入的假链）", () => {
+    // 与 migrateLayoutData 走同一条真实链：结果 ok 且版本为 2
+    const r = migrateLayoutData({ tree: legacyTree, ...rest });
+    expect(r.ok).toBe(true);
+    expect(r.data.version).toBe(2);
+  });
+});
+
+describe("损坏数据兜底：内部 layout 非法 → 回退单面板，不崩", () => {
+  it("垃圾 layout（字符串/数字/数组/缺 type/空 split）一律丢弃", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const junk = [
+      "garbage", 42, [], [1, 2], {}, { type: "nope" }, { type: "split", id: "s", children: [] },
+      { type: "group" }, // 缺 tabs
+    ];
+    for (const j of junk) {
+      const out = deserializeLayout({
+        version: 2,
+        tree: { type: "group", id: "g", tabs: [{ id: "t", panelId: "sk-outer", title: "o", layout: j }], activeTabId: "t" },
+        floatingPanels: [], tauriWindows: [],
+      });
+      const t = (out.tree as TabGroup).tabs[0];
+      expect(t.layout, JSON.stringify(j)).toBeUndefined();
+      expect(t.panelId).toBe("sk-outer");
+    }
+    warn.mockRestore();
+  });
+
+  it("垃圾 layout 不影响同组其他合法标签", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const out = deserializeLayout({
+      version: 2,
+      tree: {
+        type: "group", id: "g",
+        tabs: [
+          { id: "bad", panelId: "sk-outer", title: "x", layout: "oops" },
+          { id: "good", panelId: "sk-left", title: "y", layout: group("ig", [tab("notes", "it")]) },
+        ],
+        activeTabId: "bad",
+      },
+      floatingPanels: [], tauriWindows: [],
+    });
+    const tabs = (out.tree as TabGroup).tabs;
+    expect(tabs[0].layout).toBeUndefined();
+    expect(tabs[1].layout?.type).toBe("group");
     warn.mockRestore();
   });
 });
