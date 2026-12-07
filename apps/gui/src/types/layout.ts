@@ -144,6 +144,24 @@ export interface TauriWindow extends WindowGeometry {
   group: WindowTabGroup;
 }
 
+/**
+ * 标签内部的浮窗。
+ *
+ * 形状与 `FloatingWindow` 相同，但 **`x` / `y` 相对所属标签的内容区**（不是视口），
+ * 且渲染在内容区的定位上下文里、被它裁切。单独取名是为了让两种语义在类型上可辨 ——
+ * 把视口坐标的浮窗误当成内容区坐标会直接飘出屏幕。
+ */
+export interface TabFloatingWindow extends WindowGeometry {
+  type: "floating";
+  id: string;
+  group: WindowTabGroup;
+  /** 层叠次序：只在所属标签内部比较 */
+  zIndex: number;
+  chrome?: FloatingChrome;
+  /** 最小化：只藏不卸（与全局浮窗同一套语义） */
+  minimized?: boolean;
+}
+
 /** 标签实例 — 可以是单 panel 也可以是复合组（嵌套子 tab） */
 export interface TabInstance {
   id: string;
@@ -155,6 +173,16 @@ export interface TabInstance {
   /** 复合组：嵌套子 tab，Activity Bar 只占一个图标位 */
   children?: TabInstance[];
   activeChildId?: string | null;
+  /**
+   * 标签自带的**浮动面板**（Tab-scoped floats）。
+   *
+   * 与全局浮窗（`floatingPanels`）的区别：坐标相对**本标签的内容区**而不是视口，
+   * 渲染为 `position: absolute` 并被内容区 `overflow: hidden` 裁切，位置也限制在
+   * 内容区内；切走标签时随挂载层一起隐藏（保持挂载，状态不丢）。
+   *
+   * 由「把内部布局里的标签拖到空白处」创建。
+   */
+  floats?: TabFloatingWindow[];
   /**
    * 标签自带的布局子树（Tab-scoped layout）。**缺失 = 单面板（现状）**。
    *

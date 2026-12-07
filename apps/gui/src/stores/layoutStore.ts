@@ -1,4 +1,4 @@
-import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup } from "../types/layout";
+import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup, type TabFloatingWindow } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
@@ -109,6 +109,16 @@ function serializeTab(tab: TabInstance): any {
   if (tab.children) out.children = tab.children.map(serializeTab);
   // 标签自带布局（与 children 互斥，见 deserializeTab）
   if (tab.layout && !tab.children?.length) out.layout = serializeNode(tab.layout);
+  // 标签内部浮窗（坐标相对标签内容区）
+  if (tab.floats?.length) {
+    out.floats = tab.floats.map((fp) => ({
+      type: "floating", id: fp.id,
+      x: fp.x, y: fp.y, width: fp.width, height: fp.height, zIndex: fp.zIndex,
+      ...(fp.chrome ? { chrome: fp.chrome } : {}),
+      ...(fp.minimized === true ? { minimized: true } : {}),
+      group: serializeNode(fp.group),
+    }));
+  }
   return out;
 }
 
@@ -304,7 +314,35 @@ function deserializeTab(data: any): TabInstance {
     ...(children ? { children } : {}),
     ...(data.activeChildId ? { activeChildId: data.activeChildId } : {}),
     ...deserializeTabLayout(data, children),
+    ...deserializeTabFloats(data),
   };
+}
+
+/**
+ * 标签内部浮窗的反序列化。形状非法（缺 group / 非对象）的单个浮窗丢弃并 warn，
+ * 不影响同标签的其它浮窗与布局本身。
+ */
+function deserializeTabFloats(data: any): { floats?: TabFloatingWindow[] } {
+  const raw = data.floats;
+  if (!Array.isArray(raw) || raw.length === 0) return {};
+  const out: TabFloatingWindow[] = [];
+  for (const fp of raw) {
+    if (!fp || typeof fp !== "object" || !fp.group) continue;
+    const group = deserializeNode(fp.group);
+    if (group.type !== "group" || group.tabs.length === 0) continue;
+    out.push({
+      type: "floating", id: fp.id,
+      x: Number.isFinite(fp.x) ? fp.x : 40,
+      y: Number.isFinite(fp.y) ? fp.y : 40,
+      width: Number.isFinite(fp.width) && fp.width > 0 ? fp.width : 420,
+      height: Number.isFinite(fp.height) && fp.height > 0 ? fp.height : 320,
+      zIndex: Number.isFinite(fp.zIndex) ? fp.zIndex : 10,
+      ...(fp.chrome ? { chrome: fp.chrome } : {}),
+      ...(fp.minimized === true ? { minimized: true as const } : {}),
+      group,
+    });
+  }
+  return out.length ? { floats: out } : {};
 }
 
 /**
@@ -1869,6 +1907,153 @@ function layoutTabCount(node: LayoutNode): number {
     return node.tabs.reduce((s, t) => s + 1 + (t.layout ? layoutTabCount(t.layout) : 0), 0);
   }
   return node.children.reduce((s, c) => s + layoutTabCount(c), 0);
+}
+
+// ── 标签内部浮窗（Tab-scoped floats）──
+//
+// 坐标相对**所属标签的内容区**（不是视口），渲染在内容区的定位上下文里并被它裁切。
+// 生命周期跟随标签：切走隐藏（挂载层保持），删除标签连带删除（随标签数据一起没了）。
+
+/**
+ * 按**外层标签 id** 找它所在的组（不含内部布局里的副本）。
+ *
+ * 内部浮窗的创建要拿到宿主标签 —— 拖拽来源作用域 `tab:<id>` 给的是标签 id，
+ * 而 `addTabFloat` 需要 groupId。
+ */
+export function findOuterGroupOfTabId(root: LayoutNode, tabId: string): { groupId: string; tab: TabInstance } | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const f = findOuterGroupOfTabId(c, tabId);
+      if (f) return f;
+    }
+    return null;
+  }
+  // 只在**顶层组**里找带 layout 的那一份（内部布局里的副本不算）
+  const tab = root.tabs.find((t) => t.id === tabId && !!t.layout);
+  return tab ? { groupId: root.id, tab } : null;
+}
+
+/** 在某个标签的内容区里创建一个浮窗。返回新浮窗 id；标签不存在时返回 null。 */
+export function addTabFloat(
+  groupId: string,
+  tabId: string,
+  group: WindowTabGroup,
+  x: number, y: number, width: number, height: number,
+  chrome?: FloatingChrome,
+): string | null {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return null;
+  const id = `tabfloat-${crypto.randomUUID()}`;
+  const floats = [...(ref.floats ?? [])];
+  floats.push({
+    type: "floating", id, group, x, y, width, height,
+    zIndex: Math.max(10, ...floats.map((f) => f.zIndex)) + 1,
+    ...(chrome ? { chrome } : {}),
+  });
+  setTree(mapGroup(tree, groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((tb) => (tb.id === tabId ? { ...tb, floats } : tb)),
+  })));
+  return id;
+}
+
+/** 改内部浮窗（局部字段）。返回是否找到。 */
+export function updateTabFloat(
+  groupId: string, tabId: string, floatId: string,
+  patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex">>,
+): boolean {
+  let found = false;
+  setTree(mapGroup(tree, groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((tab) => {
+      if (tab.id !== tabId || !tab.floats?.some((f) => f.id === floatId)) return tab;
+      found = true;
+      return {
+        ...tab,
+        floats: tab.floats.map((f) => {
+          if (f.id !== floatId) return f;
+          const next: TabFloatingWindow = { ...f, ...patch };
+          // 传 undefined = 显式清除（chrome 传 undefined 表示「恢复传统浮窗」）
+          if ("chrome" in patch && patch.chrome === undefined) delete next.chrome;
+          if ("minimized" in patch && patch.minimized !== true) delete next.minimized;
+          return next;
+        }),
+      };
+    }),
+  })));
+  return found;
+}
+
+/** 删除内部浮窗。 */
+export function removeTabFloat(groupId: string, tabId: string, floatId: string): boolean {
+  let found = false;
+  setTree(mapGroup(tree, groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((tab) => {
+      if (tab.id !== tabId || !tab.floats?.some((f) => f.id === floatId)) return tab;
+      found = true;
+      const floats = tab.floats.filter((f) => f.id !== floatId);
+      // 删光时**把键去掉**，不是留一个 undefined —— 否则序列化/深比较
+      // 都会把它当成「有这个字段」，与从未有浮窗的标签不等价。
+      const { floats: _drop, ...rest } = tab;
+      void _drop;
+      return floats.length ? { ...rest, floats } : rest;
+    }),
+  })));
+  return found;
+}
+
+/** 置顶内部浮窗（只在所属标签内部比较 zIndex）。 */
+export function bringTabFloatToFront(groupId: string, tabId: string, floatId: string): void {
+  const ref = findOuterTabRef(groupId, tabId);
+  const max = Math.max(10, ...(ref?.floats ?? []).map((f) => f.zIndex));
+  updateTabFloat(groupId, tabId, floatId, { zIndex: max + 1 });
+}
+
+/**
+ * 把一节标签变成**所属标签的内部浮窗** —— 内部浮窗的创建入口。
+ *
+ * 把内部布局里的标签拖到空白处时调用。鼠标点是视口坐标，这里换算成
+ * **内容区相对坐标**并夹进内容区（浮窗不能露出标签范围）。
+ */
+export function createTabFloatFromTab(
+  hostGroupId: string,
+  hostTabId: string,
+  tab: TabInstance,
+  containerRect: { left: number; top: number; width: number; height: number },
+  mouseX: number, mouseY: number,
+): string | null {
+  const tabClone: TabInstance = {
+    ...tab,
+    id: `tab-${tab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
+    icon: tab.icon ?? "default",
+    children: tab.children ? tab.children.map((c) => ({ ...c })) : undefined,
+  };
+  const group: WindowTabGroup = {
+    type: "group",
+    id: `group-float-${crypto.randomUUID()}`,
+    tabs: [tabClone],
+    activeTabId: tabClone.id,
+  };
+  const W = 420, H = 320;
+  const relX = Math.max(0, Math.min(Math.max(0, containerRect.width - W), mouseX - containerRect.left - W / 2));
+  const relY = Math.max(0, Math.min(Math.max(0, containerRect.height - H), mouseY - containerRect.top - H / 2));
+  return addTabFloat(hostGroupId, hostTabId, group, relX, relY, W, H);
+}
+
+/**
+ * 把内部浮窗的坐标/尺寸夹进内容区。拖拽与缩放都以它为落点 ——
+ * 用户要求「浮动的位置裁切不能超过当前标签的显示范围」，这里保证即便拖到边缘
+ * 也至少留一部分可见、可再抓回来（不允许整窗移出可视区）。
+ */
+export function clampTabFloatToArea(
+  fp: { x: number; y: number; width: number; height: number },
+  area: { width: number; height: number },
+  minVisible = 48,
+): { x: number; y: number } {
+  const x = Math.max(minVisible - fp.width, Math.min(area.width - minVisible, fp.x));
+  const y = Math.max(0, Math.min(area.height - minVisible, fp.y));
+  return { x, y };
 }
 
 /** 内部布局里「最后一个组的最后一个标签」——关闭会被拒绝 */

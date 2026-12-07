@@ -1,0 +1,236 @@
+// ── 标签内部浮窗（Tab-scoped floats）──
+//
+// 与全局浮窗的关键差别只有三条，全部锁在这里：
+//   1. 坐标相对**标签内容区**（不是视口）
+//   2. 位置被夹在内容区内（用户要求：裁切不能超过标签显示范围）
+//   3. 生命周期跟随标签 —— 切走随挂载层隐藏、标签没了它也没了
+
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  resetLayout, getTree, setTree, findGroup,
+  addTabFloat, updateTabFloat, removeTabFloat, bringTabFloatToFront,
+  createTabFloatFromTab, clampTabFloatToArea, findOuterGroupOfTabId,
+  serializeLayout, deserializeLayout, refreshAllTitles,
+} from "./layoutStore";
+import { registerPanel } from "./panelRegistry";
+import type { LayoutNode } from "../types/layout";
+
+const mk = (id: string) => ({
+  id, title: id, icon: "default" as const, defaultView: "main",
+  views: [{ id: "main", title: id, render: () => null }],
+});
+
+/** 外层一个组，组里一个带内部布局的标签（内部布局 root-h 左 | 右）。 */
+function hostTree(): LayoutNode {
+  return {
+    type: "split", id: "root", direction: "horizontal", sizes: [100],
+    children: [{
+      type: "group", id: "outer-g", activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "sk-host", title: "host",
+        layout: {
+          type: "split", id: "inner-split", direction: "horizontal", sizes: [50, 50],
+          children: [
+            { type: "group", id: "inner-a", activeTabId: "ia", tabs: [{ id: "ia", panelId: "sk-a", title: "a" }] },
+            { type: "group", id: "inner-b", activeTabId: "ib", tabs: [{ id: "ib", panelId: "sk-b", title: "b" }] },
+          ],
+        },
+      }],
+    }],
+  };
+}
+
+const floatGroup = () => ({
+  type: "group" as const, id: "fg", tabs: [{ id: "ft", panelId: "sk-a", title: "a" }], activeTabId: "ft",
+});
+
+const floatsOf = (tabId = "host-tab") =>
+  findGroup(getTree(), "outer-g")!.tabs.find((t) => t.id === tabId)?.floats ?? [];
+
+beforeEach(() => {
+  for (const p of ["sk-host", "sk-a", "sk-b"]) registerPanel(mk(p));
+  resetLayout();
+});
+
+describe("新增 / 修改 / 删除", () => {
+  it("在标签内容区里建浮窗，坐标原样保存（相对内容区，不是视口）", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 30, 40, 300, 200);
+    expect(id).toBeTruthy();
+    const fp = floatsOf()[0];
+    expect(fp.x).toBe(30);
+    expect(fp.y).toBe(40);
+    expect(fp.width).toBe(300);
+    expect(fp.group.tabs[0].panelId).toBe("sk-a");
+  });
+
+  it("多个浮窗的 zIndex 递增（后建的在前）", () => {
+    setTree(hostTree());
+    addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100);
+    addTabFloat("outer-g", "host-tab", floatGroup(), 10, 10, 100, 100);
+    const [a, b] = floatsOf();
+    expect(b.zIndex).toBeGreaterThan(a.zIndex);
+  });
+
+  it("置顶把 zIndex 抬到最高", () => {
+    setTree(hostTree());
+    const a = addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100)!;
+    addTabFloat("outer-g", "host-tab", floatGroup(), 10, 10, 100, 100);
+    bringTabFloatToFront("outer-g", "host-tab", a);
+    const list = floatsOf();
+    expect(list.find((f) => f.id === a)!.zIndex).toBeGreaterThan(Math.min(...list.map((f) => f.zIndex)));
+  });
+
+  it("改坐标 / 尺寸 / 标题栏 / 最小化", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100)!;
+    updateTabFloat("outer-g", "host-tab", id, { x: 12, y: 34 });
+    expect(floatsOf()[0]).toMatchObject({ x: 12, y: 34 });
+    updateTabFloat("outer-g", "host-tab", id, { chrome: { titleBar: false } });
+    expect(floatsOf()[0].chrome).toEqual({ titleBar: false });
+    updateTabFloat("outer-g", "host-tab", id, { minimized: true });
+    expect(floatsOf()[0].minimized).toBe(true);
+    // 取消最小化要真的**删掉**字段（不是留 undefined 键）
+    updateTabFloat("outer-g", "host-tab", id, { minimized: false });
+    expect("minimized" in floatsOf()[0]).toBe(false);
+  });
+
+  it("删除浮窗；删最后一个时 floats 字段整个清掉", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100)!;
+    expect(removeTabFloat("outer-g", "host-tab", id)).toBe(true);
+    expect(floatsOf()).toHaveLength(0);
+    expect("floats" in findGroup(getTree(), "outer-g")!.tabs[0]).toBe(false);
+  });
+
+  it("标签不存在 → 不创建（返回 null）", () => {
+    setTree(hostTree());
+    expect(addTabFloat("outer-g", "no-such-tab", floatGroup(), 0, 0, 10, 10)).toBeNull();
+  });
+
+  it("内部布局里的组不能当宿主（addTabFloat 必须拒绝）", () => {
+    setTree(hostTree());
+    // inner-a 是内部组：findOuterTabRef 对它返回 null，任何浮窗都不该被创建
+    expect(addTabFloat("inner-a", "ia", floatGroup(), 0, 0, 100, 100)).toBeNull();
+    expect(floatsOf()).toHaveLength(0);
+  });
+
+  it("不会误加到内部布局里的同名标签上（只认外层那一份）", () => {
+    setTree(hostTree());
+    addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100);
+    const inner = findGroup(getTree(), "inner-a")!;
+    expect("floats" in inner.tabs[0]).toBe(false);
+  });
+});
+
+describe("clampTabFloatToArea — 不能拖出标签显示范围", () => {
+  const area = { width: 800, height: 600 };
+
+  it("正常位置原样返回", () => {
+    expect(clampTabFloatToArea({ x: 100, y: 50, width: 300, height: 200 }, area)).toEqual({ x: 100, y: 50 });
+  });
+
+  it("拖出右边 → 拉回（至少留 minVisible 可见）", () => {
+    const { x } = clampTabFloatToArea({ x: 2000, y: 0, width: 300, height: 200 }, area);
+    expect(x).toBe(area.width - 48);
+  });
+
+  it("拖出左边 → 不允许整窗跑到左边界外", () => {
+    const { x } = clampTabFloatToArea({ x: -5000, y: 0, width: 300, height: 200 }, area);
+    expect(x).toBe(48 - 300);
+  });
+
+  it("拖出下方 → 至少留标题区可见", () => {
+    const { y } = clampTabFloatToArea({ x: 0, y: 5000, width: 300, height: 200 }, area);
+    expect(y).toBe(area.height - 48);
+  });
+
+  it("拖出上方 → 顶边贴齐（标题栏可见）", () => {
+    expect(clampTabFloatToArea({ x: 0, y: -999, width: 300, height: 200 }, area).y).toBe(0);
+  });
+});
+
+describe("createTabFloatFromTab — 视口鼠标点换算成内容区坐标", () => {
+  it("鼠标落在容器中心 → 浮窗以鼠标为中心", () => {
+    setTree(hostTree());
+    const rect = { left: 400, top: 100, width: 800, height: 600 };
+    createTabFloatFromTab("outer-g", "host-tab", { id: "x", panelId: "sk-a", title: "a" }, rect, 800, 400);
+    const fp = floatsOf()[0];
+    expect(fp.x).toBe(400 - 420 / 2);   // 鼠标 x=800 → 相对 400 → 再减半个宽度
+    expect(fp.y).toBe(300 - 320 / 2);
+  });
+
+  it("鼠标在容器右下角 → 浮窗被夹在容器内（不越界）", () => {
+    setTree(hostTree());
+    const rect = { left: 0, top: 0, width: 500, height: 400 };
+    createTabFloatFromTab("outer-g", "host-tab", { id: "x", panelId: "sk-a", title: "a" }, rect, 500, 400);
+    const fp = floatsOf()[0];
+    expect(fp.x).toBeGreaterThanOrEqual(0);
+    expect(fp.x).toBeLessThanOrEqual(500 - 420);
+    expect(fp.y).toBeGreaterThanOrEqual(0);
+    expect(fp.y).toBeLessThanOrEqual(400 - 320);
+  });
+});
+
+describe("持久化", () => {
+  it("浮窗随标签序列化 → 反序列化后原样恢复（含坐标与外壳）", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 33, 44, 320, 240, { titleBar: false })!;
+    updateTabFloat("outer-g", "host-tab", id, { minimized: true });
+
+    const saved: any = serializeLayout();
+    const tab = saved.tree.children[0].tabs[0];
+    expect(tab.floats).toHaveLength(1);
+    expect(tab.floats[0]).toMatchObject({ x: 33, y: 44, width: 320, height: 240, minimized: true });
+    expect(tab.floats[0].chrome).toEqual({ titleBar: false });
+
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    const backTab = (back.tree as any).children[0].tabs[0];
+    expect(backTab.floats[0]).toMatchObject({ x: 33, y: 44, width: 320, height: 240, minimized: true });
+  });
+
+  it("损坏的浮窗条目被丢弃，其余保留（不影响标签本身）", () => {
+    const bad = {
+      version: 2,
+      tree: {
+        type: "group", id: "g", activeTabId: "t",
+        tabs: [{
+          id: "t", panelId: "sk-host", title: "h",
+          floats: [
+            { id: "ok", x: 1, y: 2, width: 100, height: 80, zIndex: 5, group: { type: "group", id: "fg2", tabs: [{ id: "x", panelId: "sk-a", title: "a" }], activeTabId: "x" } },
+            { id: "no-group" },
+            null,
+          ],
+        }],
+      },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    const tab = (back.tree as any).tabs[0];
+    expect(tab.panelId).toBe("sk-host");
+    expect(tab.floats).toHaveLength(1);
+    expect(tab.floats[0].id).toBe("ok");
+  });
+
+  it("没有浮窗的标签不写出 floats 字段（不增加持久化噪音）", () => {
+    setTree(hostTree());
+    const saved: any = serializeLayout();
+    expect("floats" in saved.tree.children[0].tabs[0]).toBe(false);
+  });
+});
+
+describe("跟随标签", () => {
+  it("findOuterGroupOfTabId 只找带 layout 的外层那份", () => {
+    setTree(hostTree());
+    const hit = findOuterGroupOfTabId(getTree(), "host-tab");
+    expect(hit?.groupId).toBe("outer-g");
+    expect(hit?.tab.id).toBe("host-tab");
+  });
+
+  it("标签标题刷新后浮窗不丢", () => {
+    setTree(hostTree());
+    addTabFloat("outer-g", "host-tab", floatGroup(), 5, 5, 100, 100);
+    refreshAllTitles();
+    expect(floatsOf()).toHaveLength(1);
+  });
+});

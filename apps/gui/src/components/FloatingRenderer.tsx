@@ -1,13 +1,14 @@
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
 import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
-import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating } from "../stores/layoutStore";
+import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFloatingChrome, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
 import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, ROOT_EDGE_GROUPS } from "./LayoutRenderer";
 import { showCtxMenu } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
-import type { FloatingWindow, FloatingChrome, TabInstance } from "../types/layout";
+import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
+import { clampTabFloatToArea } from "../stores/layoutStore";
 import { iconFor } from "../utils/icons";
 import { t } from "../i18n";
 
@@ -183,7 +184,30 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
 
 // ── 悬浮面板视图 ──
 
-function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
+/**
+ * 浮窗视图。
+ *
+ * `anchor` 决定坐标系：
+ *  - `"viewport"`（缺省）：`position: fixed`，x/y 是**视口**坐标（全局浮窗）
+ *  - `"container"`：`position: absolute`，x/y 是**所属容器**（标签内容区）坐标，
+ *    拖动/缩放结果都被夹在容器内 —— 内部浮窗不能露出标签范围。
+ */
+export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize }: {
+  panel: FloatingWindow | TabFloatingWindow;
+  anchor?: "viewport" | "container";
+  /** 容器尺寸（仅 anchor="container" 时需要，用于夹取） */
+  containerSize?: { width: number; height: number };
+  /**
+   * 持久化回调（仅 anchor="container"）：指向所属标签。
+   * 不传则改动只留在 DOM 上（全局浮窗走既有 store 函数）。
+   */
+  onUpdate?: (patch: { x?: number; y?: number; width?: number; height?: number }) => void;
+  /** 改外壳（标题栏开关等）。不传则全局浮窗走 updateFloatingChrome。 */
+  onChromeChange?: (chrome: FloatingChrome | undefined) => void;
+  /** 关闭 / 最小化。不传则走全局浮窗的对应 store 函数。 */
+  onClose?: () => void;
+  onMinimize?: () => void;
+}) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     type: "move" | "resize"; dir?: string;
@@ -193,6 +217,12 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
   } | null>(null);
 
   const chrome = resolveChrome(panel.chrome);
+  /** 切换标题栏：显式写 false（而不是删除对象）—— 用户切走的正是默认的「有标题栏」。 */
+  const toggleTitleBar = useCallback(() => {
+    const next = { ...(panel.chrome ?? {}), titleBar: !chrome.titleBar };
+    if (onChromeChange) onChromeChange(next);
+    else updateFloatingChrome(panel.id, next);
+  }, [panel.id, panel.chrome, chrome.titleBar, onChromeChange]);
   const group = panel.group;
   // 兜底到第一个 tab：早期版本的浮窗可能存着对不上的 activeTabId（空串），
   // 那样标题与内容都解析不出来，整窗只剩「无内容」。
@@ -213,7 +243,7 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
 
   const onDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
-    bringFloatingToFront(panel.id);
+    if (anchor === "viewport") bringFloatingToFront(panel.id);
     dragRef.current = {
       type: "move",
       sx: e.clientX, sy: e.clientY,
@@ -227,16 +257,28 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
       const dy = ev.clientY - dragRef.current.sy;
       const el = panelRef.current;
       if (el) {
-        el.style.left = `${dragRef.current.ix + dx}px`;
-        el.style.top = `${dragRef.current.iy + dy}px`;
+        const next = { x: dragRef.current.ix + dx, y: dragRef.current.iy + dy };
+        if (anchor === "container" && containerSize) {
+          const c = clampTabFloatToArea({ ...next, width: panel.width, height: panel.height }, containerSize);
+          el.style.left = `${c.x}px`;
+          el.style.top = `${c.y}px`;
+        } else {
+          el.style.left = `${next.x}px`;
+          el.style.top = `${next.y}px`;
+        }
       }
     }
     function onUp() {
       if (!dragRef.current) return;
       const el = panelRef.current;
       if (el) {
-        const rect = el.getBoundingClientRect();
-        updateFloatingPosition(panel.id, rect.left, rect.top);
+        if (anchor === "container") {
+          // 容器坐标：offsetLeft/offsetTop 就是相对定位父级的值
+          onUpdate?.({ x: el.offsetLeft, y: el.offsetTop });
+        } else {
+          const rect = el.getBoundingClientRect();
+          updateFloatingPosition(panel.id, rect.left, rect.top);
+        }
       }
       dragRef.current = null;
       document.removeEventListener("mousemove", onMove);
@@ -253,7 +295,7 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
   const onResizeMouseDown = useCallback((e: React.MouseEvent, dir: string) => {
     e.preventDefault();
     e.stopPropagation();
-    bringFloatingToFront(panel.id);
+    if (anchor === "viewport") bringFloatingToFront(panel.id);
     dragRef.current = {
       type: "resize", dir,
       sx: e.clientX, sy: e.clientY,
@@ -288,9 +330,14 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
       if (!dragRef.current) return;
       const el = panelRef.current;
       if (el) {
-        const rect = el.getBoundingClientRect();
-        updateFloatingPosition(panel.id, rect.left, rect.top);
-        updateFloatingSize(panel.id, rect.width, rect.height);
+        if (anchor === "container") {
+          // 容器坐标：offsetLeft/Top 相对定位父级；尺寸用 offsetWidth/Height
+          onUpdate?.({ x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
+        } else {
+          const rect = el.getBoundingClientRect();
+          updateFloatingPosition(panel.id, rect.left, rect.top);
+          updateFloatingSize(panel.id, rect.width, rect.height);
+        }
       }
       dragRef.current = null;
       document.removeEventListener("mousemove", onMove);
@@ -298,7 +345,7 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y, panel.width, panel.height]);
+  }, [panel.id, panel.x, panel.y, panel.width, panel.height, anchor, onUpdate]);
 
   const cursorMap: Record<string, string> = {
     n: "n-resize", ne: "ne-resize", e: "e-resize", se: "se-resize",
@@ -326,12 +373,14 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
         if (chrome.titleBar) return;
         e.preventDefault();
         showCtxMenu(e.clientX, e.clientY, [
-          { label: t("floating.minimize"), action: () => minimizeFloating(panel.id) },
-          { label: t("layout.closeGroup"), action: () => removeFloatingPanel(panel.id) },
+          { label: t("floating.showTitleBar"), action: toggleTitleBar },
+          { label: t("floating.minimize"), action: () => (onMinimize ? onMinimize() : minimizeFloating(panel.id)) },
+          { label: t("layout.closeGroup"), action: () => (onClose ? onClose() : removeFloatingPanel(panel.id)) },
         ]);
       }}
       style={{
         ...FLOATING_WIN_BASE,
+        ...(anchor === "container" ? { position: "absolute" as const } : null),
         ...(chrome.background ? FLOATING_BG : null),
         ...(chrome.border ? FLOATING_BORDER : null),
         ...(chrome.shadow ? FLOATING_SHADOW : null),
@@ -488,20 +537,32 @@ function FloatingPanelView({ panel }: { panel: FloatingWindow }) {
           role="button"
           tabIndex={0}
           aria-label={t("floating.minimize")}
-          onClick={(e) => { e.stopPropagation(); minimizeFloating(panel.id); }}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); minimizeFloating(panel.id); } }}
+          onClick={(e) => { e.stopPropagation(); onMinimize ? onMinimize() : minimizeFloating(panel.id); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onMinimize ? onMinimize() : minimizeFloating(panel.id); } }}
           style={FLOATING_MIN_BTN}
           title={t("floating.minimize")}
         >
           –
+        </div>
+        {/* 隐藏标题栏 —— 无标题栏形态的入口（右键菜单里有对应的「显示标题栏」） */}
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={t("floating.hideTitleBar")}
+          onClick={(e) => { e.stopPropagation(); toggleTitleBar(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleTitleBar(); } }}
+          style={FLOATING_MIN_BTN}
+          title={t("floating.hideTitleBar")}
+        >
+          ▾
         </div>
         {/* 关闭按钮 */}
         <div
           role="button"
           tabIndex={0}
           aria-label={t("floating.close")}
-          onClick={(e) => { e.stopPropagation(); removeFloatingPanel(panel.id); }}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); removeFloatingPanel(panel.id); } }}
+          onClick={(e) => { e.stopPropagation(); onClose ? onClose() : removeFloatingPanel(panel.id); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClose ? onClose() : removeFloatingPanel(panel.id); } }}
           style={FLOATING_CLOSE_BTN}
           title={t("floating.close")}
         >

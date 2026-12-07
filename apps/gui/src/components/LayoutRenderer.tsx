@@ -6,13 +6,14 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findOwnerOfInnerGroup, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
 import { GROUP_ICON_POOL, iconFor, isSvgIconSpec } from "../utils/icons";
 import { layoutMode } from "../stores/layoutMode";
+import { FloatingPanelView } from "./FloatingRenderer";
 import { shouldAcceptTarget, pickInnermostGroup, resolveSourceScope, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
 import { dragCrossScope } from "../stores/dragCrossScope";
 
@@ -826,6 +827,35 @@ function executeDrop(explicitTarget?: DropTarget) {
       dragState.tab = null;
       return;
     }
+
+    // 来源在**某个标签的内部布局**里 → 变成该标签的**内部浮窗**（不飞出标签范围）。
+    // 这是内部浮窗的创建入口：把内部布局里的标签拖到空白处。
+    const ownerTabId = dragState.sourceScope?.startsWith("tab:")
+      ? dragState.sourceScope.slice("tab:".length)
+      : null;
+    const owner = ownerTabId ? findOuterGroupOfTabId(getTree(), ownerTabId) : null;
+    const hostEl = ownerTabId
+      ? (document.querySelector(`[data-tab-layout="${ownerTabId}"]`) as HTMLElement | null)
+      : null;
+    if (tab && owner && hostEl) {
+      const r = hostEl.getBoundingClientRect();
+      const newId = createTabFloatFromTab(
+        owner.groupId, owner.tab.id, tab,
+        { left: r.left, top: r.top, width: r.width, height: r.height },
+        lastMousePos.x, lastMousePos.y,
+      );
+      if (newId) {
+        // 从内部的组里摘掉（源组与宿主标签分开处理：compound 子标签走另一个分支）
+        if (dragState.compoundParentId) {
+          removeChildFromCompound(dragState.sourceGroupId, dragState.compoundParentId, tab.id);
+        } else {
+          removeTab(dragState.sourceGroupId, tab.id);
+        }
+        dragState.tab = null;
+        return;
+      }
+    }
+
     if (tab && !dragState.sourceFloatingId) {
       if (dragState.compoundParentId) {
         removeChildFromCompound(dragState.sourceGroupId, dragState.compoundParentId, tab.id);
@@ -1534,9 +1564,23 @@ export function resolveTabContentMode(
 /** 带布局标签的挂载容器 —— 标签生命周期内**保持挂载**，非活动时 display:none。
  *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
  *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
-function TabLayoutMount({ tab, active, probe }: { tab: TabInstance; active: boolean; probe?: (tab: TabInstance, branch: string) => void }) {
+function TabLayoutMount({ tab, active, groupId, probe }: {
+  tab: TabInstance; active: boolean; groupId: string;
+  probe?: (tab: TabInstance, branch: string) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [, tick] = useState(0);
+  // 容器尺寸要等布局完成才知道 —— 挂载后量一次，窗口尺寸变化时再量
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => tick((v) => v + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   return (
     <div
+      ref={hostRef}
       data-tab-layout={tab.id}
       style={{
         display: active ? "flex" : "none",
@@ -1548,9 +1592,27 @@ function TabLayoutMount({ tab, active, probe }: { tab: TabInstance; active: bool
         minWidth: 0,
         minHeight: 0,
         overflow: "hidden",
+        // 内部浮窗的定位上下文：坐标相对这里，且被上面的 overflow 裁切
+        position: "relative",
       }}
     >
       <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
+      {/* 标签内部浮窗：覆盖在内部布局之上，坐标相对本容器，超出部分被裁掉 */}
+      {tab.floats?.map((fp) => (
+        <FloatingPanelView
+          key={fp.id}
+          panel={fp}
+          anchor="container"
+          containerSize={{
+            width: hostRef.current?.clientWidth ?? 0,
+            height: hostRef.current?.clientHeight ?? 0,
+          }}
+          onUpdate={(patch) => updateTabFloat(groupId, tab.id, fp.id, patch)}
+          onChromeChange={(chrome) => updateTabFloat(groupId, tab.id, fp.id, { chrome })}
+          onClose={() => removeTabFloat(groupId, tab.id, fp.id)}
+          onMinimize={() => updateTabFloat(groupId, tab.id, fp.id, { minimized: true })}
+        />
+      ))}
     </div>
   );
 }
@@ -1591,7 +1653,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
     if (layoutTabs.length === 0) return contentRender ? contentRender() : null;
     const mounts = layoutTabs.map((t) => {
       probe?.(t, "layout");
-      return <TabLayoutMount key={t.id} tab={t} active={t.id === node.activeTabId} probe={probe} />;
+      return <TabLayoutMount key={t.id} tab={t} active={t.id === node.activeTabId} groupId={node.id} probe={probe} />;
     });
     // 活动标签是单面板/复合时才渲染它的内容；带布局的由其挂载层渲染
     const activeContent = activeTab && resolveTabContentMode(activeTab) !== "nested" && contentRender
