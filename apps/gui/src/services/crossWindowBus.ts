@@ -86,6 +86,7 @@ const STICKY_TOPICS = new Set([
   "settings",
   "workers.status",
   "layout.mode",
+  "layout.crossScope",
 ]);
 
 // ── Internal State ──

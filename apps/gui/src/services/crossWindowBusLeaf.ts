@@ -287,6 +287,11 @@ export function startCrossWindowBusLeaf(subscriptions: string[]): void {
     import("../stores/layoutMode").then((m) => m.layoutMode.syncFromBus(p as boolean));
   });
 
+  // ── Cross-scope drag mode ──
+  crossWindowBus.subscribe("layout.crossScope", (p) => {
+    import("../stores/dragCrossScope").then((m) => m.dragCrossScope.syncFromBus(p as boolean));
+  });
+
   console.log("[DataBus Leaf] Started — mirroring stores from DataBus");
   } catch (e) {
     console.error("[DataBus Leaf] 订阅过程中抛错:", e);
