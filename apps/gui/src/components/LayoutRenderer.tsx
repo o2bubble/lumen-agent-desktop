@@ -377,7 +377,7 @@ function getVis(child: LayoutNode): Visibility {
   return child.visibility || "expanded";
 }
 
-function SplitView({ node }: { node: SplitNode }) {
+function SplitView({ node, probe }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
   const isHoriz = node.direction === "horizontal";
@@ -446,7 +446,7 @@ function SplitView({ node }: { node: SplitNode }) {
               {collapsed && child.type === "split" ? (
                 <CollapsedColumnBar split={child} />
               ) : (
-                <LayoutNodeView node={child} />
+                <LayoutNodeView node={child} probe={probe} />
               )}
             </div>
             {showDivider && (
@@ -1331,7 +1331,42 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
 
 // ── TabGroup 节点 ──
 
-function TabGroupView({ node }: { node: TabGroupType }) {
+/** 一个标签的内容区该怎么渲染。
+ *  - nested：自带布局子树（Ticket 3）—— 在内容区递归渲染 `tab.layout`
+ *  - compound：复合子标签（children 优先；与 layout 互斥，损坏数据同时存在时以 children 为准）
+ *  - single：单面板（现状）
+ *  纯函数，供单测。 */
+export function resolveTabContentMode(tab: TabInstance): "nested" | "compound" | "single" {
+  if (tab.children?.length) return "compound";
+  if (tab.layout) return "nested";
+  return "single";
+}
+
+/** 带布局标签的挂载容器 —— 标签生命周期内**保持挂载**，非活动时 display:none。
+ *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
+ *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
+function TabLayoutMount({ tab, active }: { tab: TabInstance; active: boolean }) {
+  return (
+    <div
+      data-tab-layout={tab.id}
+      style={{
+        display: active ? "flex" : "none",
+        flexDirection: "column",
+        // 活动 = 撑满内容区。内容区（CONTENT_AREA）是 overflow:auto 的**块**容器，
+        // 不是 flex 容器 —— flex-grow 在这里不生效，只写 grow 会以内容高度为底
+        // （dev 实测只有 104px）。块容器里靠 height:100% 撑满。
+        height: active ? "100%" : undefined,
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      <LayoutNodeView node={tab.layout!} />
+    </div>
+  );
+}
+
+function TabGroupView({ node, probe }: { node: TabGroupType; probe?: (tab: TabInstance, branch: string) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dropZone, setDropZone] = useState<ZoneType | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | undefined>(undefined);
@@ -1340,7 +1375,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
   const [dropCompoundBar, setDropCompoundBar] = useState(false);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
 
-  // 解析要渲染的内容：单 panel 或复合组
+  // 解析要渲染的内容：单 panel / 复合组 / 自带布局
   let contentRender: (() => React.ReactNode) | undefined;
   let compoundTabs: TabInstance[] | undefined;
 
@@ -1348,8 +1383,34 @@ function TabGroupView({ node }: { node: TabGroupType }) {
     if (activeTab.children?.length) {
       compoundTabs = activeTab.children;
     }
+  }
+
+  // 带布局的标签：在该组生命周期内保持挂载（非活动时 display:none）。
+  // 单面板/复合标签维持现状 —— 只有活动标签渲染。
+  //
+  // ⚠️ 每个带布局标签**只渲染一处、且位置固定**（就在内容区里）。活动与否只改
+  // `active` 属性。理由：保持挂载 = 同一个 DOM 节点从「活动」到「非活动」再到
+  // 「活动」都必须存活（dev 实测用节点身份标记核对）。切成两处按活动/非活动分别
+  // 渲染时，React 看到的是「旧位置消失 + 新位置出现」，会把整棵内部子树重建 ——
+  // 即便 React 在某些旧形态下碰巧复用了节点，这也不是该依赖的行为。
+  if (activeTab && !activeTab.children?.length && !activeTab.layout) {
     contentRender = resolveTabRender(activeTab);
   }
+
+  const renderTabContent = () => {
+    const layoutTabs = node.tabs.filter((t) => resolveTabContentMode(t) === "nested");
+    if (layoutTabs.length === 0) return contentRender ? contentRender() : null;
+    const mounts = layoutTabs.map((t) => {
+      probe?.(t, "layout");
+      return <TabLayoutMount key={t.id} tab={t} active={t.id === node.activeTabId} />;
+    });
+    // 活动标签是单面板/复合时才渲染它的内容；带布局的由其挂载层渲染
+    const activeContent = activeTab && resolveTabContentMode(activeTab) !== "nested" && contentRender
+      ? contentRender()
+      : null;
+    // 探针只在测试里传 —— 不传时返回数组，生产路径不额外包一层 Fragment
+    return probe ? <>{mounts}{activeContent}</> : [...mounts, activeContent];
+  };
 
   const isEmpty = node.tabs.length === 0;
   const isActivity = node.tabStyle?.startsWith("activity") ?? false;
@@ -1502,7 +1563,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
           )}
           {isEmpty
             ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, color: "var(--fg-muted)", fontSize: 12, fontFamily: "var(--font-sans)" }}>{t("layout.emptyGroup")}</div>
-            : contentRender ? contentRender() : null}
+            : renderTabContent()}
           <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
         </div>
         )}
@@ -1631,7 +1692,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
         {centerOverlay && <div style={centerOverlay} />}
         {isEmpty
           ? <div style={EMPTY_GROUP}>{t("layout.emptyGroup")}</div>
-          : contentRender ? contentRender() : null}
+          : renderTabContent()}
         <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
       </div>
     </div>
@@ -1640,11 +1701,11 @@ function TabGroupView({ node }: { node: TabGroupType }) {
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node }: { node: LayoutNode }) {
+function LayoutNodeView({ node, probe }: { node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void }) {
   if (node.type === "split") {
-    return <SplitView node={node} />;
+    return <SplitView node={node} probe={probe} />;
   }
-  return <TabGroupView node={node} />;
+  return <TabGroupView node={node} probe={probe} />;
 }
 
 // ── 根边缘悬浮覆盖层 ──
@@ -1667,7 +1728,13 @@ function RootEdgeOverlay({ side }: { side: "left" | "right" | "top" | "bottom" }
 
 // ── 顶层 ──
 
-export default function LayoutRenderer() {
+export default function LayoutRenderer({ __tabLayoutProbe }: {
+  /** 仅测试用：每次渲染带布局标签的挂载层时被调用。`mountBranch` 说明它出现在
+   *  内容区的哪一支（"layout" = 统一挂载列表，"single" = 非布局标签的内容分支，
+   *  "active"/"inactive" = 按活动与否拆在两个位置）。保持挂载要求同一标签**始终**
+   *  只从 "layout" 这一支渲染 —— 换到别的支 = React 换位置 = 卸载重挂。 */
+  __tabLayoutProbe?: (tab: TabInstance, mountBranch: string) => void;
+} = {}) {
   const [, setVersion] = useState(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -1713,7 +1780,7 @@ export default function LayoutRenderer() {
         <span className="key">Esc</span>
         <span className="hint">{t("layout.lmEscHint")}</span>
       </div>
-      <LayoutNodeView node={tree} />
+      <LayoutNodeView node={tree} probe={__tabLayoutProbe} />
       {rootVisual && rootVisual.kind === "root-edge" && <RootEdgeOverlay side={rootVisual.side} />}
       <button type="button" className="lm-exit" onClick={() => layoutMode.set(false)} data-od-id="lm-exit">
         <Check size={15} /> {t("layout.exitLayout")}
