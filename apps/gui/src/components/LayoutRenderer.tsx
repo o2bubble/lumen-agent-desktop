@@ -1645,7 +1645,10 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
   // 「活动」都必须存活（dev 实测用节点身份标记核对）。切成两处按活动/非活动分别
   // 渲染时，React 看到的是「旧位置消失 + 新位置出现」，会把整棵内部子树重建 ——
   // 即便 React 在某些旧形态下碰巧复用了节点，这也不是该依赖的行为。
-  if (activeTab && !activeTab.children?.length && !activeTab.layout) {
+  // 除「自带布局」外都要解析渲染函数 —— 复合标签由 resolveTabRender 内部
+  // 走 activeChildOf 找到活动子面板。**不能**把 `children` 也排除掉：
+  // 那是两种不同的形态（互斥），排除后复合标签的内容区会整块空白。
+  if (activeTab && resolveTabContentMode(activeTab) !== "nested") {
     contentRender = resolveTabRender(activeTab);
   }
 

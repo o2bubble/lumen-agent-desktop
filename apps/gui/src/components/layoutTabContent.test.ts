@@ -101,6 +101,48 @@ describe("LayoutRenderer — 带布局的标签渲染内部子树", () => {
   });
 });
 
+describe("LayoutRenderer — 复合标签的内容区（回归）", () => {
+  it("活动复合标签：渲染其活动子面板的内容", () => {
+    // 复合标签（children）与自带布局是两种形态。Ticket 3 加「带布局标签保持挂载」
+    // 时把 contentRender 的守卫写成了「没有 children 且没有 layout」，于是复合标签
+    // 永远拿不到渲染函数 —— 底部「输入 | 终端」的内容区一片空白（用户实测）。
+    const compound: TabInstance = {
+      id: "cmp", panelId: "", title: "compound",
+      children: [tab("sk-a", "c1"), tab("sk-b", "c2")],
+      activeChildId: "c1",
+    };
+    const { tree } = outerTree([compound], "cmp");
+    setTree(tree);
+    const html = render();
+    expect(html).toContain("CONTENT_SK-A");   // 活动子面板
+    expect(html).not.toContain("CONTENT_SK-B"); // 非活动子面板不渲染
+  });
+
+  it("切换复合标签的活动子项 → 渲染跟随", () => {
+    const compound: TabInstance = {
+      id: "cmp2", panelId: "", title: "compound",
+      children: [tab("sk-a", "c1"), tab("sk-b", "c2")],
+      activeChildId: "c2",
+    };
+    const { tree } = outerTree([compound], "cmp2");
+    setTree(tree);
+    const html = render();
+    expect(html).toContain("CONTENT_SK-B");
+    expect(html).not.toContain("CONTENT_SK-A");
+  });
+
+  it("activeChildId 指向无效 id（历史数据）→ 回退第一个子面板，不空白", () => {
+    const compound: TabInstance = {
+      id: "cmp3", panelId: "", title: "compound",
+      children: [tab("sk-a", "c1"), tab("sk-b", "c2")],
+      activeChildId: "cmp3", // 非法：指向父标签自己（用户在 settings.json 里的实际数据）
+    };
+    const { tree } = outerTree([compound], "cmp3");
+    setTree(tree);
+    expect(render()).toContain("CONTENT_SK-A");
+  });
+});
+
 describe("LayoutRenderer — 自带布局的角标（Ticket 6）", () => {
   it("tabHasInnerLayout：有 layout → true；有 children → false；都没有 → false", () => {
     expect(tabHasInnerLayout(tabWithLayout("x"))).toBe(true);
