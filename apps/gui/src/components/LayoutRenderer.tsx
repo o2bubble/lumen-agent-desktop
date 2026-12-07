@@ -6,14 +6,14 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findOwnerOfInnerGroup, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
 import { GROUP_ICON_POOL, iconFor, isSvgIconSpec } from "../utils/icons";
 import { layoutMode } from "../stores/layoutMode";
-import { shouldAcceptTarget, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
+import { shouldAcceptTarget, pickInnermostGroup, resolveSourceScope, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
 import { dragCrossScope } from "../stores/dragCrossScope";
 
 // ── 布局模式样式（绿色身份色，组件内一次性注入，不改 tokens.css） ──
@@ -501,12 +501,6 @@ function ResizeDivider({
   );
 }
 
-// ── 作用域上下文（Ticket 5）──
-// 渲染树从哪里发起 = 谁的作用域。根 LayoutRenderer 压 ROOT_SCOPE，带布局标签的
-// 递归子树（TabLayoutMount）压自己的 tabScope。prepareDrag 在 mousedown 时读栈顶
-// 标注来源作用域。栈为空（例如只渲染了某个子树）时按外层根处理。
-const scopeCtxStack: DragScope[] = [];
-
 // ── 拖拽状态（模块级，5px 阈值 + 全局 mousemove 启动） ──
 
 interface DragState {
@@ -538,8 +532,10 @@ export function prepareDrag(groupId: string, tab: TabInstance, x: number, y: num
   dragState.startX = x;
   dragState.startY = y;
   dragState.compoundParentId = compoundParentId ?? null;
-  // 来源作用域由所在渲染树标注（见 LayoutRenderer 的 scopeCtx）；未提供 = 非布局树源
-  dragState.sourceScope = scopeCtxStack[scopeCtxStack.length - 1] ?? ROOT_SCOPE;
+  // 来源作用域由**源组属于哪棵树**反查 —— 不能读渲染栈（子先于父入栈、
+  // 隐藏的挂载层也会入栈，栈顶恒为 root，两个方向的跨层都会被判反）。
+  const owner = sourceFloatingId ? null : findOwnerOfInnerGroup(getTree(), groupId);
+  dragState.sourceScope = resolveSourceScope(owner?.tabId ?? null, !!sourceFloatingId);
 }
 
 let dragDidStart = false; // onClick 用，防止拖拽误触发 tab 切换
@@ -739,48 +735,55 @@ function computeDropTargetWith(accept: (scope: DragScope) => boolean): DropTarge
   const indicator = isOverRootIndicator(mx, my);
   if (indicator && accept(ROOT_SCOPE)) return { kind: "root-edge", side: indicator };
 
-  // 2) 排序把手
+  // 2) 排序把手（先几何、后作用域 —— 否则远处其它作用域的目标会污染 rejectedByScope）
   for (const rt of reorderTargets) {
-    if (!accept(rt.scope)) continue;
     const r = rt.getRect();
-    if (r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom) {
-      return { kind: "group", groupId: rt.groupId, zone: "bar", isReorder: true, reorderBeforeTabId: rt.beforeTabId ?? undefined };
-    }
+    if (!(r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom)) continue;
+    if (!accept(rt.scope)) continue;
+    return { kind: "group", groupId: rt.groupId, zone: "bar", isReorder: true, reorderBeforeTabId: rt.beforeTabId ?? undefined };
   }
 
   // 3) 图标子目标
   for (const it of iconTargets) {
-    if (!accept(it.scope)) continue;
     const r = it.getRect();
-    if (r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom) {
-      return { kind: "group", groupId: it.groupId, zone: "bar", targetTabId: it.tabId };
-    }
+    if (!(r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom)) continue;
+    if (!accept(it.scope)) continue;
+    return { kind: "group", groupId: it.groupId, zone: "bar", targetTabId: it.tabId };
   }
 
-  // 4) elementFromPoint 定位 group
+  // 4) 组命中：**按注册矩形取最内层**，不走 elementFromPoint。
+  //
+  // 拖拽开始时滚动容器会被置 pointer-events:none（防滚动面板挡住命中），而该属性
+  // 会继承到后代 —— 内部布局整个嵌在外层标签的滚动内容区里，DOM 命中会直接穿透到
+  // 外层组。按矩形命中不依赖样式，嵌套时面积最小者即内层。
   const el = document.elementFromPoint(mx, my);
-  if (el) {
-    // 跳过浮窗内部元素 — v1 不支持拖入浮窗
-    if (el.closest('[data-floating-id]')) return null;
-    const groupEl = el.closest('[data-group-id]') as HTMLElement | null;
-    if (groupEl) {
-      const groupId = groupEl.getAttribute('data-group-id')!;
-      const reg = groupRegs.get(groupId);
-      if (reg && accept(reg.scope)) {
-        // 4a) 复合 tab 栏 → bar zone（优先级高于几何 zone，保证栏内元素不会被 content 吞掉）
-        if (el.closest('[data-compound-bar]')) {
-          const filtered = filterZone("bar", reg.getFilterCtx());
-          if (filtered) return { kind: "group", groupId, zone: "bar", compoundBar: true };
-        }
-        // 4b) 几何 zone 检测
-        const rect = groupEl.getBoundingClientRect();
-        const xPct = ((mx - rect.left) / rect.width) * 100;
-        const yPct = ((my - rect.top) / rect.height) * 100;
-        const zone = detectZone(xPct, yPct, reg.tabStyle);
-        const filtered = filterZone(zone, reg.getFilterCtx());
-        if (filtered) return { kind: "group", groupId, zone: filtered };
-      }
+  // 浮窗遮挡仍然要看 DOM（浮窗不在 groupRegs 里）：v1 不支持拖入浮窗
+  if (el?.closest('[data-floating-id]')) return null;
+
+  const candidates = [];
+  for (const [gid, reg] of groupRegs) {
+    const r = reg.getRect();
+    if (!r) continue;
+    candidates.push({ groupId: gid, scope: reg.scope, rect: { left: r.left, top: r.top, width: r.width, height: r.height } });
+  }
+  const hit = pickInnermostGroup({ x: mx, y: my }, candidates, accept);
+  if (hit) {
+    const reg = groupRegs.get(hit.groupId)!;
+    // 4a) 复合 tab 栏 → bar zone（仅当 DOM 命中确实在该组的复合栏内；
+    //     内部布局的复合栏因上述 pointer-events 不可命中，退化为几何 zone ——
+    //     内部布局里的复合标签极少，先如实记录这一取舍）
+    const hitGroupId = el?.closest('[data-compound-bar]')?.closest('[data-group-id]')?.getAttribute('data-group-id');
+    if (hitGroupId === hit.groupId) {
+      const filtered = filterZone("bar", reg.getFilterCtx());
+      if (filtered) return { kind: "group", groupId: hit.groupId, zone: "bar", compoundBar: true };
     }
+    // 4b) 几何 zone 检测
+    const r = hit.rect;
+    const xPct = (mx - r.left) / r.width * 100;
+    const yPct = (my - r.top) / r.height * 100;
+    const zone = detectZone(xPct, yPct, reg.tabStyle);
+    const filtered = filterZone(zone, reg.getFilterCtx());
+    if (filtered) return { kind: "group", groupId: hit.groupId, zone: filtered };
   }
 
   return null;
@@ -1532,15 +1535,6 @@ export function resolveTabContentMode(
  *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
  *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
 function TabLayoutMount({ tab, active, probe }: { tab: TabInstance; active: boolean; probe?: (tab: TabInstance, branch: string) => void }) {
-  // 内部布局是独立作用域：渲染期间把 tabScope 压栈，供 prepareDrag 标注来源作用域
-  useLayoutEffect(() => {
-    const scope = tabScope(tab.id);
-    scopeCtxStack.push(scope);
-    return () => {
-      const i = scopeCtxStack.lastIndexOf(scope);
-      if (i >= 0) scopeCtxStack.splice(i, 1);
-    };
-  }, [tab.id]);
   return (
     <div
       data-tab-layout={tab.id}
@@ -1952,12 +1946,6 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
   useEffect(() => {
     layoutRef.current = wrapperRef.current;
   });
-
-  // 根渲染树 = 外层根作用域。内部布局的 TabLayoutMount 会再压一层 tabScope。
-  useLayoutEffect(() => {
-    scopeCtxStack.push(ROOT_SCOPE);
-    return () => { const i = scopeCtxStack.lastIndexOf(ROOT_SCOPE); if (i >= 0) scopeCtxStack.splice(i, 1); };
-  }, []);
 
   useEventHandler<LayoutTreeChangedPayload>(Events.LAYOUT_TREE_CHANGED, () => setVersion((v) => v + 1));
 

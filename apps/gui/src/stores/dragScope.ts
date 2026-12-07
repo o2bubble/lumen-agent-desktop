@@ -47,3 +47,60 @@ export function shouldAcceptTarget(
   if (sameScope(sourceScope, targetScope)) return true;
   return mode === "cross-scope";
 }
+
+/**
+ * 拖拽来源作用域 —— 纯函数，供 `prepareDrag` 调用。
+ *
+ * **不要用「渲染栈顶」推断**：React 的布局效应子先于父执行，根 LayoutRenderer
+ * 会把 ROOT_SCOPE 压在子级 tabScope 之上；且隐藏的挂载层同样入栈。结果是
+ * 来源总被记成 root ——「内部拖出」被当成同层放行、「外部拖进」被当成跨层拒绝，
+ * 两个方向都错。
+ *
+ * 来源只能由**源组属于哪棵树**决定：在某个标签的内部布局里就是那个标签的作用域，
+ * 否则是外层根；从浮窗发起的拖拽无作用域（null，一律放行）。
+ */
+export function resolveSourceScope(
+  ownerTabId: string | null,
+  fromFloating: boolean,
+): DragScope | null {
+  if (fromFloating) return null;
+  return ownerTabId ? tabScope(ownerTabId) : ROOT_SCOPE;
+}
+
+/** 一个已知矩形的候选落点（组注册表里的一项）。 */
+export interface GroupCandidate {
+  groupId: string;
+  scope: DragScope;
+  rect: { left: number; top: number; width: number; height: number };
+}
+
+/**
+ * 在候选组里挑**最内层**的那个（面积最小且包含鼠标点）。
+ *
+ * 为什么不用 `document.elementFromPoint` + `closest('[data-group-id]')`：
+ * 拖拽开始时会把所有滚动容器的 `pointer-events` 置为 none（老逻辑，防止滚动面板
+ * 挡住命中测试）。`pointer-events` 会**继承到后代** —— 内部布局整个嵌在外层标签
+ * 的滚动内容区里，于是内部组全部不可命中，`closest` 永远落到外层组：
+ * 高亮显示在外层、松手也落在外层（用户实测）。
+ *
+ * 按**注册矩形**做命中不碰 DOM 样式，嵌套时取面积最小者即可稳定选中内层。
+ * 浮窗遮挡在调用方先处理（那一层仍需要 DOM 命中）。
+ */
+export function pickInnermostGroup(
+  mouse: { x: number; y: number },
+  candidates: readonly GroupCandidate[],
+  accept: (scope: DragScope) => boolean,
+): GroupCandidate | null {
+  let best: GroupCandidate | null = null;
+  let bestArea = Infinity;
+  for (const c of candidates) {
+    const r = c.rect;
+    if (r.width <= 0 || r.height <= 0) continue;          // 折叠 / 隐藏的组没有面积
+    if (mouse.x < r.left || mouse.x > r.left + r.width) continue;
+    if (mouse.y < r.top || mouse.y > r.top + r.height) continue;
+    if (!accept(c.scope)) continue;                        // 先看几何，再问作用域
+    const area = r.width * r.height;
+    if (area < bestArea) { best = c; bestArea = area; }
+  }
+  return best;
+}

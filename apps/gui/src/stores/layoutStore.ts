@@ -1674,7 +1674,7 @@ function isInnerGroupId(groupId: string): boolean {
  * 用于「内部组切换活动标签 → 外层标签的 title/icon 跟着更新」这一件事。
  * 只找最近的一层 owner：内部布局只做一层嵌套（见 PRD）。
  */
-function findOwnerOfInnerGroup(
+export function findOwnerOfInnerGroup(
   root: LayoutNode,
   groupId: string,
 ): { groupId: string; tabId: string } | null {
