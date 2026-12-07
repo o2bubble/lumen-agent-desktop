@@ -149,7 +149,7 @@ function isEphemeral(panelId: string): boolean {
 }
 
 /** 布局持久化格式的当前版本（见下方 LAYOUT_MIGRATIONS）。 */
-export const LAYOUT_SCHEMA_VERSION = 1;
+export const LAYOUT_SCHEMA_VERSION = 2;
 
 export function serializeLayout(): object {
   return {
@@ -219,6 +219,10 @@ const LAYOUT_MIGRATIONS: Record<number, (data: any) => any> = {
   // v0 → v1：只是打上版本戳。v0 与 v1 的结构相同 —— 这一条存在的意义是
   // 建立链条，让**下一次**结构变更有一个明确的挂载点。
   0: (data) => ({ ...data, version: 1 }),
+  // v1 → v2：**恒等迁移**（只打版本戳）。v2 的唯一新能力是标签可选自带 `layout`，
+  // 该字段缺失即单面板 —— 存量 v1 数据本来就没有它，结构无需改动。旧版 GUI
+  // 读到 v2 数据会走「尽力解析」，忽略不认识的 `layout`，靠镜像的 panelId 渲染。
+  1: (data) => ({ ...data, version: 2 }),
 };
 
 /** 读取数据版本；非法值一律当作 v0（最老格式），宁可多跑一次迁移也不误判。 */
