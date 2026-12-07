@@ -7,7 +7,7 @@ Work the **frontier**: any ticket whose blockers are all done.
 
 ## 1. 模型 + 树遍历递归
 
-**Status:** ready-for-agent
+**Status:** done
 
 **What to build:** `TabInstance` 新增可选 `layout?: LayoutNode`（缺失 = 单面板，即现状）。
 所有树遍历函数递归进 `tab.layout`，使按 id 寻址的既有操作（切分、移动、关闭、
@@ -16,10 +16,10 @@ Work the **frontier**: any ticket whose blockers are all done.
 
 **Blocked by:** None — can start immediately
 
-- [ ] `TabInstance` 加 `layout?: LayoutNode`；序列化/反序列化带上它（版本号留给 Ticket 2）
-- [ ] 遍历递归：查找组、查找首个组、按面板查找、查找父 split、两种树映射、移除并合并、可折叠包装列、临时面板过滤、标题刷新、插件停用移除
-- [ ] 复合标签与 layout 互斥（创建路径与反序列化都拒绝同时存在）
-- [ ] 不变量测试（TDD 先红）：内部组能被找到、内部面板能被按 panelId 找到、内部切分/关闭/移动生效、临时面板在内部被过滤、互斥校验
+- [x] `TabInstance` 加 `layout?: LayoutNode`；序列化/反序列化带上它（版本号留给 Ticket 2）
+- [x] 遍历递归：查找组、查找首个组、按面板查找、查找父 split、两种树映射、移除并合并、可折叠包装列、临时面板过滤、标题刷新、插件停用移除
+- [x] 复合标签与 layout 互斥（创建路径与反序列化都拒绝同时存在）
+- [x] 不变量测试（TDD 先红）：内部组能被找到、内部面板能被按 panelId 找到、内部切分/关闭/移动生效、临时面板在内部被过滤、互斥校验
 
 ## 2. 持久化 v2 + 迁移
 
