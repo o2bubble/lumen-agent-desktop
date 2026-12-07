@@ -23,21 +23,21 @@ Work the **frontier**: any ticket whose blockers are all done.
 
 ## 2. 持久化 v2 + 迁移
 
-**Status:** ready-for-agent
+**Status:** done
 
 **What to build:** 布局 schema 版本 1 → 2；v1→v2 是恒等迁移（存量数据没有 layout）。
 带内部布局的布局数据序列化 → 反序列化 → 深比较等价；内部 sizes 走既有校验归一化。
 
 **Blocked by:** 1
 
-- [ ] `LAYOUT_SCHEMA_VERSION` 2 + `LAYOUT_MIGRATIONS` 加 v1→v2 恒等迁移
-- [ ] 往返测试：含内部布局的树 serialize→deserialize 深比较等价
-- [ ] 迁移测试：v1 数据（无 version 字段与 version:1 两种）迁移后结构与内容不变
-- [ ] 损坏数据兜底：内部 layout 非法（非对象/缺 tree）时不崩、回退单面板
+- [x] `LAYOUT_SCHEMA_VERSION` 2 + `LAYOUT_MIGRATIONS` 加 v1→v2 恒等迁移
+- [x] 往返测试：含内部布局的树 serialize→deserialize 深比较等价
+- [x] 迁移测试：v1 数据（无 version 字段与 version:1 两种）迁移后结构与内容不变
+- [x] 损坏数据兜底：内部 layout 非法（非对象/缺 tree）时不崩、回退单面板
 
 ## 3. 渲染：内部布局递归 + 保持挂载
 
-**Status:** ready-for-agent
+**Status:** done
 
 **What to build:** 带布局的标签在内容区递归渲染自己的子树（复用现有 SplitView /
 TabGroupView），切走时保持挂载（`display:none`），切回状态不丢。渲染器要能把
@@ -45,11 +45,11 @@ TabGroupView），切走时保持挂载（`display:none`），切回状态不丢
 
 **Blocked by:** 1
 
-- [ ] 标签内容区：有 `layout` 时渲染子树，否则走 `resolveTabRender`（现状）
-- [ ] 保持挂载：非活动带布局标签用 `display:none` 隐藏而非卸载（参考最小化浮窗的做法）
-- [ ] 单面板标签维持现状（只有活动标签渲染）
-- [ ] 内部布局的组/标签正常参与拖拽注册（默认同作用域，跨层裁决在 Ticket 5）
-- [ ] dev 真机验证：切走/切回时滚动位置与编辑器状态保持
+- [x] 标签内容区：有 `layout` 时渲染子树，否则走 `resolveTabRender`（现状）
+- [x] 保持挂载：非活动带布局标签用 `display:none` 隐藏而非卸载（参考最小化浮窗的做法）
+- [x] 单面板标签维持现状（只有活动标签渲染）
+- [x] 内部布局的组/标签正常参与拖拽注册（默认同作用域，跨层裁决在 Ticket 5）
+- [x] dev 真机验证：切走/切回时滚动位置与编辑器状态保持
 
 ## 4. 创建 / 解散 / 最后一组保护 + 右键菜单
 
