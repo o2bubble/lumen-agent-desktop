@@ -2,6 +2,7 @@ import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type Tab
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
+import { t } from "../i18n";
 import { getPanel, getAllPanels, type PanelArea, type PanelDefinition } from "./panelRegistry";
 import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS } from "./layoutAnchors";
 
@@ -96,11 +97,11 @@ function createDefaultTree(): LayoutNode {
 // ── Serialization (icon is a serializable IconKey, carried straight through) ──
 
 function serializeTab(tab: TabInstance): any {
-  // 带布局的标签：外层 panelId/title/icon 镜像当前活动的内部面板（PRD「元信息镜像」）。
-  // **只改输出的这一份**，不回头写 `layout` 内部、也不改内存里的标签 —— 镜像只是
-  // 「旧版本降级时按 panelId 渲染」用的可读快照。
-  const meta = tab.layout && !tab.children?.length ? mirrorInnerMetadata(tab) : null;
-  const out: any = { id: tab.id, panelId: meta?.panelId ?? tab.panelId, title: meta?.title ?? tab.title };
+  // 带布局的标签：输出里的 title/icon 跟随当前活动的内部面板（标签条可读）。
+  // **panelId 保持原值** —— 它是标识不是展示；镜像它会让「按 panelId 找」分不清
+  // 外层标签与内层面板（见 mirrorInnerMeta 的注释）。
+  const meta = tab.layout && !tab.children?.length ? mirrorInnerMeta(tab) : null;
+  const out: any = { id: tab.id, panelId: tab.panelId, title: meta?.title ?? tab.title };
   const icon = meta?.icon ?? tab.icon;
   if (icon) out.icon = icon;
   if (tab.viewId) out.viewId = tab.viewId;
@@ -424,23 +425,33 @@ export function deserializeLayout(raw: any): {
 }
 
 /**
- * 带布局标签的元信息镜像：取当前活动内部面板的 panelId / title / icon。
+ * 一个面板的展示元信息：registry 优先，回退标签自身存的 title/icon。
  *
- * 活动判据与解散保留、镜像共用同一处（`findActiveInnerTab`）：跨组时取 split 里
- * 「最后一个非空子节点」的活动标签 —— 创建时右半边就是新面板，最贴近用户在看的那块。
- *
- * title / icon 从 panel registry 取（标题刷新后的值）；registry 没注册该面板时退回
- * 内部标签自身的 title/icon。**不修改传入的 tab、不碰 layout**，纯读取。
+ * 镜像（`mirrorInnerMeta`）与解散（`dissolveTabLayout`）共用 —— 两处都要「把某个
+ * 内层标签变成可展示的面板」，各写一份就会在 registry 缺失时给出不同结果。
  */
-function mirrorInnerMetadata(tab: TabInstance): { panelId: string; title: string; icon?: IconSpec } {
-  const active = tab.layout ? findActiveInnerTab(tab.layout) : null;
-  if (!active) return { panelId: tab.panelId, title: tab.title, icon: tab.icon };
-  const def = getPanel(active.panelId);
-  return {
-    panelId: active.panelId,
-    title: def?.title ?? active.title,
-    icon: active.icon ?? def?.icon,
-  };
+function panelMetaOf(tab: TabInstance): { panelId: string; title: string; icon?: IconSpec } {
+  const def = getPanel(tab.panelId);
+  return { panelId: tab.panelId, title: def?.title ?? tab.title, icon: tab.icon ?? def?.icon };
+}
+
+/**
+ * 带布局标签的**展示**镜像：标题/图标跟随当前活动的内部面板。
+ *
+ * ⚠️ 刻意**不镜像 `panelId`**。镜像 panelId 会让外层标签与内层那个面板同 id，
+ * 于是「按 panelId 找」时先命中外层（前序遍历）、永远进不到内层 ——
+ * `findPanelLocation` 会退化成「找到外层标签就停」，激活内层组/标签的能力失效。
+ *
+ * 代价：降级到旧版本（忽略 layout）时，该标签渲染的是**原面板**而不是最近活动的
+ * 内层面板。原面板本来也是合理内容，这个取舍明确写在 PRD 的「元信息镜像」里。
+ *
+ * `guessActiveInnerTab` 是启发式（见其注释）；这里只用它取标题与图标，精度要求低。
+ */
+function mirrorInnerMeta(tab: TabInstance): { title: string; icon?: IconSpec } {
+  const active = tab.layout ? guessActiveInnerTab(tab.layout) : null;
+  if (!active) return { title: tab.title, icon: tab.icon };
+  const m = panelMetaOf(active);
+  return { title: m.title, icon: m.icon };
 }
 
 /** Walk the layout tree and restore titles from panel registry (persisted titles are stale after i18n/code updates) */
@@ -461,14 +472,13 @@ function refreshTitles(node: LayoutNode): LayoutNode {
       // 标签自带布局：内部标题同样刷新
       const layout = t.layout ? refreshTitles(t.layout) : undefined;
       if (layout && !children) {
-        // 带布局的标签：panelId/title/icon 镜像当前活动的内部面板（已刷新标题）。
-        // 镜像**只覆盖这三个字段**，layout 与其它字段原样保留。
+        // 带布局的标签：title/icon 跟随当前活动的内部面板（panelId 不动，理由见 mirrorInnerMeta）。
         // 已经一致时返回原对象 —— refreshTitles 应幂等，避免每次刷新都造新引用。
-        const m = mirrorInnerMetadata({ ...t, layout });
-        if (m.panelId === t.panelId && m.title === title && m.icon === t.icon) {
+        const m = mirrorInnerMeta({ ...t, layout });
+        if (m.title === title && m.icon === t.icon) {
           return { ...t, title, layout };
         }
-        return { ...t, panelId: m.panelId, title: m.title, icon: m.icon, layout };
+        return { ...t, title: m.title, icon: m.icon, layout };
       }
       return {
         ...t,
@@ -1345,10 +1355,7 @@ export function addTab(groupId: string, tab: TabInstance) {
 }
 
 export function removeTab(groupId: string, tabId: string) {
-  if (isLastInnerTab(groupId, tabId)) {
-    addStatusMessage("不能关闭内部布局的最后一个标签", "warn");
-    return;
-  }
+  if (blockIfEmptiesInnerLayout(isLastInnerTab(groupId, tabId))) return;
   setTree(
     mapGroup(tree, groupId, (g) => {
       const next = g.tabs.filter((t) => t.id !== tabId);
@@ -1368,24 +1375,24 @@ export function removeTab(groupId: string, tabId: string) {
 }
 
 export function setActiveTab(groupId: string, tabId: string) {
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      activeTabId: tabId,
-    }))
-  );
+  // 内部组切换活动标签时，所属外层标签的 title/icon 跟着更新（外层组是 no-op）。
+  setTree(withSyncedOwnerTitle(
+    mapGroup(tree, groupId, (g) => ({ ...g, activeTabId: tabId })),
+    groupId,
+  ));
 }
 
 /** 复合组内切换活跃子 tab */
 export function setActiveChild(groupId: string, tabId: string, childId: string) {
-  setTree(
+  setTree(withSyncedOwnerTitle(
     mapGroup(tree, groupId, (g) => ({
       ...g,
       tabs: g.tabs.map((t) =>
         t.id === tabId ? { ...t, activeChildId: childId } : t
       ),
-    }))
-  );
+    })),
+    groupId,
+  ));
 }
 
 /** 从复合组中拆出一个子 tab 为独立 tab */
@@ -1645,6 +1652,50 @@ function isInnerGroupId(groupId: string): boolean {
  * 外层标签：groupId 的直接成员且该组不是内部组。
  * （内部布局根收起为单组后，内外两份标签 id 相同且都不带 layout —— 只能靠组判定。）
  */
+/**
+ * 某个组所属的外层标签（组不在任何内部布局里 → null）。
+ *
+ * 用于「内部组切换活动标签 → 外层标签的 title/icon 跟着更新」这一件事。
+ * 只找最近的一层 owner：内部布局只做一层嵌套（见 PRD）。
+ */
+function findOwnerOfInnerGroup(
+  root: LayoutNode,
+  groupId: string,
+): { groupId: string; tabId: string } | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const f = findOwnerOfInnerGroup(c, groupId);
+      if (f) return f;
+    }
+    return null;
+  }
+  for (const t of root.tabs) {
+    if (!t.layout) continue;
+    if (findGroup(t.layout, groupId)) return { groupId: root.id, tabId: t.id };
+  }
+  return null;
+}
+
+/**
+ * 内部组换了活动标签后，把它所属外层标签的 title/icon 同步过来。
+ *
+ * **panelId 不动**（原因见 mirrorInnerMeta）。不是内部组 → 原样返回（零成本）。
+ * 做成纯变换在 setTree 之前套用 —— 一次 emit，不会产生「先渲染旧标题再闪成新标题」。
+ */
+function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNode {
+  const owner = findOwnerOfInnerGroup(root, innerGroupId);
+  if (!owner) return root;
+  return mapGroup(root, owner.groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== owner.tabId || !t.layout) return t;
+      const m = mirrorInnerMeta(t);
+      if (m.title === t.title && m.icon === t.icon) return t; // 幂等：没变就不造新引用
+      return { ...t, title: m.title, icon: m.icon };
+    }),
+  }));
+}
+
 export function findOuterTabRef(groupId: string, tabId: string): TabInstance | null {
   if (isInnerGroupId(groupId)) return null;
   return findGroup(tree, groupId)?.tabs.find((t) => t.id === tabId) ?? null;
@@ -1746,7 +1797,18 @@ export function createTabLayout(groupId: string, tabId: string, panelId: string)
 /** 内部布局当前活动的面板（用于解散时保留）。
  *  活动 = 每个组由 activeTabId 决定；跨组时取 split 里「最后一个非空子节点」的活动标签
  *  （创建时右侧是新面板，最贴近用户在看的那个）。 */
-function findActiveInnerTab(node: LayoutNode): TabInstance | null {
+/**
+ * **猜**内部布局「当前活动的」标签 —— 启发式，不是精确的「最后操作过的那一个」。
+ *
+ * 判据：深度优先、从右往左取第一个有标签的组，返回它自己的活动标签。
+ * 为什么是「从右往左」：创建内部布局时新面板在右半边（`split[原面板, 新面板]`），
+ * 镜像标题时默认显示新面板最贴近用户刚做完的操作。
+ *
+ * ⚠️ 已知限制：用户把活动位置切到左边的组之后，这个函数仍返回右边那个 ——
+ * 对**标题镜像**无所谓（只是展示），对**解散保留哪个面板**则是必知的行为。
+ * 要精确化需要额外记录「最近激活的内部组」，当前未做（见 tickets 的后续优化项）。
+ */
+function guessActiveInnerTab(node: LayoutNode): TabInstance | null {
   if (node.type === "group") {
     const t = node.tabs.find((x) => x.id === node.activeTabId) ?? node.tabs[0];
     if (!t) return null;
@@ -1754,7 +1816,7 @@ function findActiveInnerTab(node: LayoutNode): TabInstance | null {
     return child ? { ...child, id: t.id } : t;
   }
   for (let i = node.children.length - 1; i >= 0; i--) {
-    const found = findActiveInnerTab(node.children[i]);
+    const found = guessActiveInnerTab(node.children[i]);
     if (found) return found;
   }
   return null;
@@ -1767,7 +1829,7 @@ function findActiveInnerTab(node: LayoutNode): TabInstance | null {
 export function dissolveTabLayout(groupId: string, tabId: string): boolean {
   const ref = findOuterTabRef(groupId, tabId);
   if (!ref || !ref.layout) return false;
-  const active = findActiveInnerTab(ref.layout);
+  const active = guessActiveInnerTab(ref.layout);
   setTree(
     mapGroup(tree, groupId, (g) => ({
       ...g,
@@ -1776,12 +1838,9 @@ export function dissolveTabLayout(groupId: string, tabId: string): boolean {
         const { layout: _layout, ...rest } = t;
         void _layout;
         if (!active) return rest;
-        return {
-          ...rest,
-          panelId: active.panelId,
-          title: getPanel(active.panelId)?.title ?? active.title,
-          ...(active.icon ? { icon: active.icon } : {}),
-        };
+        // 与镜像共用 panelMetaOf：registry 优先、回退标签自身
+        const m = panelMetaOf(active);
+        return { ...rest, panelId: m.panelId, title: m.title, ...(m.icon ? { icon: m.icon } : {}) };
       }),
     }))
   );
@@ -1797,6 +1856,19 @@ function layoutTabCount(node: LayoutNode): number {
 }
 
 /** 内部布局里「最后一个组的最后一个标签」——关闭会被拒绝 */
+/**
+ * 内部布局最后标签的保护：会清空内部布局的移除动作一律拒绝。
+ *
+ * 两个调用点（`removeTab` 关标签、`closeGroup` 关组）判定条件不同但**提示与拒绝
+ * 语义相同** —— 抽出一处，避免两处文案/级别各写一份后漂移。
+ * @returns true = 已拦截（调用方应立即返回）
+ */
+function blockIfEmptiesInnerLayout(wouldEmpty: boolean): boolean {
+  if (!wouldEmpty) return false;
+  addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+  return true;
+}
+
 function isLastInnerTab(groupId: string, tabId: string): boolean {
   const n = getInnerLayoutTabCount(groupId, tabId);
   return n !== null && n <= 1;
@@ -1902,10 +1974,7 @@ export function closeGroup(groupId: string) {
     hideGroup(groupId);
     return;
   }
-  if (isLastNonEmptyInnerGroup(groupId)) {
-    addStatusMessage("不能关闭内部布局的最后一个标签", "warn");
-    return;
-  }
+  if (blockIfEmptiesInnerLayout(isLastNonEmptyInnerGroup(groupId))) return;
   setTree(removeAndMerge(tree, groupId));
 }
 

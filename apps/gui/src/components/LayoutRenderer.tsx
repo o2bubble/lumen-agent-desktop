@@ -1035,7 +1035,9 @@ function ReorderHandle({ groupId, beforeTabId, isActive, direction, scope }: {
  * 复合标签的 panelId 为空、不会带 layout，两个分支天然不冲突。
  */
 export function tabHasInnerLayout(tab: Pick<TabInstance, "layout" | "children">): boolean {
-  return !!tab.layout && !(tab.children?.length);
+  // 判据与渲染分支共用一处：有 children → 复合；否则有 layout → 嵌套。
+  // 不各写一份 `!!layout && !children` —— 将来加第三种形态时漏改一处就会不一致。
+  return resolveTabContentMode(tab) === "nested";
 }
 
 /** 角标：图标右下角的小方块点。克制 —— 不占布局空间（绝对定位），不加动画。 */
@@ -1436,7 +1438,9 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
  *  - compound：复合子标签（children 优先；与 layout 互斥，损坏数据同时存在时以 children 为准）
  *  - single：单面板（现状）
  *  纯函数，供单测。 */
-export function resolveTabContentMode(tab: TabInstance): "nested" | "compound" | "single" {
+export function resolveTabContentMode(
+  tab: Pick<TabInstance, "layout" | "children">,
+): "nested" | "compound" | "single" {
   if (tab.children?.length) return "compound";
   if (tab.layout) return "nested";
   return "single";
@@ -1845,7 +1849,12 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
   /** 仅测试用：每次渲染带布局标签的挂载层时被调用。`mountBranch` 说明它出现在
    *  内容区的哪一支（"layout" = 统一挂载列表，"single" = 非布局标签的内容分支，
    *  "active"/"inactive" = 按活动与否拆在两个位置）。保持挂载要求同一标签**始终**
-   *  只从 "layout" 这一支渲染 —— 换到别的支 = React 换位置 = 卸载重挂。 */
+   *  只从 "layout" 这一支渲染 —— 换到别的支 = React 换位置 = 卸载重挂。
+   *
+   *  ⚠️ 为什么生产代码里留着这个测试钩子（而不是删掉）：「同一挂载点」是保持挂载的
+   *  核心不变量，但它**只能靠渲染分支观察**——静态渲染下，即便拆成 active/inactive
+   *  两处，DOM 里也只会出现活动那一份，测不出「切走时节点被重建」。拿掉探针等于
+   *  这条回归保护彻底消失。成本是每层多传一个 undefined prop，运行时零开销。 */
   __tabLayoutProbe?: (tab: TabInstance, mountBranch: string) => void;
 } = {}) {
   const [, setVersion] = useState(0);

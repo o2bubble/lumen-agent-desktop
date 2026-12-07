@@ -166,7 +166,7 @@ describe("激活路径：面板下拉 / 聊天引用走同一路径", () => {
 });
 
 describe("标题镜像：带 layout 的标签跟随当前活动的内部面板", () => {
-  it("restore 后带布局标签的 panelId/title/icon 来自活动内部面板", () => {
+  it("restore 后带布局标签的 title/icon 来自活动内部面板，panelId 保持原值", () => {
     const data = {
       version: 2,
       tree: {
@@ -184,10 +184,12 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
     };
     restoreLayout(data);
     const t = findGroup(getTree(), "op-g")!.tabs[0];
-    // 跨组判据与解散保留一致：「最后一个非空子节点」的活动标签 → sk-right
-    expect(t.panelId).toBe("sk-right");
+    // title/icon 走镜像（跨组判据：「最后一个非空子节点」的活动标签 → sk-right）
     expect(t.title).toBe("sk-right");
     expect(t.icon).toBe("default");
+    // **panelId 不镜像**：它是标识。镜像它会让「按 panelId 找」先命中外层标签，
+    // 内层面板永远定位不到（见 mirrorInnerMeta 注释）。
+    expect(t.panelId).toBe("stale");
   });
 
   it("镜像不改变 layout 自身内容", () => {
@@ -198,28 +200,24 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
     expect(JSON.parse(JSON.stringify(after))).toEqual(before);
   });
 
-  it("镜像不制造重复命中：按内部活动面板找时命中的仍是内部那份（不是外层镜像）", () => {
-    // 外层标签带内部布局 sk-left | sk-right；外层有两个标签，当前活在外层 tab-B。
-    // 内部 sk-right 与「外层镜像 panelId」是同一个 id —— 查找是**外层优先**：
-    // 外层面板 sk-outer 不在内部，所以内部命中不冲突；而按内部活动面板找时，
-    // 外层的 sk-right 镜像在 **活跃** 标签上，是否命中它取决于外层活动标签。
-    // 这里把外层切到带布局的标签（镜像生效场景），验证会先命中外层标签本身，
-    // 并且激活它后内层目标仍可达（没有丢）。
+  it("panelId 不镜像：按内部活动面板找，命中的是内层（带 outerTabId）", () => {
+    // 这是本项目最容易踩的一个坑：镜像 panelId 会让外层标签与内层面板同 id，
+    // 于是前序遍历先命中外层、永远进不到内层。断言「不镜像」后语义恢复正确。
     setTree(outerTreeTwoTabs());
     setActiveTab("op-g", "tab-A"); // 外层切到带布局的标签
     refreshAllTitles();
     const outer = findGroup(getTree(), "op-g")!.tabs[0];
-    expect(outer.panelId).toBe("sk-right"); // 镜像 = 内部活动面板
-    const loc = findPanelLocation(outer.panelId)!;
+    expect(outer.panelId).toBe("sk-outer"); // ← 不镜像
+    expect(outer.title).toBe("sk-right");   // ← 只镜像展示字段
+
+    const loc = findPanelLocation("sk-right")!;
     expect(loc.where).toBe("tree");
     if (loc.where === "tree") {
-      // 外层优先：先命中外层标签（它此刻就是用户正在看的那个，点它=已到位）
-      expect(loc.groupId).toBe("op-g");
-      expect(loc.tabId).toBe("tab-A");
-      expect("outerTabId" in loc).toBe(false);
+      // 命中内层组，并带上外层标签信息 —— 激活时先切外层、再落内层
+      expect(loc.groupId).toBe("inner-b");
+      expect(loc.outerTabId).toBe("tab-A");
+      expect(loc.outerGroupId).toBe("op-g");
     }
-    // 内层目标仍能被按 tabId 激活、且可见（切到外层标签后内部布局是激活态）
-    expect(findGroup(getTree(), "inner-b")?.activeTabId).toBe("in-b");
   });
 
   it("镜像后未命中外层时仍能下钻到内部：镜像目标先被隐藏时才命中内部（带 outerTabId）", () => {
@@ -243,16 +241,17 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
     }
   });
 
-  it("序列化结果里的外层标签镜像当前活动内部面板（旧版本降级渲染用）", () => {
+  it("序列化结果里 title 镜像、panelId 保持原值（降级渲染按原面板）", () => {
     setTree(outerTreeTwoTabs());
     const saved: any = serializeLayout();
     const outerTab = saved.tree.children[0].tabs[0];
     expect(outerTab.id).toBe("tab-A");
-    expect(outerTab.panelId).toBe("sk-right");
+    expect(outerTab.panelId).toBe("sk-outer"); // 标识不镜像
+    expect(outerTab.title).toBe("sk-right");   // 展示镜像
     expect(outerTab.layout).toBeTruthy();
   });
 
-  it("切换内部活动标签后镜像跟着变", () => {
+  it("切换内部活动标签后 title 镜像跟着变（panelId 仍不动）", () => {
     setTree(split("root", [group("op-g", [{
       ...tab("sk-outer", "tab-A"),
       layout: split("inner-s", [
@@ -261,10 +260,29 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
       ]),
     }])]));
     refreshAllTitles();
-    expect(findGroup(getTree(), "op-g")!.tabs[0].panelId).toBe("notes");
+    expect(findGroup(getTree(), "op-g")!.tabs[0].title).toBe("notes");
     setActiveTab("gb", "x3"); // sk-right
     refreshAllTitles();
-    expect(findGroup(getTree(), "op-g")!.tabs[0].panelId).toBe("sk-right");
+    expect(findGroup(getTree(), "op-g")!.tabs[0].title).toBe("sk-right");
+    expect(findGroup(getTree(), "op-g")!.tabs[0].panelId).toBe("sk-outer");
+  });
+
+  it("运行时切换内部活动标签，外层 title 立刻跟着变（无需重新 refreshAllTitles）", () => {
+    setTree(split("root", [group("op-g", [{
+      ...tab("sk-outer", "tab-A"),
+      layout: split("inner-s", [
+        group("ga", [tab("sk-left", "x1")]),
+        group("gb", [tab("notes", "x2"), tab("sk-right", "x3")], "x2"),
+      ]),
+    }])]));
+    refreshAllTitles();
+    const titleOf = () => findGroup(getTree(), "op-g")!.tabs[0].title;
+    const idOf = () => findGroup(getTree(), "op-g")!.tabs[0].panelId;
+    expect(titleOf()).toBe("notes");   // 启发式：最后一个非空组的活动标签
+
+    setActiveTab("gb", "x3");          // 只在内部组上切活跃标签 —— 不调用 refreshAllTitles
+    expect(titleOf()).toBe("sk-right"); // 外层 title 立刻跟上
+    expect(idOf()).toBe("sk-outer");    // panelId 始终不动
   });
 
   it("单面板标签不因镜像改变 panelId", () => {
