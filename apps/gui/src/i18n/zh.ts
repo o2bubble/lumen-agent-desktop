@@ -550,6 +550,7 @@ const zh = {
     lmBannerHint: "拖动「≡」移动面板 · 「⇄」分割 · 「⧉」浮动 · 完成点右下角按钮",
     lmEscHint: "退出",
     crossScopeToggle: "跨层拖拽",
+    crossScopeOnShort: "已开启",
     crossScopeHint: "允许标签在外层与内部布局之间互相拖动（进、出同时放开）",
     crossScopeBlocked: "跨层拖拽已关闭 · 点右上角「跨层拖拽」开启",
   },

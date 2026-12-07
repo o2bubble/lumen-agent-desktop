@@ -2051,38 +2051,36 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
       <div className="lm-banner" data-od-id="lm-banner">
         <span>{t("layout.layoutModeTitle")}</span>
         <span className="hint">{t("layout.lmBannerHint")}</span>
+        {/* 跨层拖拽：不常用的高级开关，只在布局编辑模式出现（用户反馈：
+            常驻太小看不清、也不该占地方） */}
+        {treeHasInnerLayout(tree) && (
+          <button
+            type="button"
+        data-od-id="lm-scope-toggle"
+        aria-pressed={dragCrossScope.enabled}
+        title={t("layout.crossScopeHint")}
+        onClick={() => dragCrossScope.toggle()}
+        style={{
+          display: "flex", alignItems: "center", gap: 6,
+          marginLeft: 12, padding: "4px 14px", borderRadius: 8,
+          border: `1.5px solid ${dragCrossScope.enabled ? "var(--fg-inverse)" : "var(--lm-accent)"}`,
+          backgroundColor: dragCrossScope.enabled ? "var(--lm-accent)" : "transparent",
+          color: dragCrossScope.enabled ? "var(--fg-inverse)" : "var(--lm-accent)",
+          cursor: "pointer", fontSize: "calc(var(--font-scale, 1) * 13px)",
+          fontFamily: "var(--font-sans)", fontWeight: 700,
+          boxShadow: dragCrossScope.enabled ? "var(--shadow-sm)" : "none",
+          transition: "background-color .15s, color .15s",
+        }}
+      >
+        <span aria-hidden="true">⇅</span>
+        {t("layout.crossScopeToggle")}
+        {dragCrossScope.enabled ? ` · ${t("layout.crossScopeOnShort")}` : ""}
+      </button>
+        )}
         <span style={{ flex: 1 }} />
         <span className="key">Esc</span>
         <span className="hint">{t("layout.lmEscHint")}</span>
       </div>
-      {/*
-        跨层拖拽开关 —— **全局**（跨窗口同步），所以放在布局区右上角而不是标签菜单里。
-        只在树里确实存在「带内部布局的标签」时才出现：没有内部布局时它没有意义。
-      */}
-      {treeHasInnerLayout(tree) && (
-        <button
-          type="button"
-          data-od-id="lm-scope-toggle"
-          title={t("layout.crossScopeHint")}
-          onClick={() => dragCrossScope.toggle()}
-          style={{
-            position: "absolute", top: 6, right: 8, zIndex: 30,
-            display: "flex", alignItems: "center", gap: 5,
-            padding: "3px 9px", borderRadius: 12,
-            border: `1px solid ${dragCrossScope.enabled ? "var(--accent)" : "var(--border-medium)"}`,
-            backgroundColor: dragCrossScope.enabled ? "var(--accent)" : "var(--bg-surface)",
-            color: dragCrossScope.enabled ? "var(--fg-inverse)" : "var(--fg-secondary)",
-            cursor: "pointer", fontSize: "calc(var(--font-scale, 1) * 11px)",
-            fontFamily: "var(--font-sans)", fontWeight: 600,
-            opacity: dragCrossScope.enabled ? 1 : 0.62,
-            boxShadow: "var(--shadow-sm)", transition: "opacity .15s",
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
-          onMouseLeave={(e) => (e.currentTarget.style.opacity = dragCrossScope.enabled ? "1" : "0.62")}
-        >
-          {dragCrossScope.enabled ? "⇅ " : ""}{t("layout.crossScopeToggle")}
-        </button>
-      )}
 
       {/* 拖拽时悬停在「跨层被禁用」区域 → 明确告诉用户为什么放不进去 */}
       {scopeRejectedActive && (

@@ -551,6 +551,7 @@ const en: Locale = {
     lmBannerHint: "Drag the ≡ handle to move · ⇄ to split · ⧉ to float · Done button at bottom-right",
     lmEscHint: "Exit",
     crossScopeToggle: "Cross-layer drag",
+    crossScopeOnShort: "ON",
     crossScopeHint: "Allow dragging tabs between the outer layout and inner layouts (both directions)",
     crossScopeBlocked: "Cross-layer drag is off · click \"Cross-layer drag\" at the top right to enable",
   },
