@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup } from "../stores/layoutStore";
+import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1027,13 +1027,49 @@ function ReorderHandle({ groupId, beforeTabId, isActive, direction, scope }: {
 
 // ── 右键菜单构建 ──
 
-function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
+/** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
+export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
   const group = findGroup(getTree(), groupId);
   const tabCount = group?.tabs.length ?? 0;
   const isPinned = PINNED_GROUPS.has(groupId);
   const isCompoundChild = !!compoundParentId;
 
+  // 内部布局相关项：只对外层标签出现。原标签被移进内部布局后 id 与外层相同，
+  // 单看标签无法区分 —— findOuterTabRef 按「它所在的组是不是内部组」判定。
+  const outerTab = isCompoundChild ? null : findOuterTabRef(groupId, tab.id);
+  const tabInGroup = !!outerTab;
+  const outerTabId = outerTab?.id ?? tab.id;
+  const isCompound = (tab.children?.length ?? 0) > 0;
+  const candidates = tabInGroup && !isCompound ? getTabLayoutCandidates(groupId, outerTabId) : [];
+  const showLayoutMenu = tabInGroup && !isCompoundChild;
+  const layoutMenuItems: ContextMenuItem[] = !showLayoutMenu ? [] : isCompound
+    ? [{
+        label: t("layout.newTabLayout"),
+        // 复合标签已能显示多个面板 —— 互斥，子项全部禁用没有意义，直接禁用父项
+        disabled: true,
+        children: [{ label: t("layout.newTabLayout"), disabled: true }],
+      }]
+    : [
+        {
+          label: t("layout.newTabLayout"),
+          disabled: candidates.length === 0,
+          children: candidates.map((p) => ({
+            label: p.title,
+            action: () => createTabLayout(groupId, outerTabId, p.id),
+          })),
+        },
+        ...(tab.layout
+          ? [{ label: t("layout.dissolveTabLayout"), action: () => dissolveTabLayout(groupId, outerTabId) }]
+          : []),
+      ];
+
+  // 内部布局里最后一个标签不能被关闭（否则内部布局变空）。
+  // 内部布局的根可能直接是一个组（split 收起后），所以按「所属外层标签」统计。
+  const innerCount = getInnerLayoutTabCount(groupId, tab.id);
+  const lastInnerTab = innerCount !== null && innerCount <= 1;
+
   return [
+    ...layoutMenuItems,
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1066,7 +1102,7 @@ function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: stri
           removeTab(groupId, tab.id);
         }
       },
-      disabled: isPinned && tabCount <= 1 && !isCompoundChild,
+      disabled: lastInnerTab || (isPinned && tabCount <= 1 && !isCompoundChild),
     },
     // Ticket 5：跨层拖拽开关（全局模式，跨窗口同步）
     {

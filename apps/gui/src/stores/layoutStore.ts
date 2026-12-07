@@ -2,7 +2,7 @@ import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type Tab
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
-import { getPanel, type PanelArea } from "./panelRegistry";
+import { getPanel, getAllPanels, type PanelArea, type PanelDefinition } from "./panelRegistry";
 import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS } from "./layoutAnchors";
 
 export { PINNED_GROUPS };
@@ -1218,6 +1218,10 @@ export function addTab(groupId: string, tab: TabInstance) {
 }
 
 export function removeTab(groupId: string, tabId: string) {
+  if (isLastInnerTab(groupId, tabId)) {
+    addStatusMessage("不能关闭内部布局的最后一个标签", "warn");
+    return;
+  }
   setTree(
     mapGroup(tree, groupId, (g) => {
       const next = g.tabs.filter((t) => t.id !== tabId);
@@ -1468,6 +1472,248 @@ export function dissolveCompoundGroup(groupId: string, tabId: string) {
   );
 }
 
+// ── Tab 自带布局：创建 / 解散 / 最后一组保护 ──
+//
+// 互斥不变量：一个标签要么有 children（复合），要么有 layout，不能同时有。
+// 嵌套：模型允许任意深度，UI 只做一层 —— 内部布局里的标签不再提供创建入口。
+//
+// **id 重复**：创建时原标签对象整个移进 `tab.layout`，所以同一个 tabId 在外层
+// 与内部各有一份（外层那份带着 layout，内部那份不带）。内部布局的根 split 收起后
+// 内部布局可能直接是一个组 —— 所以「是不是内部」要看所在**组**的位置，不能看标签自身。
+
+/** 树中该 tabId 的所有位置（item = 该组里的那份；ownerTabId 非 null = 位于某标签 layout 内） */
+type TabHit = { groupId: string; item: TabInstance; ownerTabId: string | null };
+function findTabHits(tabId: string): TabHit[] {
+  const hits: TabHit[] = [];
+  const visit = (node: LayoutNode, ownerTabId: string | null) => {
+    if (node.type === "group") {
+      for (const t of node.tabs) {
+        if (t.id === tabId) hits.push({ groupId: node.id, item: t, ownerTabId });
+      }
+      for (const t of node.tabs) if (t.layout) visit(t.layout, t.id);
+      return;
+    }
+    for (const c of node.children) visit(c, ownerTabId);
+  };
+  visit(tree, null);
+  return hits;
+}
+
+/** 组 id 是否只出现在某个标签的 layout 里（即内部组） */
+function isInnerGroupId(groupId: string): boolean {
+  let inLayout = false;
+  const visit = (node: LayoutNode, inside: boolean) => {
+    if (node.type === "group") {
+      if (node.id === groupId && inside) inLayout = true;
+      for (const t of node.tabs) if (t.layout) visit(t.layout, true);
+      return;
+    }
+    for (const c of node.children) visit(c, inside);
+  };
+  visit(tree, false);
+  return inLayout;
+}
+
+/**
+ * 外层标签：groupId 的直接成员且该组不是内部组。
+ * （内部布局根收起为单组后，内外两份标签 id 相同且都不带 layout —— 只能靠组判定。）
+ */
+export function findOuterTabRef(groupId: string, tabId: string): TabInstance | null {
+  if (isInnerGroupId(groupId)) return null;
+  return findGroup(tree, groupId)?.tabs.find((t) => t.id === tabId) ?? null;
+}
+
+/**
+ * 标签是否位于其它标签的内部布局里（只做一层嵌套据此判断；外层优先）。
+ * 原标签被移进内部布局后 id 与外层相同，树里内外各有一份 —— 只要外层那份
+ * （ownerTabId 为空）还在，这个 id 就按外层标签算。要判断「内部那份」，用所在的组
+ * 是否内部组（findOuterTabRef 为 null）来区分。
+ */
+export function isTabInsideLayout(tabId: string): boolean {
+  if (findTabHits(tabId).some((h) => h.ownerTabId === null)) return false;
+  return findTabHits(tabId).length > 0;
+}
+
+/** 外层标签 layout 的标签总数（无 layout → 0；内部组 → 0） */
+export function getTabLayoutTabCount(groupId: string, tabId: string): number {
+  const ref = findOuterTabRef(groupId, tabId);
+  return ref?.layout ? layoutTabCount(ref.layout) : 0;
+}
+
+/** 内层标签所属的外层标签 */
+function findOwningTab(hit: TabHit): TabInstance | null {
+  if (!hit.ownerTabId) return null;
+  return findTabHits(hit.ownerTabId).find((h) => h.ownerTabId === null)?.item ?? null;
+}
+
+/**
+ * 内部布局的标签数（菜单「最后一个标签」判据用）。
+ * 内部组 → 所属外层标签 layout 的标签数；外层标签 → 自身 layout 的标签数。
+ * 与内部布局无关 → null。
+ */
+export function getInnerLayoutTabCount(groupId: string, tabId: string): number | null {
+  if (isInnerGroupId(groupId)) {
+    const hit = findTabHits(tabId).find((h) => h.groupId === groupId && h.ownerTabId);
+    const owner = hit ? findOwningTab(hit) : null;
+    return owner?.layout ? layoutTabCount(owner.layout) : null;
+  }
+  const outer = findOuterTabRef(groupId, tabId);
+  return outer?.layout ? layoutTabCount(outer.layout) : null;
+}
+
+/** 该标签里能加进内部布局的面板（用户可管理、未在该标签里；内部标签 → 空） */
+export function getTabLayoutCandidates(groupId: string, tabId: string): PanelDefinition[] {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return [];
+  if (ref.children?.length) return []; // 复合标签：互斥
+  if (ref.layout) return [];           // 已有布局（不支持重建）
+  return getAllPanels().filter((p) => p.userManaged !== false && p.id !== ref.panelId);
+}
+
+/** 「在标签内新建布局」是否可用（没有可选面板时禁用） */
+export function canCreateTabLayout(groupId: string, tabId: string): boolean {
+  return getTabLayoutCandidates(groupId, tabId).length > 0;
+}
+
+/**
+ * 创建：水平 split 两半 —— 左 = 原面板所在组，右 = 新面板组，sizes [50, 50]。
+ * 拒绝返回 false 且不改树：不是该组的外层标签 / 复合标签 / 已有布局 /
+ * 面板未注册 / 面板就是该标签自己。
+ */
+export function createTabLayout(groupId: string, tabId: string, panelId: string): boolean {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return false;
+  if (ref.children?.length) return false;
+  if (ref.layout) return false;
+  if (panelId === ref.panelId) return false;
+  const panel = getPanel(panelId);
+  if (!panel) return false;
+
+  const newTab: TabInstance = {
+    id: `tab-${panelId}-${crypto.randomUUID().slice(0, 8)}`,
+    panelId,
+    title: panel.title,
+    icon: panel.icon,
+  };
+  const original = { ...ref };
+  const originalId = ref.id;
+  const layout: SplitNode = {
+    type: "split",
+    id: `split-${crypto.randomUUID()}`,
+    direction: "horizontal",
+    children: [
+      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [original], activeTabId: originalId },
+      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [newTab], activeTabId: newTab.id },
+    ],
+    sizes: [50, 50],
+  };
+  setTree(
+    mapGroup(tree, groupId, (g) => ({
+      ...g,
+      tabs: g.tabs.map((t) => (t.id === originalId ? { ...t, layout } : t)),
+    }))
+  );
+  return true;
+}
+
+/** 内部布局当前活动的面板（用于解散时保留）。
+ *  活动 = 每个组由 activeTabId 决定；跨组时取 split 里「最后一个非空子节点」的活动标签
+ *  （创建时右侧是新面板，最贴近用户在看的那个）。 */
+function findActiveInnerTab(node: LayoutNode): TabInstance | null {
+  if (node.type === "group") {
+    const t = node.tabs.find((x) => x.id === node.activeTabId) ?? node.tabs[0];
+    if (!t) return null;
+    const child = t.children?.find((c) => c.id === t.activeChildId) ?? t.children?.[0];
+    return child ? { ...child, id: t.id } : t;
+  }
+  for (let i = node.children.length - 1; i >= 0; i--) {
+    const found = findActiveInnerTab(node.children[i]);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * 解散：保留当前活动的内部面板作为该标签的单面板，清掉 layout。
+ * 返回 false（无操作）：不是该组的外层标签 / 没有 layout。
+ */
+export function dissolveTabLayout(groupId: string, tabId: string): boolean {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref || !ref.layout) return false;
+  const active = findActiveInnerTab(ref.layout);
+  setTree(
+    mapGroup(tree, groupId, (g) => ({
+      ...g,
+      tabs: g.tabs.map((t) => {
+        if (t.id !== tabId) return t;
+        const { layout: _layout, ...rest } = t;
+        void _layout;
+        if (!active) return rest;
+        return {
+          ...rest,
+          panelId: active.panelId,
+          title: getPanel(active.panelId)?.title ?? active.title,
+          ...(active.icon ? { icon: active.icon } : {}),
+        };
+      }),
+    }))
+  );
+  return true;
+}
+
+/** 子树里的标签数（正常只有一层嵌套，不会重复计数） */
+function layoutTabCount(node: LayoutNode): number {
+  if (node.type === "group") {
+    return node.tabs.reduce((s, t) => s + 1 + (t.layout ? layoutTabCount(t.layout) : 0), 0);
+  }
+  return node.children.reduce((s, c) => s + layoutTabCount(c), 0);
+}
+
+/** 内部布局里「最后一个组的最后一个标签」——关闭会被拒绝 */
+function isLastInnerTab(groupId: string, tabId: string): boolean {
+  const n = getInnerLayoutTabCount(groupId, tabId);
+  return n !== null && n <= 1;
+}
+
+/** 子树里某个组的标签数（找不到 → 0） */
+function tabCountOfGroup(node: LayoutNode, groupId: string): number {
+  if (node.type === "group") {
+    if (node.id === groupId) return node.tabs.length;
+    for (const t of node.tabs) if (t.layout) {
+      const n = tabCountOfGroup(t.layout, groupId);
+      if (n) return n;
+    }
+    return 0;
+  }
+  for (const c of node.children) {
+    const n = tabCountOfGroup(c, groupId);
+    if (n) return n;
+  }
+  return 0;
+}
+
+/** 该组是否是内部布局「唯一剩下的非空组」（关掉它会让内部布局变空） */
+function isLastNonEmptyInnerGroup(groupId: string): boolean {
+  let result = false;
+  const visit = (node: LayoutNode) => {
+    if (result) return;
+    if (node.type === "group") {
+      for (const t of node.tabs) {
+        if (!t.layout) continue;
+        const n = tabCountOfGroup(t.layout, groupId);
+        if (n > 0) {
+          result = layoutTabCount(t.layout) - n <= 0;
+        } else visit(t.layout);
+        if (result) return;
+      }
+      return;
+    }
+    for (const c of node.children) visit(c);
+  };
+  visit(tree);
+  return result;
+}
+
 // ── 分割 / 合并 ──
 
 export function splitGroup(groupId: string, hint: "left" | "right" | "top" | "bottom", newTab: TabInstance) {
@@ -1527,6 +1773,10 @@ export function splitGroupEmpty(groupId: string, hint: "left" | "right" | "top" 
 export function closeGroup(groupId: string) {
   if (PINNED_GROUPS.has(groupId)) {
     hideGroup(groupId);
+    return;
+  }
+  if (isLastNonEmptyInnerGroup(groupId)) {
+    addStatusMessage("不能关闭内部布局的最后一个标签", "warn");
     return;
   }
   setTree(removeAndMerge(tree, groupId));
