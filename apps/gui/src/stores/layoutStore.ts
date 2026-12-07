@@ -101,6 +101,8 @@ function serializeTab(tab: TabInstance): any {
   if (tab.viewId) out.viewId = tab.viewId;
   if (tab.activeChildId) out.activeChildId = tab.activeChildId;
   if (tab.children) out.children = tab.children.map(serializeTab);
+  // 标签自带布局（与 children 互斥，见 deserializeTab）
+  if (tab.layout && !tab.children?.length) out.layout = serializeNode(tab.layout);
   return out;
 }
 
@@ -173,16 +175,26 @@ export function serializeLayout(): object {
  */
 function filterEphemeralTab(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
-    const filtered = node.tabs.filter((t) => !isEphemeral(t.panelId));
-    if (filtered.length === node.tabs.length) return node; // 无需改动，保持引用
-    const activeKept = filtered.some((t) => t.id === node.activeTabId);
+    const tabs = node.tabs.map(filterEphemeralTabInstance);
+    const next = tabs.filter((t) => !isEphemeral(t.panelId));
+    const tabsChanged = tabs.some((t, i) => t !== node.tabs[i]);
+    if (next.length === node.tabs.length && !tabsChanged) return node; // 无需改动，保持引用
+    const activeKept = next.some((t) => t.id === node.activeTabId);
     return {
       ...node,
-      tabs: filtered,
-      activeTabId: activeKept ? node.activeTabId : filtered[0]?.id ?? null,
+      tabs: next,
+      activeTabId: activeKept ? node.activeTabId : next[0]?.id ?? null,
     };
   }
   return { ...node, children: node.children.map(filterEphemeralTab) };
+}
+
+/** 标签自带布局里的 ephemeral 面板也要剔掉（与外层同一规则）；
+ *  全 ephemeral 的内部组保留但清空 —— 空组是合法形态。 */
+function filterEphemeralTabInstance(t: TabInstance): TabInstance {
+  if (!t.layout) return t;
+  const layout = filterEphemeralTab(t.layout);
+  return layout === t.layout ? t : { ...t, layout };
 }
 
 // ── 布局持久化格式的版本与迁移链 ──
@@ -272,15 +284,48 @@ function deserializeTab(data: any): TabInstance {
   // 只有字符串才是有效图标说明符（内置键或 `svg:`）；旧版遗留数据把 icon 存成了
   // ReactNode 对象（truthy 但非法），必须丢弃回退 registry
   const iconKey = (typeof data.icon === "string" ? data.icon as IconSpec : undefined) ?? getPanel(data.panelId)?.icon;
+  const children = Array.isArray(data.children) ? data.children.map(deserializeTab) : undefined;
   return {
     id: data.id,
     panelId: data.panelId,
     ...(data.viewId ? { viewId: data.viewId } : {}),
     title: data.title,
     ...(iconKey ? { icon: iconKey } : {}),
-    ...(data.children ? { children: data.children.map(deserializeTab) } : {}),
+    ...(children ? { children } : {}),
     ...(data.activeChildId ? { activeChildId: data.activeChildId } : {}),
+    ...deserializeTabLayout(data, children),
   };
+}
+
+/**
+ * 标签自带布局（`TabInstance.layout`）的反序列化，含两条守门：
+ *
+ *  · **互斥**：复合标签（children）与 layout 不能同时存在 —— 丢弃 layout 并 warn。
+ *  · **形状**：不是合法节点（非对象 / 缺 tree 结构 / split 无子节点 / group 无 tabs）
+ *    一律丢弃，回退单面板 —— 坏数据不该让界面崩。
+ *
+ * 返回可展开片段：要么 `{ layout }`，要么 `{}`。
+ */
+function deserializeTabLayout(data: any, children: TabInstance[] | undefined): { layout?: LayoutNode } {
+  const raw = data.layout;
+  if (raw === undefined || raw === null) return {};
+  if (children?.length) {
+    console.warn(`[layout] tab ${data.id} has both children and layout; dropping layout (mutually exclusive)`);
+    return {};
+  }
+  if (!isLayoutNodeShape(raw)) {
+    console.warn(`[layout] tab ${data.id} has malformed layout; falling back to single panel`);
+    return {};
+  }
+  return { layout: deserializeNode(raw) };
+}
+
+/** 结构合法性：split 至少一个孩子、group 有 tabs 数组。其余交给 deserializeNode 兜底。 */
+function isLayoutNodeShape(raw: any): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  if (raw.type === "split") return Array.isArray(raw.children) && raw.children.length > 0;
+  if (raw.type === "group") return Array.isArray(raw.tabs);
+  return false;
 }
 
 /**
@@ -384,7 +429,14 @@ function refreshTitles(node: LayoutNode): LayoutNode {
       // 判据用 activeChildOf（与渲染/序列化同一套），不各写一份 children 查找。
       const activeChild = children?.length ? activeChildOf({ ...t, children }) : undefined;
       const title = activeChild?.title ?? getPanel(t.panelId)?.title ?? t.title;
-      return { ...t, title, ...(children ? { children } : {}) };
+      // 标签自带布局：内部标题同样刷新
+      const layout = t.layout ? refreshTitles(t.layout) : undefined;
+      return {
+        ...t,
+        title,
+        ...(children ? { children } : {}),
+        ...(layout ? { layout } : {}),
+      };
     });
     return { ...node, tabs };
   }
@@ -731,11 +783,23 @@ export function removeTauriWindow(label: string) {
 
 // ── 工具函数：遍历树 ──
 
-export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
-  if (root.type === "group") {
-    return root.id === groupId ? root : null;
+/**
+ * 深度优先遍历：节点的孩子 = split 的 children ∪ group 里各 tab 的 layout 根。
+ *
+ * 新增树遍历必须递归进 `tab.layout`（PRD 硬约束，见 layoutTabScoped.test.ts）。
+ * 能复用它时复用它，避免每个遍历各写一份递归、漏掉一处就在很远处才显形。
+ */
+function* walkChildren(node: LayoutNode): Generator<LayoutNode> {
+  if (node.type === "split") {
+    yield* node.children;
+    return;
   }
-  for (const child of root.children) {
+  for (const t of node.tabs) if (t.layout) yield t.layout;
+}
+
+export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
+  if (root.type === "group" && root.id === groupId) return root;
+  for (const child of walkChildren(root)) {
     const found = findGroup(child, groupId);
     if (found) return found;
   }
@@ -745,7 +809,7 @@ export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
 /** 树中第一个存在的组（面板管理的 fallback 落点） */
 export function findFirstGroup(node: LayoutNode): TabGroup | null {
   if (node.type === "group") return node;
-  for (const child of node.children) {
+  for (const child of walkChildren(node)) {
     const g = findFirstGroup(child);
     if (g) return g;
   }
@@ -998,10 +1062,15 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
             if (child.panelId === panelId) return { groupId: node.id, tabId: tab.id, childTabId: child.id };
           }
         }
+        // 标签自带布局里的面板（groupId 指向内部的组）
+        if (tab.layout) {
+          const inner = search(tab.layout);
+          if (inner) return inner;
+        }
       }
       return null;
     }
-    for (const child of node.children) {
+    for (const child of walkChildren(node)) {
       const found = search(child);
       if (found) return found;
     }
@@ -1010,37 +1079,57 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
   return search(root);
 }
 
+/** 前序遍历 —— 组内的 tab.layout 紧跟在它所属的组之后（外层优先）。 */
 function mapTree(root: LayoutNode, fn: (node: LayoutNode) => LayoutNode): LayoutNode {
   const next = fn(root);
   if (next.type === "split") {
     return { ...next, children: next.children.map((c) => mapTree(c, fn)) };
   }
-  return next;
+  if (!next.tabs.some((t) => t.layout)) return next;
+  return {
+    ...next,
+    tabs: next.tabs.map((t) => (t.layout ? { ...t, layout: mapTree(t.layout, fn) } : t)),
+  };
 }
 
+/**
+ * 在树里替换匹配的组；**同时递归进每个标签的 layout** —— 内部布局里若有
+ * 同 id 的组（不应发生：id 全局唯一），随 mapTree 的遍历顺序外层优先。
+ */
 function mapGroup(root: LayoutNode, groupId: string, fn: (g: TabGroup) => LayoutNode): LayoutNode {
   if (root.type === "group" && root.id === groupId) return fn(root);
   if (root.type === "split") {
     return { ...root, children: root.children.map((c) => mapGroup(c, groupId, fn)) };
   }
-  return root;
+  if (!root.tabs.some((t) => t.layout)) return root;
+  return {
+    ...root,
+    tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: mapGroup(t.layout, groupId, fn) } : t)),
+  };
 }
 
-/** 从任意节点向上查找父 SplitNode 及其在 children 中的下标 */
+/** 从任意节点向上查找父 SplitNode 及其在 children 中的下标（递归进 tab.layout） */
 export function findParentSplit(root: LayoutNode, targetId: string): { split: SplitNode; index: number } | null {
   if (root.type === "split") {
     for (let i = 0; i < root.children.length; i++) {
-      const child = root.children[i];
-      if (child.id === targetId) {
-        return { split: root, index: i };
-      }
-      if (child.type === "split") {
-        const found = findParentSplit(child, targetId);
-        if (found) return found;
-      }
+      if (root.children[i].id === targetId) return { split: root, index: i };
     }
   }
+  for (const child of walkChildren(root)) {
+    const found = findParentSplit(child, targetId);
+    if (found) return found;
+  }
   return null;
+}
+
+/** 树里是否存在该 id 的 split（含内部布局的根 split —— 它没有父 split） */
+function isSplitInTree(root: LayoutNode, id: string): boolean {
+  let found = false;
+  mapTree(root, (n) => {
+    if (!found && n.type === "split" && n.id === id) found = true;
+    return n;
+  });
+  return found;
 }
 
 /** 确保 group 在父 split 中可见（当前 size<=0 时分配默认比例） */
@@ -1440,9 +1529,17 @@ export function closeGroup(groupId: string) {
 }
 
 function removeAndMerge(root: LayoutNode, targetId: string): LayoutNode {
-  if (root.type === "group") return root;
+  if (root.type === "group") {
+    // 内部布局里的组同样可关闭
+    if (!root.tabs.some((t) => t.layout)) return root;
+    return {
+      ...root,
+      tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: removeAndMerge(t.layout, targetId) } : t)),
+    };
+  }
   const idx = root.children.findIndex((c) => c.type === "group" && c.id === targetId);
   if (idx === -1) {
+    // 目标不在这一层 —— 递归进孩子（孩子可能自带内部布局）
     return { ...root, children: root.children.map((c) => removeAndMerge(c, targetId)) };
   }
   // 找到目标，移除它
@@ -1554,7 +1651,8 @@ function visibilityOf(nodeId: string): Visibility | null {
  */
 function applyVisibility(nodeId: string, v: Visibility) {
   const isGroup = !!findGroup(tree, nodeId);
-  if (!isGroup && !findParentSplit(tree, nodeId)) return; // 节点不存在
+  // 节点可以是内部布局的根 split —— 它没有父 split，但仍是合法目标（mapTree 能改到它）
+  if (!isGroup && !findParentSplit(tree, nodeId) && !isSplitInTree(tree, nodeId)) return; // 节点不存在
   const prev = visibilityOf(nodeId) ?? "expanded";
 
   if (isGroup) setVisibility(nodeId, v);
