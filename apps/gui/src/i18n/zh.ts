@@ -543,6 +543,9 @@ const zh = {
     exitLayout: "完成布局",
     lmBannerHint: "拖动「≡」移动面板 · 「⇄」分割 · 「⧉」浮动 · 完成点右下角按钮",
     lmEscHint: "退出",
+    crossScopeToggle: "跨层拖拽",
+    crossScopeOn: "跨层拖拽已开启（再点一次关闭）",
+    crossScopeBadge: "跨层拖拽已开启 · 标签可拖进/拖出内部布局",
   },
   terminal: {
     title: "终端",
