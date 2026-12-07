@@ -206,6 +206,25 @@ describe("LayoutRenderer — 保持挂载", () => {
 // 状态，藏着就没有标签可右键 —— 「在标签内新建布局」这类操作的入口就没了
 // （用户实测反馈）。离开布局模式后恢复原样（藏起来）。
 
+describe("布局操作胶囊按层级上色", () => {
+  it("外层组的胶囊不带 inner 类；内部布局里的组带 inner 类", () => {
+    const { tree } = outerTree([tab("sk-a", "solo"), tabWithLayout("L")], "L");
+    setTree(tree);
+    const html = render();
+    // 外层组一个胶囊 + 内部布局两个组各一个
+    const outerChips = (html.match(/data-od-id="lm-chip"/g) ?? []).length;
+    const innerChips = (html.match(/lm-chip lm-chip-inner/g) ?? []).length;
+    expect(outerChips).toBe(3);
+    expect(innerChips).toBe(2); // 内部的两个组
+  });
+
+  it("没有内部布局时不存在 inner 胶囊", () => {
+    const { tree } = outerTree([tab("sk-a", "a"), tab("sk-b", "b")], "a");
+    setTree(tree);
+    expect(render()).not.toContain("lm-chip-inner");
+  });
+});
+
 describe("布局模式下单标签组的标签栏", () => {
   it("平时：单标签组不渲染标签栏", () => {
     layoutMode.set(false);

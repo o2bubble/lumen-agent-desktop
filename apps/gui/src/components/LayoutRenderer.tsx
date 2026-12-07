@@ -31,6 +31,12 @@ function ensureLayoutModeStyles() {
 .lm-root.lm-on .lm-block.dragging { outline: 2px solid var(--lm-accent); box-shadow: var(--shadow-lg); z-index: 30; }
 
 .lm-chip { position: absolute; top: 6px; right: 6px; z-index: 40; display: flex; align-items: center; gap: 1px; padding: 2px; background: var(--lm-accent); border-radius: 7px; box-shadow: var(--shadow-md); }
+/* 内部布局（标签自带布局）里的组：胶囊换一种底色，与外层区分开。
+   位置都在各自容器的右上角，视觉上会挨在一起 —— 靠颜色分「这是哪一层」 */
+.lm-chip-inner { background: oklch(0.50 0.14 262); }
+[data-theme="dark"] .lm-chip-inner { background: oklch(0.62 0.15 262); }
+.lm-chip-inner .lm-pop-it:hover { background: oklch(0.50 0.14 262 / 0.14); color: oklch(0.46 0.15 262); }
+[data-theme="dark"] .lm-chip-inner .lm-pop-it:hover { background: oklch(0.62 0.15 262 / 0.18); color: oklch(0.72 0.13 262); }
 .lm-chip-btn { width: 24px; height: 24px; border: none; background: transparent; color: var(--fg-inverse); cursor: pointer; display: grid; place-items: center; border-radius: 4px; padding: 0; }
 .lm-chip-btn:hover { background: rgba(255, 255, 255, 0.22); }
 .lm-chip-btn svg { width: 13px; height: 13px; }
@@ -1376,12 +1382,17 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
 
 // ── 分割按钮（模块级，group 右上角 ⊕ → 选择方向）──
 
-function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
+function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope }: {
   nodeId: string;
   groupId: string;
   singleTab?: TabInstance;
   activeTab?: TabInstance;
+  /** 本组所属作用域：外层根 vs 某标签的内部布局 —— 决定胶囊的颜色（层级区分） */
+  scope: DragScope;
 }) {
+  // 内外层用不同底色：两者位置都锚在各自容器的右上角，视觉上会挨在一起，
+  // 靠颜色一眼分出「这是外面那层」还是「这是标签内部那层」。
+  const chipClass = scope === ROOT_SCOPE ? "lm-chip" : "lm-chip lm-chip-inner";
   const [splitOpen, setSplitOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [, forceRender] = useState(0);
@@ -1432,7 +1443,7 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
   ];
 
   return (
-    <div className="lm-chip" style={{ display: layoutModeActive ? "flex" : "none" }} data-od-id="lm-chip">
+    <div className={chipClass} style={{ display: layoutModeActive ? "flex" : "none" }} data-od-id="lm-chip">
       <button
         type="button"
         className="lm-chip-btn"
@@ -1759,7 +1770,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
           {isEmpty
             ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, color: "var(--fg-muted)", fontSize: 12, fontFamily: "var(--font-sans)" }}>{t("layout.emptyGroup")}</div>
             : renderTabContent()}
-          <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+          <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
         </div>
         )}
         {isActivityRight && showIconBar && (
@@ -1892,7 +1903,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
         {isEmpty
           ? <div style={EMPTY_GROUP}>{t("layout.emptyGroup")}</div>
           : renderTabContent()}
-        <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+        <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
       </div>
     </div>
   );
