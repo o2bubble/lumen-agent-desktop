@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import {
   isRemoteOrDataUrl,
-  resolveImagePath,
+  resolveLocalPath,
   collectLocalImages,
   imageMimeOf,
   replaceImageSrc,
@@ -41,58 +41,58 @@ describe("isRemoteOrDataUrl — 哪些不该读盘", () => {
   });
 });
 
-describe("resolveImagePath — 相对 md 文件所在目录", () => {
+describe("resolveLocalPath — 相对 md 文件所在目录", () => {
   const WIN_MD = "C:\\proj\\docs\\README.md";
   const POSIX_MD = "/home/u/proj/docs/README.md";
 
   it("同级图片", () => {
-    expect(resolveImagePath("a.png", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
-    expect(resolveImagePath("a.png", POSIX_MD)).toBe("/home/u/proj/docs/a.png");
+    expect(resolveLocalPath("a.png", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
+    expect(resolveLocalPath("a.png", POSIX_MD)).toBe("/home/u/proj/docs/a.png");
   });
 
   it("./ 与子目录", () => {
-    expect(resolveImagePath("./img/a.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\a.png");
-    expect(resolveImagePath("img/sub/a.png", POSIX_MD)).toBe("/home/u/proj/docs/img/sub/a.png");
+    expect(resolveLocalPath("./img/a.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\a.png");
+    expect(resolveLocalPath("img/sub/a.png", POSIX_MD)).toBe("/home/u/proj/docs/img/sub/a.png");
   });
 
   it(".. 回到上级", () => {
-    expect(resolveImagePath("../img/a.png", WIN_MD)).toBe("C:\\proj\\img\\a.png");
-    expect(resolveImagePath("../../a.png", POSIX_MD)).toBe("/home/u/a.png");
+    expect(resolveLocalPath("../img/a.png", WIN_MD)).toBe("C:\\proj\\img\\a.png");
+    expect(resolveLocalPath("../../a.png", POSIX_MD)).toBe("/home/u/a.png");
   });
 
   it(".. 超出根不崩（交给后端报 File not found）", () => {
-    expect(() => resolveImagePath("../../../../../../a.png", POSIX_MD)).not.toThrow();
+    expect(() => resolveLocalPath("../../../../../../a.png", POSIX_MD)).not.toThrow();
   });
 
   it("已编码的路径要还原（中文/空格）", () => {
-    expect(resolveImagePath("img/%E5%9B%BE.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\图.png");
-    expect(resolveImagePath("my%20image.png", WIN_MD)).toBe("C:\\proj\\docs\\my image.png");
+    expect(resolveLocalPath("img/%E5%9B%BE.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\图.png");
+    expect(resolveLocalPath("my%20image.png", WIN_MD)).toBe("C:\\proj\\docs\\my image.png");
   });
 
   it("查询串 / 锚点要丢掉（只取文件部分）", () => {
-    expect(resolveImagePath("a.png?v=1", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
-    expect(resolveImagePath("a.png#frag", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
+    expect(resolveLocalPath("a.png?v=1", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
+    expect(resolveLocalPath("a.png#frag", WIN_MD)).toBe("C:\\proj\\docs\\a.png");
   });
 
   it("绝对路径原样保留（只统一分隔符）", () => {
-    expect(resolveImagePath("D:/pics/a.png", WIN_MD)).toBe("D:\\pics\\a.png");
-    expect(resolveImagePath("D:\\pics\\a.png", WIN_MD)).toBe("D:\\pics\\a.png");
+    expect(resolveLocalPath("D:/pics/a.png", WIN_MD)).toBe("D:\\pics\\a.png");
+    expect(resolveLocalPath("D:\\pics\\a.png", WIN_MD)).toBe("D:\\pics\\a.png");
   });
 
   it("md 自身是相对路径时，结果也保持相对（后端按 work_dir 解析）", () => {
     // @ref chip / 搜索结果传给编辑器的是相对工作区的路径
-    expect(resolveImagePath("img/a.png", "docs/README.md")).toBe("docs/img/a.png");
-    expect(resolveImagePath("img/a.png", "README.md")).toBe("img/a.png");
-    expect(resolveImagePath("../img/a.png", "docs/README.md")).toBe("img/a.png");
-    expect(resolveImagePath("img/a.png", "./docs/README.md")).toBe("docs/img/a.png");
+    expect(resolveLocalPath("img/a.png", "docs/README.md")).toBe("docs/img/a.png");
+    expect(resolveLocalPath("img/a.png", "README.md")).toBe("img/a.png");
+    expect(resolveLocalPath("../img/a.png", "docs/README.md")).toBe("img/a.png");
+    expect(resolveLocalPath("img/a.png", "./docs/README.md")).toBe("docs/img/a.png");
     // 绝不能补前导 / —— 那会变成磁盘根，后端再也解析不到工作区文件
-    expect(resolveImagePath("img/a.png", "docs/README.md").startsWith("/")).toBe(false);
+    expect(resolveLocalPath("img/a.png", "docs/README.md").startsWith("/")).toBe(false);
   });
 
   it("Windows 下以 / 开头视为相对 md 目录（Markdown 没有磁盘根的通用约定）", () => {
-    expect(resolveImagePath("/img/a.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\a.png");
+    expect(resolveLocalPath("/img/a.png", WIN_MD)).toBe("C:\\proj\\docs\\img\\a.png");
     // POSIX 下 /img/a.png 是真正的绝对路径
-    expect(resolveImagePath("/img/a.png", POSIX_MD)).toBe("/img/a.png");
+    expect(resolveLocalPath("/img/a.png", POSIX_MD)).toBe("/img/a.png");
   });
 });
 

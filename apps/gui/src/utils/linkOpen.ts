@@ -38,6 +38,27 @@ export function isNavigableHref(href: string | null | undefined): boolean {
   return true;
 }
 
+/**
+ * 本地文件链接的 href → 可交给 `openPathInEditor` 的原始路径；不是本地文件链接 → null。
+ *
+ * 「本地文件链接」= Markdown 里 `[文档](./guide/intro.md)` 这种指向工作区文件的
+ * 相对/绝对路径。与 `isNavigableHref` 的区别：那个只回答「会不会导航」，
+ * 这个回答「值不值得去打开一个本地文件」—— 锚点、mailto、javascript 等一律排除。
+ *
+ * 刻意不在这里解析相对路径：调用方才知道链接是相对**哪个文件**（md 所在目录）。
+ * 解析用 `resolveLocalPath(href, mdPath)`。
+ */
+export function localLinkPath(href: string | null | undefined): string | null {
+  if (!href) return null;
+  const h = href.trim();
+  if (!h) return null;
+  if (isExternalHttpUrl(h)) return null; // 归 resolveLinkAction
+  // 这些有各自的语义（发邮件 / 脚本 / 数据 / 应用内部协议），不是"打开文件"
+  if (/^(mailto:|tel:|javascript:|data:|blob:|tauri:|asset:|about:)/i.test(h)) return null;
+  if (h.startsWith("#")) return null; // 页内锚点
+  return h;
+}
+
 /** 裁决：href + 修饰 → 打开动作 */
 export function resolveLinkAction(
   href: string | null | undefined,

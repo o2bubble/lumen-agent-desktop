@@ -3,7 +3,7 @@
 // 这是全功能唯一的决策接缝，点击委托与右键菜单共用。
 
 import { describe, it, expect } from "vitest";
-import { resolveLinkAction, isExternalHttpUrl, isNavigableHref } from "./linkOpen";
+import { resolveLinkAction, isExternalHttpUrl, isNavigableHref, localLinkPath } from "./linkOpen";
 
 const plain: Parameters<typeof resolveLinkAction>[1] = { ctrl: false, meta: false, middle: false, right: false };
 const ctrl: Parameters<typeof resolveLinkAction>[1] = { ctrl: true, meta: false, middle: false, right: false };
@@ -87,6 +87,54 @@ describe("resolveLinkAction — 逃生口 (Ctrl/Cmd/中键 → 系统浏览器)"
   });
   it("ctrl+click on non-http → ignore (non-http wins over modifier)", () => {
     expect(resolveLinkAction("mailto:a@b.c", ctrl)).toEqual({ kind: "ignore" });
+  });
+});
+
+describe("localLinkPath — 哪些 href 值得去打开一个本地文件", () => {
+  it("相对路径 → 原样返回（解析交给调用方，它才知道相对哪个文件）", () => {
+    expect(localLinkPath("guide/intro.md")).toBe("guide/intro.md");
+    expect(localLinkPath("./a.md")).toBe("./a.md");
+    expect(localLinkPath("../up.md")).toBe("../up.md");
+  });
+
+  it("绝对路径 → 原样返回", () => {
+    expect(localLinkPath("C:\docs\a.md")).toBe("C:\docs\a.md");
+    expect(localLinkPath("/home/u/a.md")).toBe("/home/u/a.md");
+  });
+
+  it("http(s) → null（归 resolveLinkAction 管）", () => {
+    expect(localLinkPath("https://example.com/a.md")).toBeNull();
+    expect(localLinkPath("HTTP://X.COM")).toBeNull();
+  });
+
+  it("有自己语义的协议 → null", () => {
+    for (const h of [
+      "mailto:a@b.c",
+      "tel:+8613800000000",
+      "javascript:void(0)",
+      "data:text/plain,hi",
+      "blob:xyz",
+      "tauri://localhost/a",
+      "asset://localhost/a",
+    ]) {
+      expect(localLinkPath(h), h).toBeNull();
+    }
+  });
+
+  it("页内锚点 → null（不是要打开的文件）", () => {
+    expect(localLinkPath("#section-1")).toBeNull();
+    expect(localLinkPath("#")).toBeNull();
+  });
+
+  it("空 / 空白 → null", () => {
+    expect(localLinkPath(null)).toBeNull();
+    expect(localLinkPath(undefined)).toBeNull();
+    expect(localLinkPath("")).toBeNull();
+    expect(localLinkPath("   ")).toBeNull();
+  });
+
+  it("带锚点的文件链接照样是本地文件（锚点部分由 resolveLocalPath 丢掉）", () => {
+    expect(localLinkPath("a.md#section")).toBe("a.md#section");
   });
 });
 

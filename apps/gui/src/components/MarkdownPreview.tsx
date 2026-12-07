@@ -11,9 +11,11 @@
 // 读盘是异步的，所以流程是「先渲染 HTML → 找出本地图片 → 逐张读 → 替换 src」。
 // 读失败的图保留原 src（浏览器显示破图），并在控制台留一行原因。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdownPreview } from "../utils/markdownPreview";
-import { collectLocalImages, imageMimeOf, replaceImageSrc } from "../utils/mdImagePaths";
+import { collectLocalImages, imageMimeOf, replaceImageSrc, resolveLocalPath } from "../utils/mdImagePaths";
+import { localLinkPath } from "../utils/linkOpen";
+import { openPathInEditor } from "../services/referenceActions";
 
 interface Props {
   content: string;
@@ -80,9 +82,38 @@ export default function MarkdownPreview({ content, path }: Props) {
     return out;
   }, [html, images]);
 
+  /**
+   * 链接点击：本地文件 → 在编辑器打开。
+   *
+   * 为什么需要：App 的全局链接处理器只认 http(s)；本地路径它只 `preventDefault`
+   * 防止主 GUI 被导航替换，**但不做任何事** —— 表现就是"点了没反应"。
+   *
+   * 分工：http(s) 与锚点留给全局处理器（它有内置窗口 / 系统浏览器 / 右键菜单
+   * 三档），这里只接管「指向本地文件」的那一类。
+   */
+  const handleClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (!path) return;
+      const anchor = (e.target as Element | null)?.closest?.("a[href]");
+      if (!anchor) return;
+      const local = localLinkPath(anchor.getAttribute("href"));
+      if (!local) return; // 外链 / 锚点 / mailto… 交给全局处理器
+      // 全局处理器挂在 document 的 **capture 阶段**，此刻已先跑过一遍：它对本地
+      // 路径只 preventDefault（防主 GUI 被导航替换）、不做别的。这里再调一次是
+      // 自保 —— 万一将来全局处理器被移除，点链接也不会把 GUI 导走。
+      e.preventDefault();
+      // 相对**本 md 所在目录**解析（与图片同一套规则），再交给统一打开入口
+      void openPathInEditor(resolveLocalPath(local, path));
+    },
+    [path],
+  );
+
   // 外层撑满编辑区(bg-root 填满, 两侧不露出编辑器残留), 文字在内层保持阅读宽度居中
   return (
-    <div style={{ height: "100%", overflow: "auto", backgroundColor: "var(--bg-root)" }}>
+    <div
+      style={{ height: "100%", overflow: "auto", backgroundColor: "var(--bg-root)" }}
+      onClick={handleClick}
+    >
       <div
         className="md-body"
         style={{

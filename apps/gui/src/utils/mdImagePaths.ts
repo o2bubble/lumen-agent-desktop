@@ -47,7 +47,10 @@ function decodeUrlPath(p: string): string {
 }
 
 /**
- * 从「markdown 里写的图片路径」算出实际要读的路径。
+ * 从「markdown 里写的本地路径」算出实际要读的路径。
+ *
+ * 图片（`![](img/a.png)`）和文件链接（`[文档](./a.md)`）共用同一套规则 ——
+ * 两者都是相对 md 文件所在目录解析。
  *
  * 规则（顺序很重要）：
  *   1. Windows 盘符 / UNC → 已经是绝对路径，只统一分隔符
@@ -60,7 +63,7 @@ function decodeUrlPath(p: string): string {
  *
  * 分隔符：Windows 上下文统一成 `\`（后端走 std::fs，统一更省心）。
  */
-export function resolveImagePath(src: string, mdFilePath: string): string {
+export function resolveLocalPath(src: string, mdFilePath: string): string {
   const raw = decodeUrlPath(src.trim().split("#")[0].split("?")[0]);
   if (!raw) return "";
 
@@ -114,7 +117,7 @@ export function collectLocalImages(html: string, mdFilePath: string): LocalImage
   while ((m = IMG_SRC_RE.exec(html)) !== null) {
     const src = m[2] ?? m[3] ?? "";
     if (isRemoteOrDataUrl(src)) continue;
-    const absPath = resolveImagePath(src, mdFilePath);
+    const absPath = resolveLocalPath(src, mdFilePath);
     if (!absPath || seen.has(absPath)) continue;
     seen.add(absPath);
     out.push({ src, absPath });
