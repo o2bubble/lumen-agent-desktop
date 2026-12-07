@@ -123,30 +123,35 @@ describe("新增 / 修改 / 删除", () => {
   });
 });
 
-describe("clampTabFloatToArea — 不能拖出标签显示范围", () => {
+describe("clampTabFloatToArea — 严格夹在标签显示范围内", () => {
   const area = { width: 800, height: 600 };
 
   it("正常位置原样返回", () => {
     expect(clampTabFloatToArea({ x: 100, y: 50, width: 300, height: 200 }, area)).toEqual({ x: 100, y: 50 });
   });
 
-  it("拖出右边 → 拉回（至少留 minVisible 可见）", () => {
+  it("拖出右边 → 右沿贴齐容器（不是留一小截在外面）", () => {
     const { x } = clampTabFloatToArea({ x: 2000, y: 0, width: 300, height: 200 }, area);
-    expect(x).toBe(area.width - 48);
+    expect(x).toBe(area.width - 300);
+    expect(x + 300).toBe(area.width);
   });
 
-  it("拖出左边 → 不允许整窗跑到左边界外", () => {
-    const { x } = clampTabFloatToArea({ x: -5000, y: 0, width: 300, height: 200 }, area);
-    expect(x).toBe(48 - 300);
+  it("拖出左边 → 左沿贴齐零", () => {
+    expect(clampTabFloatToArea({ x: -5000, y: 0, width: 300, height: 200 }, area).x).toBe(0);
   });
 
-  it("拖出下方 → 至少留标题区可见", () => {
+  it("拖出下方 → 下沿贴齐容器", () => {
     const { y } = clampTabFloatToArea({ x: 0, y: 5000, width: 300, height: 200 }, area);
-    expect(y).toBe(area.height - 48);
+    expect(y).toBe(area.height - 200);
+    expect(y + 200).toBe(area.height);
   });
 
-  it("拖出上方 → 顶边贴齐（标题栏可见）", () => {
+  it("拖出上方 → 顶边贴齐零", () => {
     expect(clampTabFloatToArea({ x: 0, y: -999, width: 300, height: 200 }, area).y).toBe(0);
+  });
+
+  it("浮窗比容器还大 → 贴左上（其余部分由内容区裁掉）", () => {
+    expect(clampTabFloatToArea({ x: 100, y: 100, width: 2000, height: 1500 }, area)).toEqual({ x: 0, y: 0 });
   });
 });
 
@@ -210,6 +215,35 @@ describe("持久化", () => {
     expect(tab.panelId).toBe("sk-host");
     expect(tab.floats).toHaveLength(1);
     expect(tab.floats[0].id).toBe("ok");
+  });
+
+  it("吸附边随标签浮窗一起持久化；取消吸附后不再写出", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100)!;
+    updateTabFloat("outer-g", "host-tab", id, { edge: "right" });
+
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].tabs[0].floats[0].edge).toBe("right");
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].tabs[0].floats[0].edge).toBe("right");
+
+    updateTabFloat("outer-g", "host-tab", id, { edge: undefined });
+    expect("edge" in floatsOf()[0]).toBe(false);
+    expect("edge" in (serializeLayout() as any).tree.children[0].tabs[0].floats[0]).toBe(false);
+  });
+
+  it("非法的 edge 值被丢弃（不会带进渲染）", () => {
+    const bad = {
+      version: 2,
+      tree: { type: "group", id: "g", activeTabId: "t", tabs: [{
+        id: "t", panelId: "sk-host", title: "h",
+        floats: [{ id: "f", x: 0, y: 0, width: 100, height: 100, zIndex: 5, edge: "diagonal",
+          group: { type: "group", id: "fg", tabs: [{ id: "x", panelId: "sk-a", title: "a" }], activeTabId: "x" } }],
+      }] },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    expect("edge" in (back.tree as any).tabs[0].floats[0]).toBe(false);
   });
 
   it("没有浮窗的标签不写出 floats 字段（不增加持久化噪音）", () => {

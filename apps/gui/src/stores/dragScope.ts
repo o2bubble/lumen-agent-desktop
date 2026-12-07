@@ -104,3 +104,88 @@ export function pickInnermostGroup(
   }
   return best;
 }
+
+// ── 浮窗贴边吸附 ──
+//
+// 用户把浮窗拖到容器边缘附近松开 → 吸附到那条边并收成一条窄条；悬停展开。
+// 纯几何判定，不碰 DOM —— 贴哪条边、贴在哪，都能直接单测。
+
+import type { EdgeSide } from "../types/layout";
+export type { EdgeSide };
+
+/** 浮窗矩形（左上角 + 尺寸）。 */
+export interface FloatRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 判定该不该吸附、吸到哪。
+ *
+ * 规则：
+ *  - 距某条边 **≤ threshold** 才吸附；四条边里取最近的那条
+ *  - 比 threshold 远 → 不吸附（返回 null）
+ *  - 吸附后沿边方向的位置会被夹进容器（条不能在角上露出去）
+ *
+ * 左右两边吸附时保留 `y`，上下两边吸附时保留 `x` —— 只有垂直方向的那条边
+ * 才把浮窗贴到边上，另一维保持用户拖到的位置。
+ */
+export function snapToEdge(
+  rect: FloatRect,
+  area: { width: number; height: number },
+  threshold = 24,
+): { edge: EdgeSide; x: number; y: number } | null {
+  const dists: { edge: EdgeSide; d: number; x: number; y: number }[] = [
+    { edge: "left",   d: rect.x,                            x: 0,                              y: rect.y },
+    { edge: "right",  d: area.width - (rect.x + rect.width), x: area.width - rect.width,       y: rect.y },
+    { edge: "top",    d: rect.y,                             x: rect.x,                         y: 0 },
+    { edge: "bottom", d: area.height - (rect.y + rect.height), x: rect.x,                      y: area.height - rect.height },
+  ];
+  // 越界（d < 0）按 0 处理 —— 拖拽过程中浮窗可能已经被夹到边界上，
+  // 此时「距离」算出来是负的，但它明明就贴在边上，该吸附。
+  const dist = (d: number) => Math.max(0, d);
+  let best: (typeof dists)[number] | null = null;
+  for (const c of dists) {
+    const d = dist(c.d);
+    if (d > threshold) continue;                    // 这一边不够近
+    if (!best || d < best.d) { best = { ...c, d }; }
+  }
+  if (!best) return null;
+  return {
+    edge: best.edge,
+    x: Math.max(0, Math.min(area.width - rect.width, best.x)),
+    y: Math.max(0, Math.min(area.height - rect.height, best.y)),
+  };
+}
+
+/** 收缩成条时的厚度（像素）。够窄不挡事，又够宽能点中。 */
+export const EDGE_STRIP_PX = 10;
+
+/**
+ * 贴边收缩态的矩形。
+ *
+ * 左右两条边：宽度变条宽、高度保持；上下两条边：高度变条宽、宽度保持。
+ * 位置贴在那条边上，并沿边夹进容器。
+ */
+export function edgeStripRect(
+  rect: FloatRect,
+  edge: EdgeSide,
+  area: { width: number; height: number },
+): FloatRect {
+  if (edge === "left" || edge === "right") {
+    return {
+      x: edge === "left" ? 0 : Math.max(0, area.width - EDGE_STRIP_PX),
+      y: Math.max(0, Math.min(area.height - rect.height, rect.y)),
+      width: EDGE_STRIP_PX,
+      height: Math.min(area.height, rect.height),
+    };
+  }
+  return {
+    x: Math.max(0, Math.min(area.width - rect.width, rect.x)),
+    y: edge === "top" ? 0 : Math.max(0, area.height - EDGE_STRIP_PX),
+    width: Math.min(area.width, rect.width),
+    height: EDGE_STRIP_PX,
+  };
+}

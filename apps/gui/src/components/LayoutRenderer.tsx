@@ -1611,6 +1611,7 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
           onChromeChange={(chrome) => updateTabFloat(groupId, tab.id, fp.id, { chrome })}
           onClose={() => removeTabFloat(groupId, tab.id, fp.id)}
           onMinimize={() => updateTabFloat(groupId, tab.id, fp.id, { minimized: true })}
+          onEdgeChange={(edge) => updateTabFloat(groupId, tab.id, fp.id, { edge })}
         />
       ))}
     </div>

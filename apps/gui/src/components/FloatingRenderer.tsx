@@ -8,7 +8,8 @@ import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDrop
 import { showCtxMenu } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
 import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
-import { clampTabFloatToArea } from "../stores/layoutStore";
+import { clampTabFloatToArea, updateFloatingPanel } from "../stores/layoutStore";
+import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, type EdgeSide } from "../stores/dragScope";
 import { iconFor } from "../utils/icons";
 import { t } from "../i18n";
 
@@ -192,7 +193,7 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
  *  - `"container"`：`position: absolute`，x/y 是**所属容器**（标签内容区）坐标，
  *    拖动/缩放结果都被夹在容器内 —— 内部浮窗不能露出标签范围。
  */
-export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize }: {
+export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange }: {
   panel: FloatingWindow | TabFloatingWindow;
   anchor?: "viewport" | "container";
   /** 容器尺寸（仅 anchor="container" 时需要，用于夹取） */
@@ -207,6 +208,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   /** 关闭 / 最小化。不传则走全局浮窗的对应 store 函数。 */
   onClose?: () => void;
   onMinimize?: () => void;
+  /** 吸附边变化（拖到边缘松手 / 取消吸附）。不传则全局浮窗走 updateFloatingPanel。 */
+  onEdgeChange?: (edge: EdgeSide | undefined) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
@@ -217,6 +220,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   } | null>(null);
 
   const chrome = resolveChrome(panel.chrome);
+  /** 贴边收缩态：悬停才展开。刻意不放持久化 —— 这是瞬时的交互反馈。 */
+  const [edgeHovered, setEdgeHovered] = useState(false);
   /** 切换标题栏：显式写 false（而不是删除对象）—— 用户切走的正是默认的「有标题栏」。 */
   const toggleTitleBar = useCallback(() => {
     const next = { ...(panel.chrome ?? {}), titleBar: !chrome.titleBar };
@@ -272,12 +277,25 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       if (!dragRef.current) return;
       const el = panelRef.current;
       if (el) {
+        // 落点先算出来；靠近边缘则吸附（并记下吸附边，悬停展开用）
+        const pos = anchor === "container"
+          ? { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight }
+          : (() => {
+              const r = el.getBoundingClientRect();
+              return { x: r.left, y: r.top, width: r.width, height: r.height };
+            })();
+        const area = anchor === "container" && containerSize
+          ? containerSize
+          : { width: window.innerWidth, height: window.innerHeight };
+        const snap = snapToEdge(pos, area);
+
         if (anchor === "container") {
-          // 容器坐标：offsetLeft/offsetTop 就是相对定位父级的值
-          onUpdate?.({ x: el.offsetLeft, y: el.offsetTop });
+          onUpdate?.({ x: snap?.x ?? pos.x, y: snap?.y ?? pos.y, width: pos.width, height: pos.height });
+          if (onEdgeChange) onEdgeChange(snap?.edge);
         } else {
-          const rect = el.getBoundingClientRect();
-          updateFloatingPosition(panel.id, rect.left, rect.top);
+          updateFloatingPosition(panel.id, snap?.x ?? pos.x, snap?.y ?? pos.y);
+          updateFloatingSize(panel.id, pos.width, pos.height);
+          updateFloatingPanel(panel.id, { edge: snap?.edge });
         }
       }
       dragRef.current = null;
@@ -286,7 +304,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y]);
+  }, [panel.id, panel.x, panel.y, anchor, containerSize, onUpdate, onEdgeChange]);
 
   // ── Resize 把手拖拽 ──
 
@@ -355,6 +373,24 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   const HANDLE = 6;
   const showTabBar = group.tabs.length > 1;
 
+  // ── 贴边收缩 ──
+  // 吸附边存在时：未悬停 = 渲染成一条 EDGE_STRIP_PX 宽的窄条（内容 display:none
+  // 但**保持挂载**，与最小化同一套），悬停 = 恢复原尺寸。
+  const areaForEdge = anchor === "container" && containerSize
+    ? containerSize
+    : { width: typeof window !== "undefined" ? window.innerWidth : 1280,
+        height: typeof window !== "undefined" ? window.innerHeight : 800 };
+  const edgeRect = panel.edge
+    ? edgeStripRect({ x: panel.x, y: panel.y, width: panel.width, height: panel.height }, panel.edge, areaForEdge)
+    : null;
+  const stripped = !!edgeRect && !edgeHovered;
+  /** 吸附但未悬停时用条矩形；其余情况用真实位置 */
+  const shownRect = stripped
+    ? edgeRect!
+    : { x: panel.x, y: panel.y, width: panel.width, height: panel.height };
+  /** 是否刚从吸附属态切过来（给过渡用，避免初次渲染就动画） */
+  const wasEdge = !!panel.edge;
+
   return (
     <div
       ref={panelRef}
@@ -370,10 +406,16 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       onContextMenu={(e) => {
         // 无标题栏时没有关闭/最小化入口 —— 右键兜底，避免注册方未自绘
         // 这些按钮时浮窗既关不掉也收不起来。注册方自行处理右键即不触发。
-        if (chrome.titleBar) return;
+        // 贴边收缩态更是如此：条上没有按钮，**取消贴边**只能从这里进。
+        if (chrome.titleBar && !panel.edge) return;
         e.preventDefault();
+        const unsnap = () => {
+          if (onEdgeChange) onEdgeChange(undefined);
+          else updateFloatingPanel(panel.id, { edge: undefined });
+        };
         showCtxMenu(e.clientX, e.clientY, [
-          { label: t("floating.showTitleBar"), action: toggleTitleBar },
+          ...(panel.edge ? [{ label: t("floating.unsnap"), action: unsnap }] : []),
+          ...(!chrome.titleBar ? [{ label: t("floating.showTitleBar"), action: toggleTitleBar }] : []),
           { label: t("floating.minimize"), action: () => (onMinimize ? onMinimize() : minimizeFloating(panel.id)) },
           { label: t("layout.closeGroup"), action: () => (onClose ? onClose() : removeFloatingPanel(panel.id)) },
         ]);
@@ -381,23 +423,30 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       style={{
         ...FLOATING_WIN_BASE,
         ...(anchor === "container" ? { position: "absolute" as const } : null),
-        ...(chrome.background ? FLOATING_BG : null),
-        ...(chrome.border ? FLOATING_BORDER : null),
-        ...(chrome.shadow ? FLOATING_SHADOW : null),
-        left: panel.x,
-        top: panel.y,
-        width: panel.width,
-        height: panel.height,
+        // 收缩成条时不要背景/边框/投影 —— 它只是一条可点中的细边
+        ...(stripped ? null : chrome.background ? FLOATING_BG : null),
+        ...(stripped ? null : chrome.border ? FLOATING_BORDER : null),
+        ...(stripped ? null : chrome.shadow ? FLOATING_SHADOW : null),
+        left: shownRect.x,
+        top: shownRect.y,
+        width: shownRect.width,
+        height: shownRect.height,
         zIndex: panel.zIndex,
+        // 收起/展开有个短过渡，否则 10px ↔ 400px 会像闪一下
+        transition: stripped || wasEdge ? "left .14s ease, top .14s ease, width .14s ease, height .14s ease" : undefined,
+        // 条上给一点视觉提示（细线），让用户知道这儿有东西
+        ...(stripped ? { borderLeft: anchor === "container" ? "2px solid var(--accent)" : "2px solid var(--accent)" } : null),
         // 🔴 最小化 = **只藏起来，不卸载**。
         // 组件保持挂载，React state / iframe / 滚动位置 / 正在流式写入的内容
         // 全都在；还原是瞬时的，不会重新渲染或重新拉数据。
         // 千万不要把这里改成 `return null` —— 那会让状态全丢。
         ...(panel.minimized ? { display: "none" } : null),
       }}
+      onMouseEnter={() => { if (panel.edge) setEdgeHovered(true); }}
+      onMouseLeave={() => { if (panel.edge) setEdgeHovered(false); }}
     >
-      {/* 标题栏 */}
-      {chrome.titleBar && (
+      {/* 标题栏 —— 收缩成条时不渲染（条本身只有 10px，放不下按钮） */}
+      {chrome.titleBar && !stripped && (
       <div style={FLOATING_TITLE_BAR} data-float-drag>
         {/* Dock handle — 拖拽入坞，与标题栏移动分离 */}
         <div
@@ -612,8 +661,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         </div>
       )}
 
-      {/* 内容区 */}
-      <div style={FLOATING_CONTENT}>
+      {/* 内容区 —— 收缩成条时 display:none 但**保持挂载**（同最小化，状态不丢） */}
+      <div style={stripped ? { ...FLOATING_CONTENT, display: "none" } : FLOATING_CONTENT}>
         {contentRender ? contentRender() : (
           <div style={FLOATING_NO_CONTENT}>
             {t("floatingRenderer.noContent")}

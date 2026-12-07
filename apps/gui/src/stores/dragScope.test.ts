@@ -5,7 +5,7 @@
 // 不依赖 DOM / 模块级注册表，供单测。先例：utils/linkOpen。
 
 import { describe, it, expect } from "vitest";
-import { sameScope, shouldAcceptTarget, isRootScope, tabScope, ROOT_SCOPE, resolveSourceScope, pickInnermostGroup, type TargetMode } from "./dragScope";
+import { sameScope, shouldAcceptTarget, isRootScope, tabScope, ROOT_SCOPE, resolveSourceScope, pickInnermostGroup, snapToEdge, edgeStripRect, EDGE_STRIP_PX, type TargetMode } from "./dragScope";
 
 const normal: TargetMode = "same-scope";
 const cross: TargetMode = "cross-scope";
@@ -127,5 +127,99 @@ describe("pickInnermostGroup — 嵌套时选最内层（内部布局不被外�
   it("面积更小的兄弟（非包含）不会被选中", () => {
     const sibling = { groupId: "sib", scope: ROOT_SCOPE, rect: { left: 2000, top: 0, width: 10, height: 10 } };
     expect(pickInnermostGroup({ x: 600, y: 500 }, [outer, sibling], acceptAll)?.groupId).toBe("outer");
+  });
+});
+
+describe("snapToEdge — 拖到边缘吸附", () => {
+  const area = { width: 1000, height: 800 };
+
+  it("贴左边界内 24px → 吸附到 left，x 归零", () => {
+    const r = snapToEdge({ x: 10, y: 200, width: 300, height: 200 }, area);
+    expect(r).toEqual({ edge: "left", x: 0, y: 200 });
+  });
+
+  it("贴右边界内 → 吸附到 right，贴齐右沿", () => {
+    const r = snapToEdge({ x: 690, y: 200, width: 300, height: 200 }, area); // 右沿 990，距 10
+    expect(r).toEqual({ edge: "right", x: 700, y: 200 });
+  });
+
+  it("贴上边 → 吸附到 top，y 归零", () => {
+    const r = snapToEdge({ x: 300, y: 5, width: 300, height: 200 }, area);
+    expect(r).toEqual({ edge: "top", x: 300, y: 0 });
+  });
+
+  it("贴下边 → 吸附到 bottom", () => {
+    const r = snapToEdge({ x: 300, y: 590, width: 300, height: 200 }, area); // 下沿 790，距 10
+    expect(r).toEqual({ edge: "bottom", x: 300, y: 600 });
+  });
+
+  it("离所有边都远 → 不吸附", () => {
+    expect(snapToEdge({ x: 300, y: 300, width: 300, height: 200 }, area)).toBeNull();
+  });
+
+  it("同时靠近两条边时取更近的那条", () => {
+    // 左上角：距 left 6，距 top 12 → left
+    const r = snapToEdge({ x: 6, y: 12, width: 300, height: 200 }, area);
+    expect(r?.edge).toBe("left");
+    // 反过来：距 left 12，距 top 6 → top
+    const r2 = snapToEdge({ x: 12, y: 6, width: 300, height: 200 }, area);
+    expect(r2?.edge).toBe("top");
+  });
+
+  it("已经越界（拖拽中已被夹到边界）仍算贴边 —— 距离按 0 处理", () => {
+    // 拖拽过程中浮窗被夹在边界上，「距离」算出来是负数；它明明就贴在边上，
+    // 不吸附会让用户永远拖不到边。
+    expect(snapToEdge({ x: -50, y: 300, width: 300, height: 200 }, area)?.edge).toBe("left");
+  });
+
+  it("吸附后沿边位置被夹进容器（条不会从角上露出去）", () => {
+    // y=700 且高 200 → 下沿 900 已越过 800。bottom 距离归零（0），比 left(5) 更近，
+    // 所以这里吸到 bottom 才是对的；关键是沿边位置必须被夹回容器内。
+    const r = snapToEdge({ x: 5, y: 700, width: 300, height: 200 }, area);
+    expect(r).not.toBeNull();
+    expect(r!.y).toBe(600);                    // 800 - 200，夹回容器
+    expect(r!.y + 200).toBeLessThanOrEqual(area.height);
+    expect(r!.x).toBeGreaterThanOrEqual(0);
+  });
+
+  it("threshold 可调：默认 24 不吸，传 40 就吸", () => {
+    const rect = { x: 30, y: 300, width: 300, height: 200 };
+    expect(snapToEdge(rect, area)).toBeNull();
+    expect(snapToEdge(rect, area, 40)?.edge).toBe("left");
+  });
+});
+
+describe("edgeStripRect — 收缩成一条", () => {
+  const area = { width: 1000, height: 800 };
+  const rect = { x: 700, y: 200, width: 300, height: 200 };
+
+  it("右边 → 宽度变条宽、贴右沿、高度保持", () => {
+    const s = edgeStripRect(rect, "right", area);
+    expect(s.width).toBe(EDGE_STRIP_PX);
+    expect(s.x).toBe(area.width - EDGE_STRIP_PX);
+    expect(s.height).toBe(200);
+    expect(s.y).toBe(200);
+  });
+
+  it("左边 → 贴零", () => {
+    const s = edgeStripRect(rect, "left", area);
+    expect(s.x).toBe(0);
+    expect(s.width).toBe(EDGE_STRIP_PX);
+  });
+
+  it("下边 → 高度变条宽、贴下沿、宽度保持", () => {
+    const s = edgeStripRect(rect, "bottom", area);
+    expect(s.height).toBe(EDGE_STRIP_PX);
+    expect(s.y).toBe(area.height - EDGE_STRIP_PX);
+    expect(s.width).toBe(300);
+  });
+
+  it("上边 → 贴零", () => {
+    expect(edgeStripRect(rect, "top", area).y).toBe(0);
+  });
+
+  it("沿边位置越界时被夹回容器", () => {
+    const s = edgeStripRect({ x: 0, y: 900, width: 300, height: 200 }, "left", area);
+    expect(s.y).toBe(600); // 800 - 200
   });
 });

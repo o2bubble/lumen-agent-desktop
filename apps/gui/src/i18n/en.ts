@@ -508,6 +508,7 @@ const en: Locale = {
     taskPrefix: "Task",
   },
   floating: {
+    unsnap: "Unsnap from edge",
     hideTitleBar: "Hide title bar",
     showTitleBar: "Show title bar",
     dragToDock: "Drag to dock",

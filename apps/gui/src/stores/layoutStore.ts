@@ -1,4 +1,4 @@
-import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup, type TabFloatingWindow } from "../types/layout";
+import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup, type TabFloatingWindow, type EdgeSide } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
@@ -116,6 +116,7 @@ function serializeTab(tab: TabInstance): any {
       x: fp.x, y: fp.y, width: fp.width, height: fp.height, zIndex: fp.zIndex,
       ...(fp.chrome ? { chrome: fp.chrome } : {}),
       ...(fp.minimized === true ? { minimized: true } : {}),
+      ...(fp.edge ? { edge: fp.edge } : {}),
       group: serializeNode(fp.group),
     }));
   }
@@ -142,6 +143,7 @@ function serializeFloating(fp: FloatingWindow): any {
   return {
     type: "floating", id: fp.id,
     x: fp.x, y: fp.y, width: fp.width, height: fp.height, zIndex: fp.zIndex,
+    ...(fp.edge ? { edge: fp.edge } : {}),
     // 缺省不写该字段 —— 保持存量数据的形态，不为传统浮窗平白增加持久化噪音
     ...(fp.chrome ? { chrome: fp.chrome } : {}),
     // 最小化状态要跨重启保留：用户特意收起来的面板，下次打开不该自己蹦出来
@@ -339,6 +341,8 @@ function deserializeTabFloats(data: any): { floats?: TabFloatingWindow[] } {
       zIndex: Number.isFinite(fp.zIndex) ? fp.zIndex : 10,
       ...(fp.chrome ? { chrome: fp.chrome } : {}),
       ...(fp.minimized === true ? { minimized: true as const } : {}),
+      ...(fp.edge === "left" || fp.edge === "right" || fp.edge === "top" || fp.edge === "bottom"
+        ? { edge: fp.edge as EdgeSide } : {}),
       group,
     });
   }
@@ -421,6 +425,8 @@ function deserializeFloating(data: any): FloatingWindow | null {
     ...(data.chrome ? { chrome: data.chrome } : {}),
     // 只认严格的 true —— 老数据没有这个字段，垃圾值不该让面板凭空消失
     ...(data.minimized === true ? { minimized: true as const } : {}),
+    ...(data.edge === "left" || data.edge === "right" || data.edge === "top" || data.edge === "bottom"
+      ? { edge: data.edge as EdgeSide } : {}),
     group,
   };
 }
@@ -629,6 +635,18 @@ export function addFloatingPanel(
   floatingPanels.push({ type: "floating", id, group, x, y, width, height, zIndex: _floatingZCounter++, chrome });
   notifyFloatingChange();
   return id;
+}
+
+/** 更新单个全局浮窗的任意字段（贴边等需要整组更新的场景）。 */
+export function updateFloatingPanel(id: string, patch: Partial<FloatingWindow>): void {
+  const fp = floatingPanels.find((f) => f.id === id);
+  if (!fp) return;
+  Object.assign(fp, patch);
+  // 清除字段（不是留 undefined）
+  if ("edge" in patch && patch.edge === undefined) delete (fp as any).edge;
+  if ("minimized" in patch && patch.minimized !== true) delete (fp as any).minimized;
+  if ("chrome" in patch && patch.chrome === undefined) delete (fp as any).chrome;
+  notifyFloatingChange();
 }
 
 /** 更新外壳配置。传 undefined = 恢复传统浮窗（全部 true）。
@@ -1960,7 +1978,7 @@ export function addTabFloat(
 /** 改内部浮窗（局部字段）。返回是否找到。 */
 export function updateTabFloat(
   groupId: string, tabId: string, floatId: string,
-  patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex">>,
+  patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex" | "edge">>,
 ): boolean {
   let found = false;
   setTree(mapGroup(tree, groupId, (g) => ({
@@ -1976,6 +1994,7 @@ export function updateTabFloat(
           // 传 undefined = 显式清除（chrome 传 undefined 表示「恢复传统浮窗」）
           if ("chrome" in patch && patch.chrome === undefined) delete next.chrome;
           if ("minimized" in patch && patch.minimized !== true) delete next.minimized;
+          if ("edge" in patch && patch.edge === undefined) delete next.edge;
           return next;
         }),
       };
@@ -2049,11 +2068,17 @@ export function createTabFloatFromTab(
 export function clampTabFloatToArea(
   fp: { x: number; y: number; width: number; height: number },
   area: { width: number; height: number },
-  minVisible = 48,
 ): { x: number; y: number } {
-  const x = Math.max(minVisible - fp.width, Math.min(area.width - minVisible, fp.x));
-  const y = Math.max(0, Math.min(area.height - minVisible, fp.y));
-  return { x, y };
+  // **严格夹在容器内**（用户要求：浮窗不能超出标签显示范围）。
+  // 比容器还大的浮窗只能贴左上 —— 其余部分被内容区裁掉，这是可接受的退化。
+  // 早先这里是「至少留 48px 可见」的宽松规则，它会与贴边吸附冲突：
+  // 拖到头时右沿已经越界，吸附判定的距离变成负数 → 永远吸不上。
+  const maxX = Math.max(0, area.width - fp.width);
+  const maxY = Math.max(0, area.height - fp.height);
+  return {
+    x: Math.max(0, Math.min(maxX, fp.x)),
+    y: Math.max(0, Math.min(maxY, fp.y)),
+  };
 }
 
 /** 内部布局里「最后一个组的最后一个标签」——关闭会被拒绝 */

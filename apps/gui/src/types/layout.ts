@@ -7,6 +7,9 @@
 
 export type LayoutNode = SplitNode | TabGroup;
 
+/** 浮窗可吸附的边（见 stores/dragScope.ts 的 snapToEdge） */
+export type EdgeSide = "left" | "right" | "top" | "bottom";
+
 /** 可序列化的图标键 — 布局持久化直接存这个字符串，由 utils/icons.tsx 的 iconFor() 映射到组件 */
 export type IconKey =
   | "editor" | "workers" | "plan" | "subagents" | "messages" | "input"
@@ -121,6 +124,11 @@ export interface FloatingWindow extends WindowGeometry {
   group: WindowTabGroup;
   /** 层叠次序：值越大越靠前 */
   zIndex: number;
+  /**
+   * 贴边吸附：有值 = 已吸附到该边并收缩成一条窄条（悬停展开）。
+   * 拖到边缘附近松手时自动吸附；右键菜单可取消。
+   */
+  edge?: EdgeSide;
   /** 外壳配置。缺省 = 传统浮窗（等价于全部 true）。
    *  拖动入口：有标题栏走标题栏；无标题栏时，内容中标记 `data-float-drag`
    *  的元素（可多个）即为拖拽区，宿主委托处理 —— 没标就拖不动。 */
@@ -157,6 +165,8 @@ export interface TabFloatingWindow extends WindowGeometry {
   group: WindowTabGroup;
   /** 层叠次序：只在所属标签内部比较 */
   zIndex: number;
+  /** 贴边吸附（同 FloatingWindow.edge，相对所属标签的内容区） */
+  edge?: EdgeSide;
   chrome?: FloatingChrome;
   /** 最小化：只藏不卸（与全局浮窗同一套语义） */
   minimized?: boolean;
