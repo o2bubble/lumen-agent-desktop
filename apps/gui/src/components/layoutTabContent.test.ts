@@ -13,6 +13,7 @@ import React from "react";
 import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
 import { resetLayout, setTree, setActiveTab } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
+import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
 
 const mk = (id: string) => ({
@@ -196,5 +197,48 @@ describe("LayoutRenderer — 保持挂载", () => {
     const html = render();
     expect(html).not.toContain("CONTENT_SK-A");
     expect(html).not.toContain('data-tab-layout="solo-a"');
+  });
+});
+
+// ── 布局模式下：单标签也要露出标签栏 ──
+//
+// 为什么：默认布局里「只有一个标签的组」会把标签栏藏起来。但布局模式是可编辑
+// 状态，藏着就没有标签可右键 —— 「在标签内新建布局」这类操作的入口就没了
+// （用户实测反馈）。离开布局模式后恢复原样（藏起来）。
+
+describe("布局模式下单标签组的标签栏", () => {
+  it("平时：单标签组不渲染标签栏", () => {
+    layoutMode.set(false);
+    const { tree } = outerTree([tab("sk-a", "solo")], "solo");
+    setTree(tree);
+    expect(render()).not.toContain('data-tab-strip="true"');
+  });
+
+  it("布局模式：同一个单标签组会渲染标签栏（右键菜单因此可达）", () => {
+    layoutMode.set(true);
+    const { tree } = outerTree([tab("sk-a", "solo")], "solo");
+    setTree(tree);
+    expect(render()).toContain('data-tab-strip="true"');
+    layoutMode.set(false);
+  });
+
+  it("activity 风格的单标签组：布局模式也显示图标栏", () => {
+    const group: TabGroup = { type: "group", id: "act-g", tabStyle: "activity", tabs: [tab("sk-a", "solo")], activeTabId: "solo" };
+    const tree: LayoutNode = { type: "split", id: "root", direction: "horizontal", children: [group], sizes: [100] };
+
+    setTree(tree);
+    layoutMode.set(false);
+    expect(render()).not.toContain('data-tab-strip="true"');
+
+    layoutMode.set(true);
+    expect(render()).toContain('data-tab-strip="true"');
+    layoutMode.set(false);
+  });
+
+  it("多标签组：两种模式都显示（不受影响）", () => {
+    const { tree } = outerTree([tab("sk-a", "a"), tab("sk-b", "b")], "a");
+    setTree(tree);
+    layoutMode.set(false);
+    expect(render()).toContain('data-tab-strip="true"');
   });
 });

@@ -1674,7 +1674,9 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
 
   if (isActivity) {
     const collapsed = (node.visibility || "expanded") === "collapsed";
-    const showIconBar = collapsed || node.tabs.length > 1 || dragState.active;
+    // 布局模式下即使是单标签也露出图标栏 —— 否则没有标签可右键，
+    // 「在标签内新建布局」等操作就没有入口（用户实测反馈）。
+    const showIconBar = collapsed || node.tabs.length > 1 || dragState.active || layoutMode.enabled;
 
     const iconBar: React.CSSProperties = isActivityBottom
       ? { width: "100%", height: 35, flexDirection: "row", borderRight: "none", borderBottom: "1px solid var(--border-medium)" }
@@ -1706,10 +1708,12 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
         }}
       >
         {isActivityRight ? null : showIconBar && (
+          <div data-tab-strip="true" style={{ display: "contents" }}>
           <IconOverflowBar node={node}
             barStyle={{ ...ICON_BAR_BASE, backgroundColor: iconBarHighlight ?? "var(--bg-hover)", ...iconBar }}
             indicator={indicator} isActivityBottom={isActivityBottom}
             iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
+          </div>
         )}
         {!collapsed && (
         <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
@@ -1779,7 +1783,8 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
 
   // ── 默认 tabs 风格 ──
 
-  const showTabBar = node.tabs.length > 1 || dragState.active;
+  // 同上：布局模式下单标签也显示标签栏，让右键菜单（新建内部布局等）可达。
+  const showTabBar = node.tabs.length > 1 || dragState.active || layoutMode.enabled;
 
   return (
     <div
@@ -1793,7 +1798,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
       }}
     >
       {showTabBar ? (
-        <div style={{ ...TAB_BAR, backgroundColor: iconBarHighlight ?? "var(--bg-hover)" }}>
+        <div data-tab-strip="true" style={{ ...TAB_BAR, backgroundColor: iconBarHighlight ?? "var(--bg-hover)" }}>
           {node.tabs.flatMap((tab, i) => [
             <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
               isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction="horizontal" scope={scope} />,
