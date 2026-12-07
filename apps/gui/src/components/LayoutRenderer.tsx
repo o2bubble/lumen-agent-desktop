@@ -593,6 +593,7 @@ function endDrag() {
   dragState.startY = 0;
   dragState.compoundParentId = null;
   dragState.sourceScope = null;
+  setScopeRejected(false);
   if (dragState.ghostEl) {
     dragState.ghostEl.remove();
     dragState.ghostEl = null;
@@ -620,6 +621,31 @@ type DropTarget =
 
 const lastMousePos = { x: 0, y: 0 };
 let currentTarget: DropTarget = null;
+
+/**
+ * 本轮 compute 是否「因为作用域被拒、且没有别的可接受落点」。
+ *
+ * 两个用途：
+ *  1. 视觉反馈 —— 悬停在禁投区域时给「跨层被禁用」的提示，而不是静默无反应；
+ *  2. executeDrop —— **被拒区域松手不能变成开浮窗**（见那里的注释）。
+ */
+let scopeRejected = false;
+let scopeRejectedListeners: (() => void)[] = [];
+
+function setScopeRejected(v: boolean) {
+  if (scopeRejected === v) return;
+  scopeRejected = v;
+  scopeRejectedListeners.forEach((fn) => fn());
+}
+
+export function subscribeScopeRejected(fn: () => void) {
+  scopeRejectedListeners.push(fn);
+  return () => { scopeRejectedListeners = scopeRejectedListeners.filter((l) => l !== fn); };
+}
+
+export function getScopeRejected(): boolean {
+  return scopeRejected;
+}
 let targetListeners: (() => void)[] = [];
 let layoutRef: { current: HTMLDivElement | null } = { current: null };
 
@@ -688,12 +714,26 @@ function isOverRootIndicator(mx: number, my: number): "left" | "right" | "top" |
 
 // ── 统一 compute（mousemove / mouseup 双调）──
 
+/**
+ * 统一 compute（mousemove / mouseup 双调）。
+ *
+ * 包一层「作用域被拒」的统计：只要有候选因作用域被跳过、且最终**没有**找到可接受的
+ * 落点，就记 `scopeRejected = true` —— 供视觉反馈与 executeDrop（不能退化成开浮窗）。
+ */
 export function computeDropTarget(): DropTarget {
+  let rejectedByScope = false;
+  const accept = (scope: DragScope) => {
+    const ok = shouldAcceptTarget(dragCrossScope.mode, dragState.sourceScope, scope);
+    if (!ok) rejectedByScope = true;
+    return ok;
+  };
+  const target = computeDropTargetWith(accept);
+  setScopeRejected(rejectedByScope && target === null);
+  return target;
+}
+
+function computeDropTargetWith(accept: (scope: DragScope) => boolean): DropTarget {
   const mx = lastMousePos.x, my = lastMousePos.y;
-  // 作用域裁决（Ticket 5）：默认只接受同作用域落点；跨层模式放行。
-  // 加在「候选筛选」这一步 —— 注册机制与命中优先级都不动。
-  const accept = (scope: DragScope) =>
-    shouldAcceptTarget(dragCrossScope.mode, dragState.sourceScope, scope);
 
   // 1) root-edge（窗口四边落点属于外层根作用域）
   const indicator = isOverRootIndicator(mx, my);
@@ -748,12 +788,41 @@ export function computeDropTarget(): DropTarget {
 
 // ── 统一执行（mouseup 调用）──
 
+/**
+ * 没有落点时该怎么办 —— 纯函数，可单测。
+ *
+ * 三个分支的优先级不能换：
+ *  1. **被作用域拒绝** → 保持原样（用户在往禁投区域放，什么都不该发生）
+ *  2. 从浮窗拖来的 → 什么都不做（v1 不支持拖进浮窗，松手即放弃）
+ *  3. 树里/浮窗里的标签拖到空白 → 开浮窗（这是「拖出去」的正常语义）
+ */
+export function decideDropWithoutTarget(opts: {
+  scopeRejected: boolean;
+  hasTab: boolean;
+  fromFloating: boolean;
+}): "keep-in-place" | "do-nothing" | "make-floating" {
+  if (opts.scopeRejected) return "keep-in-place";
+  if (!opts.hasTab || opts.fromFloating) return "do-nothing";
+  return "make-floating";
+}
+
 function executeDrop(explicitTarget?: DropTarget) {
   const target = explicitTarget ?? currentTarget;
   const tab = dragState.tab;
 
-  // ── null target: tree tab → 创建浮窗 ──
+  // ── null target ──
   if (!target) {
+    const action = decideDropWithoutTarget({
+      scopeRejected,
+      hasTab: !!tab,
+      fromFloating: !!dragState.sourceFloatingId,
+    });
+    // 被拒 / 无源标签：保持原样，**不能**落到下面的「创建浮窗」分支 ——
+    // 用户是想放进内部布局、被默认规则挡住，凭空多出一个浮窗是最糟的结果。
+    if (action !== "make-floating") {
+      dragState.tab = null;
+      return;
+    }
     if (tab && !dragState.sourceFloatingId) {
       if (dragState.compoundParentId) {
         removeChildFromCompound(dragState.sourceGroupId, dragState.compoundParentId, tab.id);
@@ -1134,11 +1203,6 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       },
       disabled: lastInnerTab || (isPinned && tabCount <= 1 && !isCompoundChild),
     },
-    // Ticket 5：跨层拖拽开关（全局模式，跨窗口同步）
-    {
-      label: dragCrossScope.enabled ? `✓ ${t("layout.crossScopeOn")}` : t("layout.crossScopeToggle"),
-      action: () => dragCrossScope.toggle(),
-    },
   ];
 }
 
@@ -1438,6 +1502,19 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
  *  - compound：复合子标签（children 优先；与 layout 互斥，损坏数据同时存在时以 children 为准）
  *  - single：单面板（现状）
  *  纯函数，供单测。 */
+/**
+ * 树里是否存在「带内部布局的标签」。
+ *
+ * 跨层拖拽开关只在有内部布局时才有意义 —— 没有它就没什么可跨的。
+ * 用它决定全局开关是否出现，避免一个永久无操作的控制项。
+ */
+export function treeHasInnerLayout(node: LayoutNode): boolean {
+  if (node.type === "group") {
+    return node.tabs.some((tab) => !!tab.layout || (tab.children ?? []).some((c) => !!c.layout));
+  }
+  return node.children.some(treeHasInnerLayout);
+}
+
 export function resolveTabContentMode(
   tab: Pick<TabInstance, "layout" | "children">,
 ): "nested" | "compound" | "single" {
@@ -1873,6 +1950,9 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
   }, []);
 
   useEventHandler<LayoutTreeChangedPayload>(Events.LAYOUT_TREE_CHANGED, () => setVersion((v) => v + 1));
+
+  // 作用域被拒的实时反馈（拖拽期间悬停在禁投区域）
+  useEffect(() => subscribeScopeRejected(() => setVersion((v) => v + 1)), []);
   useEventHandler<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED, () => setVersion((v) => v + 1));
 
   useEffect(() => {
@@ -1899,9 +1979,14 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
 
   const tree = getTree();
   const lm = layoutMode.enabled;
+  const scopeRejectedActive = getScopeRejected();
 
   return (
-    <div ref={wrapperRef} className={"lm-root" + (lm ? " lm-on" : "")} style={WRAPPER_STYLE}>
+    <div
+      ref={wrapperRef}
+      className={"lm-root" + (lm ? " lm-on" : "")}
+      style={scopeRejectedActive ? { ...WRAPPER_STYLE, cursor: "not-allowed" } : WRAPPER_STYLE}
+    >
       <div className="lm-banner" data-od-id="lm-banner">
         <span>{t("layout.layoutModeTitle")}</span>
         <span className="hint">{t("layout.lmBannerHint")}</span>
@@ -1909,9 +1994,50 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
         <span className="key">Esc</span>
         <span className="hint">{t("layout.lmEscHint")}</span>
       </div>
-      {/* 跨层拖拽开启期间的持续提示（布局模式未开时也可见） */}
-      {dragCrossScope.enabled && (
-        <div className="lm-scope-badge" data-od-id="lm-scope-badge">{t("layout.crossScopeBadge")}</div>
+      {/*
+        跨层拖拽开关 —— **全局**（跨窗口同步），所以放在布局区右上角而不是标签菜单里。
+        只在树里确实存在「带内部布局的标签」时才出现：没有内部布局时它没有意义。
+      */}
+      {treeHasInnerLayout(tree) && (
+        <button
+          type="button"
+          data-od-id="lm-scope-toggle"
+          title={t("layout.crossScopeHint")}
+          onClick={() => dragCrossScope.toggle()}
+          style={{
+            position: "absolute", top: 6, right: 8, zIndex: 30,
+            display: "flex", alignItems: "center", gap: 5,
+            padding: "3px 9px", borderRadius: 12,
+            border: `1px solid ${dragCrossScope.enabled ? "var(--accent)" : "var(--border-medium)"}`,
+            backgroundColor: dragCrossScope.enabled ? "var(--accent)" : "var(--bg-surface)",
+            color: dragCrossScope.enabled ? "var(--fg-inverse)" : "var(--fg-secondary)",
+            cursor: "pointer", fontSize: "calc(var(--font-scale, 1) * 11px)",
+            fontFamily: "var(--font-sans)", fontWeight: 600,
+            opacity: dragCrossScope.enabled ? 1 : 0.62,
+            boxShadow: "var(--shadow-sm)", transition: "opacity .15s",
+          }}
+          onMouseEnter={(e) => (e.currentTarget.style.opacity = "1")}
+          onMouseLeave={(e) => (e.currentTarget.style.opacity = dragCrossScope.enabled ? "1" : "0.62")}
+        >
+          {dragCrossScope.enabled ? "⇅ " : ""}{t("layout.crossScopeToggle")}
+        </button>
+      )}
+
+      {/* 拖拽时悬停在「跨层被禁用」区域 → 明确告诉用户为什么放不进去 */}
+      {scopeRejectedActive && (
+        <div
+          data-od-id="lm-scope-rejected"
+          style={{
+            position: "absolute", left: "50%", top: 10, transform: "translateX(-50%)",
+            zIndex: 40, padding: "5px 14px", borderRadius: 8,
+            backgroundColor: "var(--bg-surface)", border: "1px solid var(--semantic-error, #e5484d)",
+            color: "var(--semantic-error, #e5484d)", fontSize: "calc(var(--font-scale, 1) * 11.5px)",
+            fontFamily: "var(--font-sans)", fontWeight: 600, pointerEvents: "none",
+            boxShadow: "var(--shadow-sm)", whiteSpace: "nowrap",
+          }}
+        >
+          {t("layout.crossScopeBlocked")}
+        </div>
       )}
       <LayoutNodeView node={tree} probe={__tabLayoutProbe} scope={ROOT_SCOPE} />
       {rootVisual && rootVisual.kind === "root-edge" && <RootEdgeOverlay side={rootVisual.side} />}

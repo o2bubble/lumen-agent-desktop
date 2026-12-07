@@ -547,9 +547,9 @@ const en: Locale = {
     exitLayout: "Done",
     lmBannerHint: "Drag the ≡ handle to move · ⇄ to split · ⧉ to float · Done button at bottom-right",
     lmEscHint: "Exit",
-    crossScopeToggle: "Cross-layer Drag",
-    crossScopeOn: "Cross-layer drag ON (click again to turn off)",
-    crossScopeBadge: "Cross-layer drag ON · drag tabs into/out of inner layouts",
+    crossScopeToggle: "Cross-layer drag",
+    crossScopeHint: "Allow dragging tabs between the outer layout and inner layouts (both directions)",
+    crossScopeBlocked: "Cross-layer drag is off · click \"Cross-layer drag\" at the top right to enable",
   },
   terminal: {
     title: "Terminal",
