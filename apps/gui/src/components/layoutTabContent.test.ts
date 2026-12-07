@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode } from "./LayoutRenderer";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
 import { resetLayout, setTree, setActiveTab } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -97,6 +97,46 @@ describe("LayoutRenderer — 带布局的标签渲染内部子树", () => {
     expect(html).toContain("CONTENT_SK-B");
     // 非活动的带布局标签仍保持挂载 → 内部内容仍在 DOM 里（但藏在 display:none 后面）
     expect(html).toContain("CONTENT_SK-A");
+  });
+});
+
+describe("LayoutRenderer — 自带布局的角标（Ticket 6）", () => {
+  it("tabHasInnerLayout：有 layout → true；有 children → false；都没有 → false", () => {
+    expect(tabHasInnerLayout(tabWithLayout("x"))).toBe(true);
+    const soloGroup: TabGroup = { type: "group", id: "ig", tabs: [tab("sk-a", "a")], activeTabId: "a" };
+    expect(tabHasInnerLayout({ layout: soloGroup })).toBe(true);
+    expect(tabHasInnerLayout({ layout: soloGroup, children: [tab("sk-b", "c")] })).toBe(false);
+    expect(tabHasInnerLayout(tab("sk-a"))).toBe(false);
+  });
+
+  it("带布局的标签在标签条上渲染 data-tab-layout-badge 角标；单面板不渲染", () => {
+    // 单标签组不显示标签条（只有内容），所以同一组里放一个带布局 + 一个单面板才有图标可看
+    const mixed: TabGroup = {
+      type: "group", id: "mixed", tabs: [tabWithLayout("L"), tab("sk-b", "plain")], activeTabId: "L",
+    };
+    setTree({ type: "split", id: "root2", direction: "vertical", children: [mixed], sizes: [100] });
+    const html = render();
+    // 标签条上有两个标签图标，但只有带布局的那个带角标
+    expect(html).toContain('data-group-id="mixed"');
+    // 标签条上有两个标签（sk-a / sk-b 都在），角标只挂在带布局那个的图标上
+    expect(html).toContain("<span>sk-a</span>");
+    expect(html).toContain("<span>sk-b</span>");
+    const count = (html.match(/data-tab-layout-badge/g) ?? []).length;
+    expect(count).toBe(1);
+  });
+});
+
+describe("LayoutRenderer — 角标在 activity 图标栏（Ticket 6）", () => {
+  it("activity 风格组的图标栏里，带布局标签的图标带角标、单面板不带", () => {
+    const act: TabGroup = {
+      type: "group", id: "act", tabStyle: "activity",
+      tabs: [tabWithLayout("L"), tab("sk-b", "plain")], activeTabId: "L",
+    };
+    setTree({ type: "split", id: "root3", direction: "vertical", children: [act], sizes: [100] });
+    const html = render();
+    expect(html).toContain('data-group-id="act"');
+    const count = (html.match(/data-tab-layout-badge/g) ?? []).length;
+    expect(count).toBe(1);
   });
 });
 
