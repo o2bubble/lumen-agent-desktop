@@ -155,6 +155,18 @@ export interface TabInstance {
   /** 复合组：嵌套子 tab，Activity Bar 只占一个图标位 */
   children?: TabInstance[];
   activeChildId?: string | null;
+  /**
+   * 标签自带的布局子树（Tab-scoped layout）。**缺失 = 单面板（现状）**。
+   *
+   * 与 `children` 互斥：一个标签要么是复合组，要么自带布局，不能同时有
+   * （反序列化时同时存在会丢弃 layout 并 warn）。
+   *
+   * 带布局的标签，其 `panelId` / `title` / `icon` 镜像**当前活动的内部面板**，
+   * 让标签条可读、也让忽略 layout 的旧版本仍能渲染出合理内容。
+   *
+   * 所有遍历布局树的函数都必须递归进这里（按 id 寻址的操作因此无需 scope 参数）。
+   */
+  layout?: LayoutNode;
 }
 
 /**

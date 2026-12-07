@@ -2,7 +2,8 @@ import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type Tab
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
-import { getPanel, type PanelArea } from "./panelRegistry";
+import { t } from "../i18n";
+import { getPanel, getAllPanels, type PanelArea, type PanelDefinition } from "./panelRegistry";
 import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS } from "./layoutAnchors";
 
 export { PINNED_GROUPS };
@@ -96,11 +97,18 @@ function createDefaultTree(): LayoutNode {
 // ── Serialization (icon is a serializable IconKey, carried straight through) ──
 
 function serializeTab(tab: TabInstance): any {
-  const out: any = { id: tab.id, panelId: tab.panelId, title: tab.title };
-  if (tab.icon) out.icon = tab.icon;
+  // 带布局的标签：输出里的 title/icon 跟随当前活动的内部面板（标签条可读）。
+  // **panelId 保持原值** —— 它是标识不是展示；镜像它会让「按 panelId 找」分不清
+  // 外层标签与内层面板（见 mirrorInnerMeta 的注释）。
+  const meta = tab.layout && !tab.children?.length ? mirrorInnerMeta(tab) : null;
+  const out: any = { id: tab.id, panelId: tab.panelId, title: meta?.title ?? tab.title };
+  const icon = meta?.icon ?? tab.icon;
+  if (icon) out.icon = icon;
   if (tab.viewId) out.viewId = tab.viewId;
   if (tab.activeChildId) out.activeChildId = tab.activeChildId;
   if (tab.children) out.children = tab.children.map(serializeTab);
+  // 标签自带布局（与 children 互斥，见 deserializeTab）
+  if (tab.layout && !tab.children?.length) out.layout = serializeNode(tab.layout);
   return out;
 }
 
@@ -147,7 +155,7 @@ function isEphemeral(panelId: string): boolean {
 }
 
 /** 布局持久化格式的当前版本（见下方 LAYOUT_MIGRATIONS）。 */
-export const LAYOUT_SCHEMA_VERSION = 1;
+export const LAYOUT_SCHEMA_VERSION = 2;
 
 export function serializeLayout(): object {
   return {
@@ -173,16 +181,26 @@ export function serializeLayout(): object {
  */
 function filterEphemeralTab(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
-    const filtered = node.tabs.filter((t) => !isEphemeral(t.panelId));
-    if (filtered.length === node.tabs.length) return node; // 无需改动，保持引用
-    const activeKept = filtered.some((t) => t.id === node.activeTabId);
+    const internal = node.tabs.map(filterEphemeralTabInstance);
+    // 「无改动」也要跑 serializeTab —— 否则持久化主路径会直接透传内存对象，且
+    // tab.layout 的写出根本没机会执行（早先 M9 变异验证抓到的空洞）。
+    const next = internal.filter((t) => !isEphemeral(t.panelId)).map(serializeTab);
+    const activeKept = next.some((t) => t.id === node.activeTabId);
     return {
       ...node,
-      tabs: filtered,
-      activeTabId: activeKept ? node.activeTabId : filtered[0]?.id ?? null,
+      tabs: next,
+      activeTabId: activeKept ? node.activeTabId : next[0]?.id ?? null,
     };
   }
   return { ...node, children: node.children.map(filterEphemeralTab) };
+}
+
+/** 标签自带布局里的 ephemeral 面板也要剔掉（与外层同一规则）；
+ *  全 ephemeral 的内部组保留但清空 —— 空组是合法形态。 */
+function filterEphemeralTabInstance(t: TabInstance): TabInstance {
+  if (!t.layout) return t;
+  const layout = filterEphemeralTab(t.layout);
+  return layout === t.layout ? t : { ...t, layout };
 }
 
 // ── 布局持久化格式的版本与迁移链 ──
@@ -207,6 +225,10 @@ const LAYOUT_MIGRATIONS: Record<number, (data: any) => any> = {
   // v0 → v1：只是打上版本戳。v0 与 v1 的结构相同 —— 这一条存在的意义是
   // 建立链条，让**下一次**结构变更有一个明确的挂载点。
   0: (data) => ({ ...data, version: 1 }),
+  // v1 → v2：**恒等迁移**（只打版本戳）。v2 的唯一新能力是标签可选自带 `layout`，
+  // 该字段缺失即单面板 —— 存量 v1 数据本来就没有它，结构无需改动。旧版 GUI
+  // 读到 v2 数据会走「尽力解析」，忽略不认识的 `layout`，靠镜像的 panelId 渲染。
+  1: (data) => ({ ...data, version: 2 }),
 };
 
 /** 读取数据版本；非法值一律当作 v0（最老格式），宁可多跑一次迁移也不误判。 */
@@ -272,15 +294,48 @@ function deserializeTab(data: any): TabInstance {
   // 只有字符串才是有效图标说明符（内置键或 `svg:`）；旧版遗留数据把 icon 存成了
   // ReactNode 对象（truthy 但非法），必须丢弃回退 registry
   const iconKey = (typeof data.icon === "string" ? data.icon as IconSpec : undefined) ?? getPanel(data.panelId)?.icon;
+  const children = Array.isArray(data.children) ? data.children.map(deserializeTab) : undefined;
   return {
     id: data.id,
     panelId: data.panelId,
     ...(data.viewId ? { viewId: data.viewId } : {}),
     title: data.title,
     ...(iconKey ? { icon: iconKey } : {}),
-    ...(data.children ? { children: data.children.map(deserializeTab) } : {}),
+    ...(children ? { children } : {}),
     ...(data.activeChildId ? { activeChildId: data.activeChildId } : {}),
+    ...deserializeTabLayout(data, children),
   };
+}
+
+/**
+ * 标签自带布局（`TabInstance.layout`）的反序列化，含两条守门：
+ *
+ *  · **互斥**：复合标签（children）与 layout 不能同时存在 —— 丢弃 layout 并 warn。
+ *  · **形状**：不是合法节点（非对象 / 缺 tree 结构 / split 无子节点 / group 无 tabs）
+ *    一律丢弃，回退单面板 —— 坏数据不该让界面崩。
+ *
+ * 返回可展开片段：要么 `{ layout }`，要么 `{}`。
+ */
+function deserializeTabLayout(data: any, children: TabInstance[] | undefined): { layout?: LayoutNode } {
+  const raw = data.layout;
+  if (raw === undefined || raw === null) return {};
+  if (children?.length) {
+    console.warn(`[layout] tab ${data.id} has both children and layout; dropping layout (mutually exclusive)`);
+    return {};
+  }
+  if (!isLayoutNodeShape(raw)) {
+    console.warn(`[layout] tab ${data.id} has malformed layout; falling back to single panel`);
+    return {};
+  }
+  return { layout: deserializeNode(raw) };
+}
+
+/** 结构合法性：split 至少一个孩子、group 有 tabs 数组。其余交给 deserializeNode 兜底。 */
+function isLayoutNodeShape(raw: any): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  if (raw.type === "split") return Array.isArray(raw.children) && raw.children.length > 0;
+  if (raw.type === "group") return Array.isArray(raw.tabs);
+  return false;
 }
 
 /**
@@ -369,6 +424,36 @@ export function deserializeLayout(raw: any): {
   };
 }
 
+/**
+ * 一个面板的展示元信息：registry 优先，回退标签自身存的 title/icon。
+ *
+ * 镜像（`mirrorInnerMeta`）与解散（`dissolveTabLayout`）共用 —— 两处都要「把某个
+ * 内层标签变成可展示的面板」，各写一份就会在 registry 缺失时给出不同结果。
+ */
+function panelMetaOf(tab: TabInstance): { panelId: string; title: string; icon?: IconSpec } {
+  const def = getPanel(tab.panelId);
+  return { panelId: tab.panelId, title: def?.title ?? tab.title, icon: tab.icon ?? def?.icon };
+}
+
+/**
+ * 带布局标签的**展示**镜像：标题/图标跟随当前活动的内部面板。
+ *
+ * ⚠️ 刻意**不镜像 `panelId`**。镜像 panelId 会让外层标签与内层那个面板同 id，
+ * 于是「按 panelId 找」时先命中外层（前序遍历）、永远进不到内层 ——
+ * `findPanelLocation` 会退化成「找到外层标签就停」，激活内层组/标签的能力失效。
+ *
+ * 代价：降级到旧版本（忽略 layout）时，该标签渲染的是**原面板**而不是最近活动的
+ * 内层面板。原面板本来也是合理内容，这个取舍明确写在 PRD 的「元信息镜像」里。
+ *
+ * `guessActiveInnerTab` 是启发式（见其注释）；这里只用它取标题与图标，精度要求低。
+ */
+function mirrorInnerMeta(tab: TabInstance): { title: string; icon?: IconSpec } {
+  const active = tab.layout ? guessActiveInnerTab(tab.layout) : null;
+  if (!active) return { title: tab.title, icon: tab.icon };
+  const m = panelMetaOf(active);
+  return { title: m.title, icon: m.icon };
+}
+
 /** Walk the layout tree and restore titles from panel registry (persisted titles are stale after i18n/code updates) */
 function refreshTitles(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
@@ -384,7 +469,23 @@ function refreshTitles(node: LayoutNode): LayoutNode {
       // 判据用 activeChildOf（与渲染/序列化同一套），不各写一份 children 查找。
       const activeChild = children?.length ? activeChildOf({ ...t, children }) : undefined;
       const title = activeChild?.title ?? getPanel(t.panelId)?.title ?? t.title;
-      return { ...t, title, ...(children ? { children } : {}) };
+      // 标签自带布局：内部标题同样刷新
+      const layout = t.layout ? refreshTitles(t.layout) : undefined;
+      if (layout && !children) {
+        // 带布局的标签：title/icon 跟随当前活动的内部面板（panelId 不动，理由见 mirrorInnerMeta）。
+        // 已经一致时返回原对象 —— refreshTitles 应幂等，避免每次刷新都造新引用。
+        const m = mirrorInnerMeta({ ...t, layout });
+        if (m.title === title && m.icon === t.icon) {
+          return { ...t, title, layout };
+        }
+        return { ...t, title: m.title, icon: m.icon, layout };
+      }
+      return {
+        ...t,
+        title,
+        ...(children ? { children } : {}),
+        ...(layout ? { layout } : {}),
+      };
     });
     return { ...node, tabs };
   }
@@ -731,11 +832,23 @@ export function removeTauriWindow(label: string) {
 
 // ── 工具函数：遍历树 ──
 
-export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
-  if (root.type === "group") {
-    return root.id === groupId ? root : null;
+/**
+ * 深度优先遍历：节点的孩子 = split 的 children ∪ group 里各 tab 的 layout 根。
+ *
+ * 新增树遍历必须递归进 `tab.layout`（PRD 硬约束，见 layoutTabScoped.test.ts）。
+ * 能复用它时复用它，避免每个遍历各写一份递归、漏掉一处就在很远处才显形。
+ */
+function* walkChildren(node: LayoutNode): Generator<LayoutNode> {
+  if (node.type === "split") {
+    yield* node.children;
+    return;
   }
-  for (const child of root.children) {
+  for (const t of node.tabs) if (t.layout) yield t.layout;
+}
+
+export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
+  if (root.type === "group" && root.id === groupId) return root;
+  for (const child of walkChildren(root)) {
     const found = findGroup(child, groupId);
     if (found) return found;
   }
@@ -745,7 +858,7 @@ export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
 /** 树中第一个存在的组（面板管理的 fallback 落点） */
 export function findFirstGroup(node: LayoutNode): TabGroup | null {
   if (node.type === "group") return node;
-  for (const child of node.children) {
+  for (const child of walkChildren(node)) {
     const g = findFirstGroup(child);
     if (g) return g;
   }
@@ -763,20 +876,90 @@ export function findFirstGroup(node: LayoutNode): TabGroup | null {
  * 「打开这个面板」= 激活已有实例；要操作具体实例请用按 tabId 的接口。
  */
 export type PanelLocation =
-  | { where: "tree"; groupId: string; tabId: string; childTabId?: string; hidden: boolean }
+  | {
+      where: "tree"; groupId: string; tabId: string; childTabId?: string; hidden: boolean;
+      /** 命中位于某标签的内部布局时：该内部布局所属的**外层标签** / **外层组**。
+       *  外层面板没有这两个字段（`"outerTabId" in loc` 可区分）。 */
+      outerTabId?: string;
+      outerGroupId?: string;
+      /** 把焦点落到这处命中：内部布局先展开外层组、切到外层标签，再激活内层组/标签。
+       *  `activatePanel` / `openPanelInTree` / `togglePanelInTree` 都经它激活 ——
+       *  工具栏面板下拉、聊天引用因此共用同一条激活路径。只有内部命中会带它。 */
+      onReveal?: () => void;
+    }
   | { where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean }
   | { where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean };
 
+/** `locateTabInTree` 的结果：目标所在的组 / 组里的外层标签 / 祖先外层标签与组（命中内部时）。 */
+type LocatedTab =
+  | { groupId: string; tabId: string; childTabId?: string }
+  | { groupId: string; tabId: string; childTabId?: string; outerTabId: string; outerGroupId: string };
+
+/**
+ * 在树里定位某个面板：外层优先（前序，与 findTabByPanelId 一致）—— 外层标签自己的
+ * `panelId` 先比对，否则下钻它的 `layout`。命中内部时报出外层标签/外层组。
+ *
+ * 必须是前序：镜像（标题/序列化）会让外层 `panelId` 等于内部活动面板，此时先命中外层，
+ * 内层那一份由「切到外层标签后内层仍可见」兜住。
+ */
+function locateTabInTree(root: LayoutNode, panelId: string): LocatedTab | null {
+  const visit = (
+    node: LayoutNode,
+    ancestors: { outerTabId: string; outerGroupId: string } | null,
+  ): LocatedTab | null => {
+    if (node.type === "split") {
+      for (const c of node.children) {
+        const f = visit(c, ancestors);
+        if (f) return f;
+      }
+      return null;
+    }
+    for (const t of node.tabs) {
+      if (t.panelId === panelId) {
+        return ancestors
+          ? { groupId: node.id, tabId: t.id, ...ancestors }
+          : { groupId: node.id, tabId: t.id };
+      }
+      for (const c of t.children ?? []) {
+        if (c.panelId === panelId) {
+          return ancestors
+            ? { groupId: node.id, tabId: t.id, childTabId: c.id, ...ancestors }
+            : { groupId: node.id, tabId: t.id, childTabId: c.id };
+        }
+      }
+      if (t.layout) {
+        // 进入内部：外层标签/组 = 眼前这个标签所在的那一层
+        const f = visit(t.layout, { outerTabId: t.id, outerGroupId: node.id });
+        if (f) return f;
+      }
+    }
+    return null;
+  };
+  return visit(root, null);
+}
+
 export function findPanelLocation(panelId: string): PanelLocation | null {
-  const inTree = findTabByPanelId(tree, panelId);
+  const inTree = locateTabInTree(tree, panelId);
   if (inTree) {
     const g = findGroup(tree, inTree.groupId);
+    // 隐藏判据 = **命中所在的组**是否 hidden，与外层标签此刻是否激活无关。
+    // 外层组也隐藏时当然算隐藏。内部布局根是 split（整列收起）或更深的祖先 split
+    // 不在此判 —— activateLocation 会经 ensureGroupVisible（连带包装列）展开。
+    const outerG = "outerGroupId" in inTree ? findGroup(tree, inTree.outerGroupId) : null;
+    const hidden = (g ? g.visibility === "hidden" : false) || (outerG ? outerG.visibility === "hidden" : false);
     return {
       where: "tree",
       groupId: inTree.groupId,
       tabId: inTree.tabId,
       childTabId: inTree.childTabId,
-      hidden: g ? g.visibility === "hidden" : false,
+      hidden,
+      ...("outerTabId" in inTree
+        ? {
+            outerTabId: inTree.outerTabId,
+            outerGroupId: inTree.outerGroupId,
+            onReveal: () => revealTreeLocation(inTree),
+          }
+        : {}),
     };
   }
   for (const fp of floatingPanels) {
@@ -807,9 +990,28 @@ export function findPanelLocation(panelId: string): PanelLocation | null {
   return null;
 }
 
+/**
+ * 把焦点落到某处树内命中：展开所在组、切到对应标签。
+ *
+ * 内部布局：**先**展开外层组并切到外层标签，**再**激活内层组/标签 —— 顺序不能反：
+ * 外层标签不活动时内部子树是 display:none，先把外层切过来，内层激活才落在用户看得见的
+ * 那一块上（也给随后的「按面板找」留下稳定状态）。
+ */
+function revealTreeLocation(hit: LocatedTab): void {
+  if ("outerTabId" in hit) {
+    ensureGroupVisible(hit.outerGroupId);
+    setActiveTab(hit.outerGroupId, hit.outerTabId);
+  }
+  ensureGroupVisible(hit.groupId);
+  if (hit.childTabId) setActiveChild(hit.groupId, hit.tabId, hit.childTabId);
+  else setActiveTab(hit.groupId, hit.tabId);
+}
+
 /** 把焦点落到 findPanelLocation 找到的位置上（展开 + 激活对应 tab）。 */
 function activateLocation(loc: PanelLocation): void {
   if (loc.where === "tree") {
+    // 内部命中：走「展开外层组 → 切到外层标签 → 激活内层」
+    if (loc.onReveal) { loc.onReveal(); return; }
     ensureGroupVisible(loc.groupId);
     if (loc.childTabId) setActiveChild(loc.groupId, loc.tabId, loc.childTabId);
     else setActiveTab(loc.groupId, loc.tabId);
@@ -911,8 +1113,11 @@ export function togglePanelInTree(panelId: string): boolean {
   if (!loc) return openPanelInTree(panelId);
 
   if (loc.where === "tree") {
+    // 「已打开 → 收起」只按命中所在组判断，**不去碰外层标签的活动组**：用户停在别的
+    // 标签页上点下拉「关掉这个面板」，不该被切走。内部组隐藏时走激活路径（先展开
+    // 内层组；有外层标签时一并切过去）—— 与 activatePanel / openPanelInTree 同一条路。
     if (!loc.hidden) removeTab(loc.groupId, loc.tabId);
-    else { ensureGroupVisible(loc.groupId); setActiveTab(loc.groupId, loc.tabId); }
+    else activateLocation(loc);
     return true;
   }
   if (loc.where === "floating") {
@@ -998,10 +1203,15 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
             if (child.panelId === panelId) return { groupId: node.id, tabId: tab.id, childTabId: child.id };
           }
         }
+        // 标签自带布局里的面板（groupId 指向内部的组）
+        if (tab.layout) {
+          const inner = search(tab.layout);
+          if (inner) return inner;
+        }
       }
       return null;
     }
-    for (const child of node.children) {
+    for (const child of walkChildren(node)) {
       const found = search(child);
       if (found) return found;
     }
@@ -1010,37 +1220,57 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
   return search(root);
 }
 
+/** 前序遍历 —— 组内的 tab.layout 紧跟在它所属的组之后（外层优先）。 */
 function mapTree(root: LayoutNode, fn: (node: LayoutNode) => LayoutNode): LayoutNode {
   const next = fn(root);
   if (next.type === "split") {
     return { ...next, children: next.children.map((c) => mapTree(c, fn)) };
   }
-  return next;
+  if (!next.tabs.some((t) => t.layout)) return next;
+  return {
+    ...next,
+    tabs: next.tabs.map((t) => (t.layout ? { ...t, layout: mapTree(t.layout, fn) } : t)),
+  };
 }
 
+/**
+ * 在树里替换匹配的组；**同时递归进每个标签的 layout** —— 内部布局里若有
+ * 同 id 的组（不应发生：id 全局唯一），随 mapTree 的遍历顺序外层优先。
+ */
 function mapGroup(root: LayoutNode, groupId: string, fn: (g: TabGroup) => LayoutNode): LayoutNode {
   if (root.type === "group" && root.id === groupId) return fn(root);
   if (root.type === "split") {
     return { ...root, children: root.children.map((c) => mapGroup(c, groupId, fn)) };
   }
-  return root;
+  if (!root.tabs.some((t) => t.layout)) return root;
+  return {
+    ...root,
+    tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: mapGroup(t.layout, groupId, fn) } : t)),
+  };
 }
 
-/** 从任意节点向上查找父 SplitNode 及其在 children 中的下标 */
+/** 从任意节点向上查找父 SplitNode 及其在 children 中的下标（递归进 tab.layout） */
 export function findParentSplit(root: LayoutNode, targetId: string): { split: SplitNode; index: number } | null {
   if (root.type === "split") {
     for (let i = 0; i < root.children.length; i++) {
-      const child = root.children[i];
-      if (child.id === targetId) {
-        return { split: root, index: i };
-      }
-      if (child.type === "split") {
-        const found = findParentSplit(child, targetId);
-        if (found) return found;
-      }
+      if (root.children[i].id === targetId) return { split: root, index: i };
     }
   }
+  for (const child of walkChildren(root)) {
+    const found = findParentSplit(child, targetId);
+    if (found) return found;
+  }
   return null;
+}
+
+/** 树里是否存在该 id 的 split（含内部布局的根 split —— 它没有父 split） */
+function isSplitInTree(root: LayoutNode, id: string): boolean {
+  let found = false;
+  mapTree(root, (n) => {
+    if (!found && n.type === "split" && n.id === id) found = true;
+    return n;
+  });
+  return found;
 }
 
 /** 确保 group 在父 split 中可见（当前 size<=0 时分配默认比例） */
@@ -1125,6 +1355,7 @@ export function addTab(groupId: string, tab: TabInstance) {
 }
 
 export function removeTab(groupId: string, tabId: string) {
+  if (blockIfEmptiesInnerLayout(isLastInnerTab(groupId, tabId))) return;
   setTree(
     mapGroup(tree, groupId, (g) => {
       const next = g.tabs.filter((t) => t.id !== tabId);
@@ -1144,24 +1375,24 @@ export function removeTab(groupId: string, tabId: string) {
 }
 
 export function setActiveTab(groupId: string, tabId: string) {
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      activeTabId: tabId,
-    }))
-  );
+  // 内部组切换活动标签时，所属外层标签的 title/icon 跟着更新（外层组是 no-op）。
+  setTree(withSyncedOwnerTitle(
+    mapGroup(tree, groupId, (g) => ({ ...g, activeTabId: tabId })),
+    groupId,
+  ));
 }
 
 /** 复合组内切换活跃子 tab */
 export function setActiveChild(groupId: string, tabId: string, childId: string) {
-  setTree(
+  setTree(withSyncedOwnerTitle(
     mapGroup(tree, groupId, (g) => ({
       ...g,
       tabs: g.tabs.map((t) =>
         t.id === tabId ? { ...t, activeChildId: childId } : t
       ),
-    }))
-  );
+    })),
+    groupId,
+  ));
 }
 
 /** 从复合组中拆出一个子 tab 为独立 tab */
@@ -1375,6 +1606,313 @@ export function dissolveCompoundGroup(groupId: string, tabId: string) {
   );
 }
 
+// ── Tab 自带布局：创建 / 解散 / 最后一组保护 ──
+//
+// 互斥不变量：一个标签要么有 children（复合），要么有 layout，不能同时有。
+// 嵌套：模型允许任意深度，UI 只做一层 —— 内部布局里的标签不再提供创建入口。
+//
+// **id 重复**：创建时原标签对象整个移进 `tab.layout`，所以同一个 tabId 在外层
+// 与内部各有一份（外层那份带着 layout，内部那份不带）。内部布局的根 split 收起后
+// 内部布局可能直接是一个组 —— 所以「是不是内部」要看所在**组**的位置，不能看标签自身。
+
+/** 树中该 tabId 的所有位置（item = 该组里的那份；ownerTabId 非 null = 位于某标签 layout 内） */
+type TabHit = { groupId: string; item: TabInstance; ownerTabId: string | null };
+function findTabHits(tabId: string): TabHit[] {
+  const hits: TabHit[] = [];
+  const visit = (node: LayoutNode, ownerTabId: string | null) => {
+    if (node.type === "group") {
+      for (const t of node.tabs) {
+        if (t.id === tabId) hits.push({ groupId: node.id, item: t, ownerTabId });
+      }
+      for (const t of node.tabs) if (t.layout) visit(t.layout, t.id);
+      return;
+    }
+    for (const c of node.children) visit(c, ownerTabId);
+  };
+  visit(tree, null);
+  return hits;
+}
+
+/** 组 id 是否只出现在某个标签的 layout 里（即内部组） */
+function isInnerGroupId(groupId: string): boolean {
+  let inLayout = false;
+  const visit = (node: LayoutNode, inside: boolean) => {
+    if (node.type === "group") {
+      if (node.id === groupId && inside) inLayout = true;
+      for (const t of node.tabs) if (t.layout) visit(t.layout, true);
+      return;
+    }
+    for (const c of node.children) visit(c, inside);
+  };
+  visit(tree, false);
+  return inLayout;
+}
+
+/**
+ * 外层标签：groupId 的直接成员且该组不是内部组。
+ * （内部布局根收起为单组后，内外两份标签 id 相同且都不带 layout —— 只能靠组判定。）
+ */
+/**
+ * 某个组所属的外层标签（组不在任何内部布局里 → null）。
+ *
+ * 用于「内部组切换活动标签 → 外层标签的 title/icon 跟着更新」这一件事。
+ * 只找最近的一层 owner：内部布局只做一层嵌套（见 PRD）。
+ */
+function findOwnerOfInnerGroup(
+  root: LayoutNode,
+  groupId: string,
+): { groupId: string; tabId: string } | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const f = findOwnerOfInnerGroup(c, groupId);
+      if (f) return f;
+    }
+    return null;
+  }
+  for (const t of root.tabs) {
+    if (!t.layout) continue;
+    if (findGroup(t.layout, groupId)) return { groupId: root.id, tabId: t.id };
+  }
+  return null;
+}
+
+/**
+ * 内部组换了活动标签后，把它所属外层标签的 title/icon 同步过来。
+ *
+ * **panelId 不动**（原因见 mirrorInnerMeta）。不是内部组 → 原样返回（零成本）。
+ * 做成纯变换在 setTree 之前套用 —— 一次 emit，不会产生「先渲染旧标题再闪成新标题」。
+ */
+function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNode {
+  const owner = findOwnerOfInnerGroup(root, innerGroupId);
+  if (!owner) return root;
+  return mapGroup(root, owner.groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== owner.tabId || !t.layout) return t;
+      const m = mirrorInnerMeta(t);
+      if (m.title === t.title && m.icon === t.icon) return t; // 幂等：没变就不造新引用
+      return { ...t, title: m.title, icon: m.icon };
+    }),
+  }));
+}
+
+export function findOuterTabRef(groupId: string, tabId: string): TabInstance | null {
+  if (isInnerGroupId(groupId)) return null;
+  return findGroup(tree, groupId)?.tabs.find((t) => t.id === tabId) ?? null;
+}
+
+/**
+ * 标签是否位于其它标签的内部布局里（只做一层嵌套据此判断；外层优先）。
+ * 原标签被移进内部布局后 id 与外层相同，树里内外各有一份 —— 只要外层那份
+ * （ownerTabId 为空）还在，这个 id 就按外层标签算。要判断「内部那份」，用所在的组
+ * 是否内部组（findOuterTabRef 为 null）来区分。
+ */
+export function isTabInsideLayout(tabId: string): boolean {
+  if (findTabHits(tabId).some((h) => h.ownerTabId === null)) return false;
+  return findTabHits(tabId).length > 0;
+}
+
+/** 外层标签 layout 的标签总数（无 layout → 0；内部组 → 0） */
+export function getTabLayoutTabCount(groupId: string, tabId: string): number {
+  const ref = findOuterTabRef(groupId, tabId);
+  return ref?.layout ? layoutTabCount(ref.layout) : 0;
+}
+
+/** 内层标签所属的外层标签 */
+function findOwningTab(hit: TabHit): TabInstance | null {
+  if (!hit.ownerTabId) return null;
+  return findTabHits(hit.ownerTabId).find((h) => h.ownerTabId === null)?.item ?? null;
+}
+
+/**
+ * 内部布局的标签数（菜单「最后一个标签」判据用）。
+ * 内部组 → 所属外层标签 layout 的标签数；外层标签 → 自身 layout 的标签数。
+ * 与内部布局无关 → null。
+ */
+export function getInnerLayoutTabCount(groupId: string, tabId: string): number | null {
+  if (isInnerGroupId(groupId)) {
+    const hit = findTabHits(tabId).find((h) => h.groupId === groupId && h.ownerTabId);
+    const owner = hit ? findOwningTab(hit) : null;
+    return owner?.layout ? layoutTabCount(owner.layout) : null;
+  }
+  const outer = findOuterTabRef(groupId, tabId);
+  return outer?.layout ? layoutTabCount(outer.layout) : null;
+}
+
+/** 该标签里能加进内部布局的面板（用户可管理、未在该标签里；内部标签 → 空） */
+export function getTabLayoutCandidates(groupId: string, tabId: string): PanelDefinition[] {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return [];
+  if (ref.children?.length) return []; // 复合标签：互斥
+  if (ref.layout) return [];           // 已有布局（不支持重建）
+  return getAllPanels().filter((p) => p.userManaged !== false && p.id !== ref.panelId);
+}
+
+/** 「在标签内新建布局」是否可用（没有可选面板时禁用） */
+export function canCreateTabLayout(groupId: string, tabId: string): boolean {
+  return getTabLayoutCandidates(groupId, tabId).length > 0;
+}
+
+/**
+ * 创建：水平 split 两半 —— 左 = 原面板所在组，右 = 新面板组，sizes [50, 50]。
+ * 拒绝返回 false 且不改树：不是该组的外层标签 / 复合标签 / 已有布局 /
+ * 面板未注册 / 面板就是该标签自己。
+ */
+export function createTabLayout(groupId: string, tabId: string, panelId: string): boolean {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return false;
+  if (ref.children?.length) return false;
+  if (ref.layout) return false;
+  if (panelId === ref.panelId) return false;
+  const panel = getPanel(panelId);
+  if (!panel) return false;
+
+  const newTab: TabInstance = {
+    id: `tab-${panelId}-${crypto.randomUUID().slice(0, 8)}`,
+    panelId,
+    title: panel.title,
+    icon: panel.icon,
+  };
+  const original = { ...ref };
+  const originalId = ref.id;
+  const layout: SplitNode = {
+    type: "split",
+    id: `split-${crypto.randomUUID()}`,
+    direction: "horizontal",
+    children: [
+      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [original], activeTabId: originalId },
+      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [newTab], activeTabId: newTab.id },
+    ],
+    sizes: [50, 50],
+  };
+  setTree(
+    mapGroup(tree, groupId, (g) => ({
+      ...g,
+      tabs: g.tabs.map((t) => (t.id === originalId ? { ...t, layout } : t)),
+    }))
+  );
+  return true;
+}
+
+/** 内部布局当前活动的面板（用于解散时保留）。
+ *  活动 = 每个组由 activeTabId 决定；跨组时取 split 里「最后一个非空子节点」的活动标签
+ *  （创建时右侧是新面板，最贴近用户在看的那个）。 */
+/**
+ * **猜**内部布局「当前活动的」标签 —— 启发式，不是精确的「最后操作过的那一个」。
+ *
+ * 判据：深度优先、从右往左取第一个有标签的组，返回它自己的活动标签。
+ * 为什么是「从右往左」：创建内部布局时新面板在右半边（`split[原面板, 新面板]`），
+ * 镜像标题时默认显示新面板最贴近用户刚做完的操作。
+ *
+ * ⚠️ 已知限制：用户把活动位置切到左边的组之后，这个函数仍返回右边那个 ——
+ * 对**标题镜像**无所谓（只是展示），对**解散保留哪个面板**则是必知的行为。
+ * 要精确化需要额外记录「最近激活的内部组」，当前未做（见 tickets 的后续优化项）。
+ */
+function guessActiveInnerTab(node: LayoutNode): TabInstance | null {
+  if (node.type === "group") {
+    const t = node.tabs.find((x) => x.id === node.activeTabId) ?? node.tabs[0];
+    if (!t) return null;
+    const child = t.children?.find((c) => c.id === t.activeChildId) ?? t.children?.[0];
+    return child ? { ...child, id: t.id } : t;
+  }
+  for (let i = node.children.length - 1; i >= 0; i--) {
+    const found = guessActiveInnerTab(node.children[i]);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * 解散：保留当前活动的内部面板作为该标签的单面板，清掉 layout。
+ * 返回 false（无操作）：不是该组的外层标签 / 没有 layout。
+ */
+export function dissolveTabLayout(groupId: string, tabId: string): boolean {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref || !ref.layout) return false;
+  const active = guessActiveInnerTab(ref.layout);
+  setTree(
+    mapGroup(tree, groupId, (g) => ({
+      ...g,
+      tabs: g.tabs.map((t) => {
+        if (t.id !== tabId) return t;
+        const { layout: _layout, ...rest } = t;
+        void _layout;
+        if (!active) return rest;
+        // 与镜像共用 panelMetaOf：registry 优先、回退标签自身
+        const m = panelMetaOf(active);
+        return { ...rest, panelId: m.panelId, title: m.title, ...(m.icon ? { icon: m.icon } : {}) };
+      }),
+    }))
+  );
+  return true;
+}
+
+/** 子树里的标签数（正常只有一层嵌套，不会重复计数） */
+function layoutTabCount(node: LayoutNode): number {
+  if (node.type === "group") {
+    return node.tabs.reduce((s, t) => s + 1 + (t.layout ? layoutTabCount(t.layout) : 0), 0);
+  }
+  return node.children.reduce((s, c) => s + layoutTabCount(c), 0);
+}
+
+/** 内部布局里「最后一个组的最后一个标签」——关闭会被拒绝 */
+/**
+ * 内部布局最后标签的保护：会清空内部布局的移除动作一律拒绝。
+ *
+ * 两个调用点（`removeTab` 关标签、`closeGroup` 关组）判定条件不同但**提示与拒绝
+ * 语义相同** —— 抽出一处，避免两处文案/级别各写一份后漂移。
+ * @returns true = 已拦截（调用方应立即返回）
+ */
+function blockIfEmptiesInnerLayout(wouldEmpty: boolean): boolean {
+  if (!wouldEmpty) return false;
+  addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+  return true;
+}
+
+function isLastInnerTab(groupId: string, tabId: string): boolean {
+  const n = getInnerLayoutTabCount(groupId, tabId);
+  return n !== null && n <= 1;
+}
+
+/** 子树里某个组的标签数（找不到 → 0） */
+function tabCountOfGroup(node: LayoutNode, groupId: string): number {
+  if (node.type === "group") {
+    if (node.id === groupId) return node.tabs.length;
+    for (const t of node.tabs) if (t.layout) {
+      const n = tabCountOfGroup(t.layout, groupId);
+      if (n) return n;
+    }
+    return 0;
+  }
+  for (const c of node.children) {
+    const n = tabCountOfGroup(c, groupId);
+    if (n) return n;
+  }
+  return 0;
+}
+
+/** 该组是否是内部布局「唯一剩下的非空组」（关掉它会让内部布局变空） */
+function isLastNonEmptyInnerGroup(groupId: string): boolean {
+  let result = false;
+  const visit = (node: LayoutNode) => {
+    if (result) return;
+    if (node.type === "group") {
+      for (const t of node.tabs) {
+        if (!t.layout) continue;
+        const n = tabCountOfGroup(t.layout, groupId);
+        if (n > 0) {
+          result = layoutTabCount(t.layout) - n <= 0;
+        } else visit(t.layout);
+        if (result) return;
+      }
+      return;
+    }
+    for (const c of node.children) visit(c);
+  };
+  visit(tree);
+  return result;
+}
+
 // ── 分割 / 合并 ──
 
 export function splitGroup(groupId: string, hint: "left" | "right" | "top" | "bottom", newTab: TabInstance) {
@@ -1436,13 +1974,22 @@ export function closeGroup(groupId: string) {
     hideGroup(groupId);
     return;
   }
+  if (blockIfEmptiesInnerLayout(isLastNonEmptyInnerGroup(groupId))) return;
   setTree(removeAndMerge(tree, groupId));
 }
 
 function removeAndMerge(root: LayoutNode, targetId: string): LayoutNode {
-  if (root.type === "group") return root;
+  if (root.type === "group") {
+    // 内部布局里的组同样可关闭
+    if (!root.tabs.some((t) => t.layout)) return root;
+    return {
+      ...root,
+      tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: removeAndMerge(t.layout, targetId) } : t)),
+    };
+  }
   const idx = root.children.findIndex((c) => c.type === "group" && c.id === targetId);
   if (idx === -1) {
+    // 目标不在这一层 —— 递归进孩子（孩子可能自带内部布局）
     return { ...root, children: root.children.map((c) => removeAndMerge(c, targetId)) };
   }
   // 找到目标，移除它
@@ -1554,7 +2101,8 @@ function visibilityOf(nodeId: string): Visibility | null {
  */
 function applyVisibility(nodeId: string, v: Visibility) {
   const isGroup = !!findGroup(tree, nodeId);
-  if (!isGroup && !findParentSplit(tree, nodeId)) return; // 节点不存在
+  // 节点可以是内部布局的根 split —— 它没有父 split，但仍是合法目标（mapTree 能改到它）
+  if (!isGroup && !findParentSplit(tree, nodeId) && !isSplitInTree(tree, nodeId)) return; // 节点不存在
   const prev = visibilityOf(nodeId) ?? "expanded";
 
   if (isGroup) setVisibility(nodeId, v);

@@ -6,13 +6,15 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup } from "../stores/layoutStore";
+import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
 import { GROUP_ICON_POOL, iconFor, isSvgIconSpec } from "../utils/icons";
 import { layoutMode } from "../stores/layoutMode";
+import { shouldAcceptTarget, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
+import { dragCrossScope } from "../stores/dragCrossScope";
 
 // ── 布局模式样式（绿色身份色，组件内一次性注入，不改 tokens.css） ──
 
@@ -65,6 +67,9 @@ function ensureLayoutModeStyles() {
 .lm-root.lm-on .lm-exit { display: inline-flex; }
 .lm-exit:hover { filter: brightness(1.08); transform: translateY(-1px); }
 .lm-exit svg { width: 15px; height: 15px; }
+
+.lm-scope-badge { display: flex; align-items: center; gap: 6px; padding: 4px 12px; background: oklch(0.70 0.14 85 / 0.14); border-bottom: 1px solid oklch(0.70 0.14 85 / 0.45); color: oklch(0.52 0.12 75); font-size: 11.5px; font-weight: 600; flex-shrink: 0; }
+[data-theme="dark"] .lm-scope-badge { color: oklch(0.82 0.13 88); background: oklch(0.82 0.13 88 / 0.12); border-bottom-color: oklch(0.82 0.13 88 / 0.4); }
 
 @media (prefers-reduced-motion: reduce) { .lm-exit, .lm-chip, .lm-divider .lm-line, .lm-grip { transition: none; } }
 `;
@@ -345,7 +350,7 @@ export function findActivityGroup(node: LayoutNode): TabGroupType | null {
 /** 折叠的包装列 — 整列收成 activity 图标条。
  *  内部切割产生的包装 split 自身折叠时, 只渲染内部 activity 组的图标栏
  *  (48px 宽/35px 高), 内容不渲染 → 上层按 collapsed 回收宽度/高度。 */
-function CollapsedColumnBar({ split }: { split: SplitNode }) {
+function CollapsedColumnBar({ split, scope }: { split: SplitNode; scope: DragScope }) {
   const activity = findActivityGroup(split);
   if (!activity) {
     // 包装层内没有 activity 组(非常规布局) → 渲染占位条, 保证仍有可见抓手
@@ -361,7 +366,7 @@ function CollapsedColumnBar({ split }: { split: SplitNode }) {
       <IconOverflowBar node={activity}
         barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...bar } as React.CSSProperties}
         indicator={indicator} isActivityBottom={false}
-        dropIsReorder={false} />
+        dropIsReorder={false} scope={scope} />
     </div>
   );
 }
@@ -377,7 +382,7 @@ function getVis(child: LayoutNode): Visibility {
   return child.visibility || "expanded";
 }
 
-function SplitView({ node }: { node: SplitNode }) {
+function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
   const isHoriz = node.direction === "horizontal";
@@ -444,9 +449,9 @@ function SplitView({ node }: { node: SplitNode }) {
               {/* 折叠的包装列(内部切割产生): 整列收成 activity 图标条 —— 不能
                   落到 LayoutNodeView(它会按正常 split 铺开, 宽度收不回来)。 */}
               {collapsed && child.type === "split" ? (
-                <CollapsedColumnBar split={child} />
+                <CollapsedColumnBar split={child} scope={scope} />
               ) : (
-                <LayoutNodeView node={child} />
+                <LayoutNodeView node={child} probe={probe} scope={scope} />
               )}
             </div>
             {showDivider && (
@@ -496,6 +501,12 @@ function ResizeDivider({
   );
 }
 
+// ── 作用域上下文（Ticket 5）──
+// 渲染树从哪里发起 = 谁的作用域。根 LayoutRenderer 压 ROOT_SCOPE，带布局标签的
+// 递归子树（TabLayoutMount）压自己的 tabScope。prepareDrag 在 mousedown 时读栈顶
+// 标注来源作用域。栈为空（例如只渲染了某个子树）时按外层根处理。
+const scopeCtxStack: DragScope[] = [];
+
 // ── 拖拽状态（模块级，5px 阈值 + 全局 mousemove 启动） ──
 
 interface DragState {
@@ -507,9 +518,12 @@ interface DragState {
   startX: number;
   startY: number;
   compoundParentId: string | null; // 复合组子标签拖拽时的父 tab id
+  /** 拖拽来源作用域（Ticket 5）：外层根或某标签的内部布局根。
+   *  null = 不是从布局树发起的拖拽（如浮窗→树），作用域过滤一律放行。 */
+  sourceScope: DragScope | null;
 }
 const DRAG_THRESHOLD = 5;
-const dragState: DragState = { active: false, sourceGroupId: "", sourceFloatingId: null, tab: null, ghostEl: null, startX: 0, startY: 0, compoundParentId: null };
+const dragState: DragState = { active: false, sourceGroupId: "", sourceFloatingId: null, tab: null, ghostEl: null, startX: 0, startY: 0, compoundParentId: null, sourceScope: null };
 
 // 拖拽状态订阅（供 LayoutRenderer 响应 hiddenDuringDrag）
 const dragStateListeners = new Set<() => void>();
@@ -524,6 +538,8 @@ export function prepareDrag(groupId: string, tab: TabInstance, x: number, y: num
   dragState.startX = x;
   dragState.startY = y;
   dragState.compoundParentId = compoundParentId ?? null;
+  // 来源作用域由所在渲染树标注（见 LayoutRenderer 的 scopeCtx）；未提供 = 非布局树源
+  dragState.sourceScope = scopeCtxStack[scopeCtxStack.length - 1] ?? ROOT_SCOPE;
 }
 
 let dragDidStart = false; // onClick 用，防止拖拽误触发 tab 切换
@@ -576,6 +592,7 @@ function endDrag() {
   dragState.startX = 0;
   dragState.startY = 0;
   dragState.compoundParentId = null;
+  dragState.sourceScope = null;
   if (dragState.ghostEl) {
     dragState.ghostEl.remove();
     dragState.ghostEl = null;
@@ -621,11 +638,14 @@ function setDropTarget(t: DropTarget) {
   targetListeners.forEach(fn => fn());
 }
 
-interface IconTarget { getRect: () => DOMRect | null; groupId: string; tabId: string; }
+// 注册项上的 `scope` 是**附加标注**（Ticket 5）：注册/注销逻辑不变，只在
+// computeDropTarget 的候选筛选阶段用 shouldAcceptTarget 裁决是否接受。
+
+interface IconTarget { getRect: () => DOMRect | null; groupId: string; tabId: string; scope: DragScope; }
 const iconTargets: IconTarget[] = [];
 function registerIconTarget(t: IconTarget) { iconTargets.push(t); return () => { const i = iconTargets.indexOf(t); if (i >= 0) iconTargets.splice(i, 1); }; }
 
-interface ReorderTarget { getRect: () => DOMRect | null; groupId: string; beforeTabId: string | null; }
+interface ReorderTarget { getRect: () => DOMRect | null; groupId: string; beforeTabId: string | null; scope: DragScope; }
 const reorderTargets: ReorderTarget[] = [];
 function registerReorderTarget(t: ReorderTarget) { reorderTargets.push(t); return () => { const i = reorderTargets.indexOf(t); if (i >= 0) reorderTargets.splice(i, 1); }; }
 
@@ -635,6 +655,8 @@ interface GroupReg {
   getRect: () => DOMRect | null;
   tabStyle: string | undefined;
   getFilterCtx: () => ZoneFilterCtx;
+  /** 本组所属作用域（外层根 / 某标签内部布局根）。 */
+  scope: DragScope;
 }
 
 const groupRegs = new Map<string, GroupReg>();
@@ -668,13 +690,18 @@ function isOverRootIndicator(mx: number, my: number): "left" | "right" | "top" |
 
 export function computeDropTarget(): DropTarget {
   const mx = lastMousePos.x, my = lastMousePos.y;
+  // 作用域裁决（Ticket 5）：默认只接受同作用域落点；跨层模式放行。
+  // 加在「候选筛选」这一步 —— 注册机制与命中优先级都不动。
+  const accept = (scope: DragScope) =>
+    shouldAcceptTarget(dragCrossScope.mode, dragState.sourceScope, scope);
 
-  // 1) root-edge
+  // 1) root-edge（窗口四边落点属于外层根作用域）
   const indicator = isOverRootIndicator(mx, my);
-  if (indicator) return { kind: "root-edge", side: indicator };
+  if (indicator && accept(ROOT_SCOPE)) return { kind: "root-edge", side: indicator };
 
   // 2) 排序把手
   for (const rt of reorderTargets) {
+    if (!accept(rt.scope)) continue;
     const r = rt.getRect();
     if (r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom) {
       return { kind: "group", groupId: rt.groupId, zone: "bar", isReorder: true, reorderBeforeTabId: rt.beforeTabId ?? undefined };
@@ -683,6 +710,7 @@ export function computeDropTarget(): DropTarget {
 
   // 3) 图标子目标
   for (const it of iconTargets) {
+    if (!accept(it.scope)) continue;
     const r = it.getRect();
     if (r && mx >= r.left && mx <= r.right && my >= r.top && my <= r.bottom) {
       return { kind: "group", groupId: it.groupId, zone: "bar", targetTabId: it.tabId };
@@ -698,7 +726,7 @@ export function computeDropTarget(): DropTarget {
     if (groupEl) {
       const groupId = groupEl.getAttribute('data-group-id')!;
       const reg = groupRegs.get(groupId);
-      if (reg) {
+      if (reg && accept(reg.scope)) {
         // 4a) 复合 tab 栏 → bar zone（优先级高于几何 zone，保证栏内元素不会被 content 吞掉）
         if (el.closest('[data-compound-bar]')) {
           const filtered = filterZone("bar", reg.getFilterCtx());
@@ -967,17 +995,18 @@ function getZoneVisual(zone: ZoneType | null): ZoneVisual {
 
 // ── 排序把手（图标间的间隔条，专门触发排序）──
 
-function ReorderHandle({ groupId, beforeTabId, isActive, direction }: {
+function ReorderHandle({ groupId, beforeTabId, isActive, direction, scope }: {
   groupId: string; beforeTabId: string | null; isActive: boolean; direction?: "horizontal" | "vertical";
+  scope: DragScope;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const globalDrag = dragState.active;
   const isH = direction === "horizontal";
 
   useLayoutEffect(() => {
-    const t: ReorderTarget = { getRect: () => ref.current?.getBoundingClientRect() ?? null, groupId, beforeTabId };
+    const t: ReorderTarget = { getRect: () => ref.current?.getBoundingClientRect() ?? null, groupId, beforeTabId, scope };
     return registerReorderTarget(t);
-  }, [groupId, beforeTabId]);
+  }, [groupId, beforeTabId, scope]);
 
   const dim = isActive ? 6 : globalDrag ? 3 : 2;
   const bg = isActive ? "var(--accent)" : globalDrag ? "rgba(0,122,204,0.2)" : "transparent";
@@ -996,15 +1025,81 @@ function ReorderHandle({ groupId, beforeTabId, isActive, direction }: {
 
 // ── Tauri 原生窗口 — 由 layoutStore 统一管理（移除 tab + 创建 TauriWindow + 生成窗口） ──
 
+// ── 「标签自带布局」角标 ──
+
+/**
+ * 该标签是否应在标签条上显示「自带内部布局」角标。
+ *
+ * 纯函数、只认 `layout` 字段：**不要**改成「看起来是复合标签就不显示」之类的推断 ——
+ * 判据要与渲染分支（resolveTabContentMode）一致：有 children → 复合；否则有 layout → 嵌套。
+ * 复合标签的 panelId 为空、不会带 layout，两个分支天然不冲突。
+ */
+export function tabHasInnerLayout(tab: Pick<TabInstance, "layout" | "children">): boolean {
+  // 判据与渲染分支共用一处：有 children → 复合；否则有 layout → 嵌套。
+  // 不各写一份 `!!layout && !children` —— 将来加第三种形态时漏改一处就会不一致。
+  return resolveTabContentMode(tab) === "nested";
+}
+
+/** 角标：图标右下角的小方块点。克制 —— 不占布局空间（绝对定位），不加动画。 */
+function TabLayoutBadge() {
+  return (
+    <span
+      data-tab-layout-badge=""
+      aria-hidden="true"
+      style={{
+        position: "absolute", right: 2, bottom: 2,
+        width: 5, height: 5, borderRadius: 1.5,
+        backgroundColor: "var(--accent)", pointerEvents: "none",
+      }}
+    />
+  );
+}
+
 // ── 右键菜单构建 ──
 
-function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
+/** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
+export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
   const group = findGroup(getTree(), groupId);
   const tabCount = group?.tabs.length ?? 0;
   const isPinned = PINNED_GROUPS.has(groupId);
   const isCompoundChild = !!compoundParentId;
 
+  // 内部布局相关项：只对外层标签出现。原标签被移进内部布局后 id 与外层相同，
+  // 单看标签无法区分 —— findOuterTabRef 按「它所在的组是不是内部组」判定。
+  const outerTab = isCompoundChild ? null : findOuterTabRef(groupId, tab.id);
+  const tabInGroup = !!outerTab;
+  const outerTabId = outerTab?.id ?? tab.id;
+  const isCompound = (tab.children?.length ?? 0) > 0;
+  const candidates = tabInGroup && !isCompound ? getTabLayoutCandidates(groupId, outerTabId) : [];
+  const showLayoutMenu = tabInGroup && !isCompoundChild;
+  const layoutMenuItems: ContextMenuItem[] = !showLayoutMenu ? [] : isCompound
+    ? [{
+        label: t("layout.newTabLayout"),
+        // 复合标签已能显示多个面板 —— 互斥，子项全部禁用没有意义，直接禁用父项
+        disabled: true,
+        children: [{ label: t("layout.newTabLayout"), disabled: true }],
+      }]
+    : [
+        {
+          label: t("layout.newTabLayout"),
+          disabled: candidates.length === 0,
+          children: candidates.map((p) => ({
+            label: p.title,
+            action: () => createTabLayout(groupId, outerTabId, p.id),
+          })),
+        },
+        ...(tab.layout
+          ? [{ label: t("layout.dissolveTabLayout"), action: () => dissolveTabLayout(groupId, outerTabId) }]
+          : []),
+      ];
+
+  // 内部布局里最后一个标签不能被关闭（否则内部布局变空）。
+  // 内部布局的根可能直接是一个组（split 收起后），所以按「所属外层标签」统计。
+  const innerCount = getInnerLayoutTabCount(groupId, tab.id);
+  const lastInnerTab = innerCount !== null && innerCount <= 1;
+
   return [
+    ...layoutMenuItems,
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1037,7 +1132,12 @@ function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: stri
           removeTab(groupId, tab.id);
         }
       },
-      disabled: isPinned && tabCount <= 1 && !isCompoundChild,
+      disabled: lastInnerTab || (isPinned && tabCount <= 1 && !isCompoundChild),
+    },
+    // Ticket 5：跨层拖拽开关（全局模式，跨窗口同步）
+    {
+      label: dragCrossScope.enabled ? `✓ ${t("layout.crossScopeOn")}` : t("layout.crossScopeToggle"),
+      action: () => dragCrossScope.toggle(),
     },
   ];
 }
@@ -1090,16 +1190,16 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
 
 // ── 图标按钮（模块级，icon rect 注册）──
 
-function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab }: {
+function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope }: {
   groupId: string; tab: TabInstance; indicatorStyle: React.CSSProperties;
-  isDropIcon: boolean; isActiveTab: boolean;
+  isDropIcon: boolean; isActiveTab: boolean; scope: DragScope;
 }) {
   const iconRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    const t: IconTarget = { getRect: () => iconRef.current?.getBoundingClientRect() ?? null, groupId, tabId: tab.id };
+    const t: IconTarget = { getRect: () => iconRef.current?.getBoundingClientRect() ?? null, groupId, tabId: tab.id, scope };
     return registerIconTarget(t);
-  }, [groupId, tab.id]);
+  }, [groupId, tab.id, scope]);
 
   return (
     <div ref={iconRef} title={tab.title}
@@ -1130,13 +1230,14 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab }: {
         <div style={{ position: "absolute", ...indicatorStyle, backgroundColor: "var(--accent)", borderRadius: 1 }} />
       )}
       {iconFor(tab.icon)}
+      {tabHasInnerLayout(tab) && <TabLayoutBadge />}
     </div>
   );
 }
 
 // ── Activity bar 图标溢出 ──
 // 图标不再因空间不足而压缩间距(flexShrink:0)；放不下的 tab 收进末尾"…"菜单(点击切过去)。
-function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId }: {
+function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope }: {
   node: TabGroupType;
   barStyle: React.CSSProperties;
   indicator: React.CSSProperties;
@@ -1144,6 +1245,7 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
   iconDropTabId?: string;
   dropIsReorder: boolean;
   dropReorderBeforeTabId?: string;
+  scope: DragScope;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [vis, setVis] = useState<{ n: number; over: boolean }>({ n: node.tabs.length, over: false });
@@ -1173,12 +1275,12 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
     <div ref={barRef} style={{ ...ICON_BAR_BASE, position: "relative", ...barStyle } as React.CSSProperties}>
       {node.tabs.slice(0, vis.n).map((tab) => [
         <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
-          isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction={rhDir} />,
+          isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction={rhDir} scope={scope} />,
         <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator}
-          isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} />,
+          isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} />,
       ])}
       <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
-        isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction={rhDir} />
+        isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction={rhDir} scope={scope} />
       {showMore && (
         <div title={t("layout.tabOverflow")} onClick={() => setOpen(v => !v)}
           style={{ width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", borderRadius: 4, flexShrink: 0, color: open ? "var(--fg-primary)" : "var(--fg-muted)", background: open ? "var(--border-light)" : "transparent" }}>
@@ -1331,7 +1433,53 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab }: {
 
 // ── TabGroup 节点 ──
 
-function TabGroupView({ node }: { node: TabGroupType }) {
+/** 一个标签的内容区该怎么渲染。
+ *  - nested：自带布局子树（Ticket 3）—— 在内容区递归渲染 `tab.layout`
+ *  - compound：复合子标签（children 优先；与 layout 互斥，损坏数据同时存在时以 children 为准）
+ *  - single：单面板（现状）
+ *  纯函数，供单测。 */
+export function resolveTabContentMode(
+  tab: Pick<TabInstance, "layout" | "children">,
+): "nested" | "compound" | "single" {
+  if (tab.children?.length) return "compound";
+  if (tab.layout) return "nested";
+  return "single";
+}
+
+/** 带布局标签的挂载容器 —— 标签生命周期内**保持挂载**，非活动时 display:none。
+ *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
+ *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
+function TabLayoutMount({ tab, active, probe }: { tab: TabInstance; active: boolean; probe?: (tab: TabInstance, branch: string) => void }) {
+  // 内部布局是独立作用域：渲染期间把 tabScope 压栈，供 prepareDrag 标注来源作用域
+  useLayoutEffect(() => {
+    const scope = tabScope(tab.id);
+    scopeCtxStack.push(scope);
+    return () => {
+      const i = scopeCtxStack.lastIndexOf(scope);
+      if (i >= 0) scopeCtxStack.splice(i, 1);
+    };
+  }, [tab.id]);
+  return (
+    <div
+      data-tab-layout={tab.id}
+      style={{
+        display: active ? "flex" : "none",
+        flexDirection: "column",
+        // 活动 = 撑满内容区。内容区（CONTENT_AREA）是 overflow:auto 的**块**容器，
+        // 不是 flex 容器 —— flex-grow 在这里不生效，只写 grow 会以内容高度为底
+        // （dev 实测只有 104px）。块容器里靠 height:100% 撑满。
+        height: active ? "100%" : undefined,
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
+    </div>
+  );
+}
+
+function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dropZone, setDropZone] = useState<ZoneType | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | undefined>(undefined);
@@ -1340,7 +1488,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
   const [dropCompoundBar, setDropCompoundBar] = useState(false);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
 
-  // 解析要渲染的内容：单 panel 或复合组
+  // 解析要渲染的内容：单 panel / 复合组 / 自带布局
   let contentRender: (() => React.ReactNode) | undefined;
   let compoundTabs: TabInstance[] | undefined;
 
@@ -1348,8 +1496,34 @@ function TabGroupView({ node }: { node: TabGroupType }) {
     if (activeTab.children?.length) {
       compoundTabs = activeTab.children;
     }
+  }
+
+  // 带布局的标签：在该组生命周期内保持挂载（非活动时 display:none）。
+  // 单面板/复合标签维持现状 —— 只有活动标签渲染。
+  //
+  // ⚠️ 每个带布局标签**只渲染一处、且位置固定**（就在内容区里）。活动与否只改
+  // `active` 属性。理由：保持挂载 = 同一个 DOM 节点从「活动」到「非活动」再到
+  // 「活动」都必须存活（dev 实测用节点身份标记核对）。切成两处按活动/非活动分别
+  // 渲染时，React 看到的是「旧位置消失 + 新位置出现」，会把整棵内部子树重建 ——
+  // 即便 React 在某些旧形态下碰巧复用了节点，这也不是该依赖的行为。
+  if (activeTab && !activeTab.children?.length && !activeTab.layout) {
     contentRender = resolveTabRender(activeTab);
   }
+
+  const renderTabContent = () => {
+    const layoutTabs = node.tabs.filter((t) => resolveTabContentMode(t) === "nested");
+    if (layoutTabs.length === 0) return contentRender ? contentRender() : null;
+    const mounts = layoutTabs.map((t) => {
+      probe?.(t, "layout");
+      return <TabLayoutMount key={t.id} tab={t} active={t.id === node.activeTabId} probe={probe} />;
+    });
+    // 活动标签是单面板/复合时才渲染它的内容；带布局的由其挂载层渲染
+    const activeContent = activeTab && resolveTabContentMode(activeTab) !== "nested" && contentRender
+      ? contentRender()
+      : null;
+    // 探针只在测试里传 —— 不传时返回数组，生产路径不额外包一层 Fragment
+    return probe ? <>{mounts}{activeContent}</> : [...mounts, activeContent];
+  };
 
   const isEmpty = node.tabs.length === 0;
   const isActivity = node.tabStyle?.startsWith("activity") ?? false;
@@ -1367,6 +1541,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
         sourceGroupId: dragState.sourceGroupId,
         compoundParentId: dragState.compoundParentId,
       }),
+      scope,
     });
     const unsub = subscribeTarget(() => {
       if (currentTarget?.kind === "group" && currentTarget.groupId === node.id) {
@@ -1384,7 +1559,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
       }
     });
     return () => { unreg(); unsub(); };
-  }, [node.id, node.tabStyle]);
+  }, [node.id, node.tabStyle, scope]);
 
   // ── Zone → 视觉样式 ──
 
@@ -1457,7 +1632,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
           <IconOverflowBar node={node}
             barStyle={{ ...ICON_BAR_BASE, backgroundColor: iconBarHighlight ?? "var(--bg-hover)", ...iconBar }}
             indicator={indicator} isActivityBottom={isActivityBottom}
-            iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} />
+            iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
         )}
         {!collapsed && (
         <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
@@ -1466,7 +1641,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
             <div data-compound-bar="" style={{ ...CMP_TAB_BAR, backgroundColor: compoundBarBg }}>
               {compoundTabs.flatMap((ct, i) => [
                 <ReorderHandle key={`rh-cmp-${ct.id}`} groupId={node.id} beforeTabId={ct.id}
-                  isActive={dropIsReorder && dropReorderBeforeTabId === ct.id} direction="horizontal" />,
+                  isActive={dropIsReorder && dropReorderBeforeTabId === ct.id} direction="horizontal" scope={scope} />,
                 (() => {
                   const childActive = ct.id === activeTab!.activeChildId;
                   return (
@@ -1497,12 +1672,12 @@ function TabGroupView({ node }: { node: TabGroupType }) {
                 })(),
               ])}
               <ReorderHandle key="rh-cmp-end" groupId={node.id} beforeTabId={null}
-                isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" />
+                isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
             </div>
           )}
           {isEmpty
             ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, color: "var(--fg-muted)", fontSize: 12, fontFamily: "var(--font-sans)" }}>{t("layout.emptyGroup")}</div>
-            : contentRender ? contentRender() : null}
+            : renderTabContent()}
           <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
         </div>
         )}
@@ -1514,11 +1689,11 @@ function TabGroupView({ node }: { node: TabGroupType }) {
           } as React.CSSProperties}>
             {node.tabs.flatMap((tab, i) => [
               <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
-                isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} />,
-              <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator} isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} />,
+                isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} scope={scope} />,
+              <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator} isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} />,
             ])}
             <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
-              isActive={dropIsReorder && dropReorderBeforeTabId === undefined} />
+              isActive={dropIsReorder && dropReorderBeforeTabId === undefined} scope={scope} />
           </div>
         )}
       </div>
@@ -1544,7 +1719,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
         <div style={{ ...TAB_BAR, backgroundColor: iconBarHighlight ?? "var(--bg-hover)" }}>
           {node.tabs.flatMap((tab, i) => [
             <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
-              isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction="horizontal" />,
+              isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction="horizontal" scope={scope} />,
             (() => {
               const isActive = tab.id === node.activeTabId;
               return (
@@ -1572,14 +1747,17 @@ function TabGroupView({ node }: { node: TabGroupType }) {
                     borderBottom: isActive ? "2px solid var(--accent)" : "none",
                   }}
                 >
-                  <span>{iconFor(tab.icon)}</span>
+                  <span style={{ position: "relative", display: "inline-flex" }}>
+                    {iconFor(tab.icon)}
+                    {tabHasInnerLayout(tab) && <TabLayoutBadge />}
+                  </span>
                   <span>{tab.title}</span>
                 </div>
               );
             })(),
           ])}
           <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
-            isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" />
+            isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
         </div>
       ) : dropZone === "bar" ? (
         <div style={{
@@ -1593,7 +1771,7 @@ function TabGroupView({ node }: { node: TabGroupType }) {
         <div data-compound-bar="" style={{ ...CMP_TAB_BAR, backgroundColor: compoundBarBg }}>
           {compoundTabs.flatMap((ct, i) => [
             <ReorderHandle key={`rh-cmp-${ct.id}`} groupId={node.id} beforeTabId={ct.id}
-              isActive={dropIsReorder && dropReorderBeforeTabId === ct.id} direction="horizontal" />,
+              isActive={dropIsReorder && dropReorderBeforeTabId === ct.id} direction="horizontal" scope={scope} />,
             (() => {
               const childActive = ct.id === activeTab!.activeChildId;
               return (
@@ -1624,14 +1802,14 @@ function TabGroupView({ node }: { node: TabGroupType }) {
             })(),
           ])}
           <ReorderHandle key="rh-cmp-end" groupId={node.id} beforeTabId={null}
-            isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" />
+            isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
         </div>
       )}
       <div style={CONTENT_AREA}>
         {centerOverlay && <div style={centerOverlay} />}
         {isEmpty
           ? <div style={EMPTY_GROUP}>{t("layout.emptyGroup")}</div>
-          : contentRender ? contentRender() : null}
+          : renderTabContent()}
         <LayoutChip nodeId={node.id} groupId={node.id} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
       </div>
     </div>
@@ -1640,11 +1818,11 @@ function TabGroupView({ node }: { node: TabGroupType }) {
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node }: { node: LayoutNode }) {
+function LayoutNodeView({ node, probe, scope }: { node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
   if (node.type === "split") {
-    return <SplitView node={node} />;
+    return <SplitView node={node} probe={probe} scope={scope} />;
   }
-  return <TabGroupView node={node} />;
+  return <TabGroupView node={node} probe={probe} scope={scope} />;
 }
 
 // ── 根边缘悬浮覆盖层 ──
@@ -1667,7 +1845,18 @@ function RootEdgeOverlay({ side }: { side: "left" | "right" | "top" | "bottom" }
 
 // ── 顶层 ──
 
-export default function LayoutRenderer() {
+export default function LayoutRenderer({ __tabLayoutProbe }: {
+  /** 仅测试用：每次渲染带布局标签的挂载层时被调用。`mountBranch` 说明它出现在
+   *  内容区的哪一支（"layout" = 统一挂载列表，"single" = 非布局标签的内容分支，
+   *  "active"/"inactive" = 按活动与否拆在两个位置）。保持挂载要求同一标签**始终**
+   *  只从 "layout" 这一支渲染 —— 换到别的支 = React 换位置 = 卸载重挂。
+   *
+   *  ⚠️ 为什么生产代码里留着这个测试钩子（而不是删掉）：「同一挂载点」是保持挂载的
+   *  核心不变量，但它**只能靠渲染分支观察**——静态渲染下，即便拆成 active/inactive
+   *  两处，DOM 里也只会出现活动那一份，测不出「切走时节点被重建」。拿掉探针等于
+   *  这条回归保护彻底消失。成本是每层多传一个 undefined prop，运行时零开销。 */
+  __tabLayoutProbe?: (tab: TabInstance, mountBranch: string) => void;
+} = {}) {
   const [, setVersion] = useState(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -1677,13 +1866,20 @@ export default function LayoutRenderer() {
     layoutRef.current = wrapperRef.current;
   });
 
+  // 根渲染树 = 外层根作用域。内部布局的 TabLayoutMount 会再压一层 tabScope。
+  useLayoutEffect(() => {
+    scopeCtxStack.push(ROOT_SCOPE);
+    return () => { const i = scopeCtxStack.lastIndexOf(ROOT_SCOPE); if (i >= 0) scopeCtxStack.splice(i, 1); };
+  }, []);
+
   useEventHandler<LayoutTreeChangedPayload>(Events.LAYOUT_TREE_CHANGED, () => setVersion((v) => v + 1));
   useEventHandler<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED, () => setVersion((v) => v + 1));
 
   useEffect(() => {
     const u3 = subscribeDragState(() => setVersion((v) => v + 1));
     const u4 = layoutMode.subscribe(() => setVersion((v) => v + 1));
-    return () => { u3(); u4(); };
+    const u5 = dragCrossScope.subscribe(() => setVersion((v) => v + 1));
+    return () => { u3(); u4(); u5(); };
   }, []);
 
   // Esc 退出布局模式
@@ -1713,7 +1909,11 @@ export default function LayoutRenderer() {
         <span className="key">Esc</span>
         <span className="hint">{t("layout.lmEscHint")}</span>
       </div>
-      <LayoutNodeView node={tree} />
+      {/* 跨层拖拽开启期间的持续提示（布局模式未开时也可见） */}
+      {dragCrossScope.enabled && (
+        <div className="lm-scope-badge" data-od-id="lm-scope-badge">{t("layout.crossScopeBadge")}</div>
+      )}
+      <LayoutNodeView node={tree} probe={__tabLayoutProbe} scope={ROOT_SCOPE} />
       {rootVisual && rootVisual.kind === "root-edge" && <RootEdgeOverlay side={rootVisual.side} />}
       <button type="button" className="lm-exit" onClick={() => layoutMode.set(false)} data-od-id="lm-exit">
         <Check size={15} /> {t("layout.exitLayout")}

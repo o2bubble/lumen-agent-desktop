@@ -5,9 +5,16 @@
 import type { LayoutNode, TabInstance, SplitNode, TabGroup } from "../types/layout";
 
 /** 递归移除一个 tab：① 单 panel tab.panelId 匹配 → 删；② compound tab.children
- *  里匹配的全部删掉, 剩余 children 保留；全部匹配 → tab 删。
+ *  里匹配的全部删掉, 剩余 children 保留；全部匹配 → tab 删；③ 自带布局
+ *  (tab.layout) 里的匹配面板也清掉 —— 内部布局整个被清空时丢弃 layout 退化
+ *  为单面板（标签本身不删）。
  *  返回 `null` 表示该 tab 应被移除。 */
 function removeTab(tab: TabInstance, panelIds: string[]): TabInstance | null {
+  if (tab.layout) {
+    const layout = cleanNode(tab.layout, panelIds);
+    if (layout !== tab.layout) return { ...tab, layout: layout ?? undefined };
+    return panelIds.includes(tab.panelId) ? null : tab;
+  }
   if (tab.children?.length) {
     const remaining: TabInstance[] = [];
     for (const c of tab.children) {
