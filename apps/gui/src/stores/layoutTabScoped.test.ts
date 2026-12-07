@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
-  resetLayout, getTree, setTree, serializeLayout, deserializeLayout, restoreLayout,
+  resetLayout, getTree, setTree, findSplit, serializeLayout, deserializeLayout, restoreLayout,
   findGroup, findFirstGroup, findTabByPanelId, findParentSplit, findCollapsibleWrapper,
   removeTab, moveTab, splitGroup, closeGroup, setActiveTab, setActiveChild,
   updateSizes, toggleGroupCollapse, toggleGroupHidden, findPanelLocation, activatePanel,
@@ -615,5 +615,52 @@ describe("遍历函数覆盖清单（PRD「任何新增的树遍历都必须递�
     toggleGroupHidden("inner-split");
     const inst = outerTab(getTree(), "outer-g", "t")!;
     expect((inst.layout as SplitNode).visibility).toBe("hidden");
+  });
+});
+
+describe("内部布局的分隔条：查找 split 与改比例", () => {
+  /** 树：外层一个组，组里一个带内部布局的标签（内部是 split[t6a | t6b]）。 */
+  const treeWithInnerSplit = () => ({
+    type: "split", id: "root", direction: "horizontal", sizes: [100],
+    children: [{
+      type: "group", id: "outer-g", activeTabId: "outer-tab",
+      tabs: [{
+        id: "outer-tab", panelId: "sk-outer", title: "outer",
+        layout: {
+          type: "split", id: "inner-split", direction: "vertical", sizes: [50, 50],
+          children: [
+            { type: "group", id: "inner-a", activeTabId: "ia", tabs: [{ id: "ia", panelId: "sk-a", title: "a" }] },
+            { type: "group", id: "inner-b", activeTabId: "ib", tabs: [{ id: "ib", panelId: "sk-b", title: "b" }] },
+          ],
+        },
+      }],
+    }],
+  });
+
+  it("findSplit 能按 id 找到内部布局里的 split（分隔条拖拽的入口）", () => {
+    setTree(treeWithInnerSplit() as any);
+    const s = findSplit(getTree(), "inner-split");
+    expect(s).not.toBeNull();
+    expect(s!.id).toBe("inner-split");
+    expect(s!.direction).toBe("vertical");
+    expect(s!.sizes).toEqual([50, 50]);
+  });
+
+  it("findSplit 找不到时返回 null（不误报）", () => {
+    setTree(treeWithInnerSplit() as any);
+    expect(findSplit(getTree(), "no-such-split")).toBeNull();
+  });
+
+  it("updateSizes 能改内部布局的比例（松手后写回）", () => {
+    setTree(treeWithInnerSplit() as any);
+    updateSizes("inner-split", [30, 70]);
+    expect(findSplit(getTree(), "inner-split")!.sizes).toEqual([30, 70]);
+  });
+
+  it("外层 split 仍能被找到和修改（没有回归）", () => {
+    setTree(treeWithInnerSplit() as any);
+    expect(findSplit(getTree(), "root")).not.toBeNull();
+    updateSizes("root", [100]);
+    expect(findSplit(getTree(), "root")!.sizes).toEqual([100]);
   });
 });

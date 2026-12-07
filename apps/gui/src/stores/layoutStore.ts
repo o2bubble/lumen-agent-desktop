@@ -846,6 +846,22 @@ function* walkChildren(node: LayoutNode): Generator<LayoutNode> {
   for (const t of node.tabs) if (t.layout) yield t.layout;
 }
 
+/**
+ * 按 id 找 split（含内部布局里的 split）。
+ *
+ * 必须递归进 `tab.layout` —— 分隔条拖拽靠它拿到 split 算初始像素。
+ * 早先 LayoutRenderer 里自己写了一份只走 `split.children` 的版本，
+ * 于是内部布局的分隔条能画出来、却怎么也拖不动（用户实测）。
+ */
+export function findSplit(root: LayoutNode, splitId: string): SplitNode | null {
+  if (root.type === "split" && root.id === splitId) return root;
+  for (const child of walkChildren(root)) {
+    const found = findSplit(child, splitId);
+    if (found) return found;
+  }
+  return null;
+}
+
 export function findGroup(root: LayoutNode, groupId: string): TabGroup | null {
   if (root.type === "group" && root.id === groupId) return root;
   for (const child of walkChildren(root)) {

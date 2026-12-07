@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -244,15 +244,9 @@ function useSplitResize(
     const totalSize = direction === "horizontal" ? container.offsetWidth : container.offsetHeight;
     if (totalSize <= 0) return;
 
-    const tree = getTree();
-    const findSplit = (n: LayoutNode): SplitNode | null => {
-      if (n.type === "split" && n.id === splitId) return n;
-      if (n.type === "split") {
-        for (const c of n.children) { const f = findSplit(c); if (f) return f; }
-      }
-      return null;
-    };
-    const split = findSplit(tree);
+    // 用 layoutStore 的 findSplit —— 它会递归进 tab.layout，内部布局的分隔条才认得到
+    // （本地那份只走 split.children，导致内部布局的分隔条拖不动）。
+    const split = findSplit(getTree(), splitId);
     if (!split) return;
 
     const elA = childRefs.current[dividerIndex];
