@@ -1025,6 +1025,34 @@ function ReorderHandle({ groupId, beforeTabId, isActive, direction, scope }: {
 
 // ── Tauri 原生窗口 — 由 layoutStore 统一管理（移除 tab + 创建 TauriWindow + 生成窗口） ──
 
+// ── 「标签自带布局」角标 ──
+
+/**
+ * 该标签是否应在标签条上显示「自带内部布局」角标。
+ *
+ * 纯函数、只认 `layout` 字段：**不要**改成「看起来是复合标签就不显示」之类的推断 ——
+ * 判据要与渲染分支（resolveTabContentMode）一致：有 children → 复合；否则有 layout → 嵌套。
+ * 复合标签的 panelId 为空、不会带 layout，两个分支天然不冲突。
+ */
+export function tabHasInnerLayout(tab: Pick<TabInstance, "layout" | "children">): boolean {
+  return !!tab.layout && !(tab.children?.length);
+}
+
+/** 角标：图标右下角的小方块点。克制 —— 不占布局空间（绝对定位），不加动画。 */
+function TabLayoutBadge() {
+  return (
+    <span
+      data-tab-layout-badge=""
+      aria-hidden="true"
+      style={{
+        position: "absolute", right: 2, bottom: 2,
+        width: 5, height: 5, borderRadius: 1.5,
+        backgroundColor: "var(--accent)", pointerEvents: "none",
+      }}
+    />
+  );
+}
+
 // ── 右键菜单构建 ──
 
 /** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
@@ -1200,6 +1228,7 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope 
         <div style={{ position: "absolute", ...indicatorStyle, backgroundColor: "var(--accent)", borderRadius: 1 }} />
       )}
       {iconFor(tab.icon)}
+      {tabHasInnerLayout(tab) && <TabLayoutBadge />}
     </div>
   );
 }
@@ -1714,7 +1743,10 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
                     borderBottom: isActive ? "2px solid var(--accent)" : "none",
                   }}
                 >
-                  <span>{iconFor(tab.icon)}</span>
+                  <span style={{ position: "relative", display: "inline-flex" }}>
+                    {iconFor(tab.icon)}
+                    {tabHasInnerLayout(tab) && <TabLayoutBadge />}
+                  </span>
                   <span>{tab.title}</span>
                 </div>
               );

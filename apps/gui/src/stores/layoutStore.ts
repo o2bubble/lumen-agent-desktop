@@ -96,8 +96,13 @@ function createDefaultTree(): LayoutNode {
 // ── Serialization (icon is a serializable IconKey, carried straight through) ──
 
 function serializeTab(tab: TabInstance): any {
-  const out: any = { id: tab.id, panelId: tab.panelId, title: tab.title };
-  if (tab.icon) out.icon = tab.icon;
+  // 带布局的标签：外层 panelId/title/icon 镜像当前活动的内部面板（PRD「元信息镜像」）。
+  // **只改输出的这一份**，不回头写 `layout` 内部、也不改内存里的标签 —— 镜像只是
+  // 「旧版本降级时按 panelId 渲染」用的可读快照。
+  const meta = tab.layout && !tab.children?.length ? mirrorInnerMetadata(tab) : null;
+  const out: any = { id: tab.id, panelId: meta?.panelId ?? tab.panelId, title: meta?.title ?? tab.title };
+  const icon = meta?.icon ?? tab.icon;
+  if (icon) out.icon = icon;
   if (tab.viewId) out.viewId = tab.viewId;
   if (tab.activeChildId) out.activeChildId = tab.activeChildId;
   if (tab.children) out.children = tab.children.map(serializeTab);
@@ -418,6 +423,26 @@ export function deserializeLayout(raw: any): {
   };
 }
 
+/**
+ * 带布局标签的元信息镜像：取当前活动内部面板的 panelId / title / icon。
+ *
+ * 活动判据与解散保留、镜像共用同一处（`findActiveInnerTab`）：跨组时取 split 里
+ * 「最后一个非空子节点」的活动标签 —— 创建时右半边就是新面板，最贴近用户在看的那块。
+ *
+ * title / icon 从 panel registry 取（标题刷新后的值）；registry 没注册该面板时退回
+ * 内部标签自身的 title/icon。**不修改传入的 tab、不碰 layout**，纯读取。
+ */
+function mirrorInnerMetadata(tab: TabInstance): { panelId: string; title: string; icon?: IconSpec } {
+  const active = tab.layout ? findActiveInnerTab(tab.layout) : null;
+  if (!active) return { panelId: tab.panelId, title: tab.title, icon: tab.icon };
+  const def = getPanel(active.panelId);
+  return {
+    panelId: active.panelId,
+    title: def?.title ?? active.title,
+    icon: active.icon ?? def?.icon,
+  };
+}
+
 /** Walk the layout tree and restore titles from panel registry (persisted titles are stale after i18n/code updates) */
 function refreshTitles(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
@@ -435,6 +460,16 @@ function refreshTitles(node: LayoutNode): LayoutNode {
       const title = activeChild?.title ?? getPanel(t.panelId)?.title ?? t.title;
       // 标签自带布局：内部标题同样刷新
       const layout = t.layout ? refreshTitles(t.layout) : undefined;
+      if (layout && !children) {
+        // 带布局的标签：panelId/title/icon 镜像当前活动的内部面板（已刷新标题）。
+        // 镜像**只覆盖这三个字段**，layout 与其它字段原样保留。
+        // 已经一致时返回原对象 —— refreshTitles 应幂等，避免每次刷新都造新引用。
+        const m = mirrorInnerMetadata({ ...t, layout });
+        if (m.panelId === t.panelId && m.title === title && m.icon === t.icon) {
+          return { ...t, title, layout };
+        }
+        return { ...t, panelId: m.panelId, title: m.title, icon: m.icon, layout };
+      }
       return {
         ...t,
         title,
@@ -831,20 +866,90 @@ export function findFirstGroup(node: LayoutNode): TabGroup | null {
  * 「打开这个面板」= 激活已有实例；要操作具体实例请用按 tabId 的接口。
  */
 export type PanelLocation =
-  | { where: "tree"; groupId: string; tabId: string; childTabId?: string; hidden: boolean }
+  | {
+      where: "tree"; groupId: string; tabId: string; childTabId?: string; hidden: boolean;
+      /** 命中位于某标签的内部布局时：该内部布局所属的**外层标签** / **外层组**。
+       *  外层面板没有这两个字段（`"outerTabId" in loc` 可区分）。 */
+      outerTabId?: string;
+      outerGroupId?: string;
+      /** 把焦点落到这处命中：内部布局先展开外层组、切到外层标签，再激活内层组/标签。
+       *  `activatePanel` / `openPanelInTree` / `togglePanelInTree` 都经它激活 ——
+       *  工具栏面板下拉、聊天引用因此共用同一条激活路径。只有内部命中会带它。 */
+      onReveal?: () => void;
+    }
   | { where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean }
   | { where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean };
 
+/** `locateTabInTree` 的结果：目标所在的组 / 组里的外层标签 / 祖先外层标签与组（命中内部时）。 */
+type LocatedTab =
+  | { groupId: string; tabId: string; childTabId?: string }
+  | { groupId: string; tabId: string; childTabId?: string; outerTabId: string; outerGroupId: string };
+
+/**
+ * 在树里定位某个面板：外层优先（前序，与 findTabByPanelId 一致）—— 外层标签自己的
+ * `panelId` 先比对，否则下钻它的 `layout`。命中内部时报出外层标签/外层组。
+ *
+ * 必须是前序：镜像（标题/序列化）会让外层 `panelId` 等于内部活动面板，此时先命中外层，
+ * 内层那一份由「切到外层标签后内层仍可见」兜住。
+ */
+function locateTabInTree(root: LayoutNode, panelId: string): LocatedTab | null {
+  const visit = (
+    node: LayoutNode,
+    ancestors: { outerTabId: string; outerGroupId: string } | null,
+  ): LocatedTab | null => {
+    if (node.type === "split") {
+      for (const c of node.children) {
+        const f = visit(c, ancestors);
+        if (f) return f;
+      }
+      return null;
+    }
+    for (const t of node.tabs) {
+      if (t.panelId === panelId) {
+        return ancestors
+          ? { groupId: node.id, tabId: t.id, ...ancestors }
+          : { groupId: node.id, tabId: t.id };
+      }
+      for (const c of t.children ?? []) {
+        if (c.panelId === panelId) {
+          return ancestors
+            ? { groupId: node.id, tabId: t.id, childTabId: c.id, ...ancestors }
+            : { groupId: node.id, tabId: t.id, childTabId: c.id };
+        }
+      }
+      if (t.layout) {
+        // 进入内部：外层标签/组 = 眼前这个标签所在的那一层
+        const f = visit(t.layout, { outerTabId: t.id, outerGroupId: node.id });
+        if (f) return f;
+      }
+    }
+    return null;
+  };
+  return visit(root, null);
+}
+
 export function findPanelLocation(panelId: string): PanelLocation | null {
-  const inTree = findTabByPanelId(tree, panelId);
+  const inTree = locateTabInTree(tree, panelId);
   if (inTree) {
     const g = findGroup(tree, inTree.groupId);
+    // 隐藏判据 = **命中所在的组**是否 hidden，与外层标签此刻是否激活无关。
+    // 外层组也隐藏时当然算隐藏。内部布局根是 split（整列收起）或更深的祖先 split
+    // 不在此判 —— activateLocation 会经 ensureGroupVisible（连带包装列）展开。
+    const outerG = "outerGroupId" in inTree ? findGroup(tree, inTree.outerGroupId) : null;
+    const hidden = (g ? g.visibility === "hidden" : false) || (outerG ? outerG.visibility === "hidden" : false);
     return {
       where: "tree",
       groupId: inTree.groupId,
       tabId: inTree.tabId,
       childTabId: inTree.childTabId,
-      hidden: g ? g.visibility === "hidden" : false,
+      hidden,
+      ...("outerTabId" in inTree
+        ? {
+            outerTabId: inTree.outerTabId,
+            outerGroupId: inTree.outerGroupId,
+            onReveal: () => revealTreeLocation(inTree),
+          }
+        : {}),
     };
   }
   for (const fp of floatingPanels) {
@@ -875,9 +980,28 @@ export function findPanelLocation(panelId: string): PanelLocation | null {
   return null;
 }
 
+/**
+ * 把焦点落到某处树内命中：展开所在组、切到对应标签。
+ *
+ * 内部布局：**先**展开外层组并切到外层标签，**再**激活内层组/标签 —— 顺序不能反：
+ * 外层标签不活动时内部子树是 display:none，先把外层切过来，内层激活才落在用户看得见的
+ * 那一块上（也给随后的「按面板找」留下稳定状态）。
+ */
+function revealTreeLocation(hit: LocatedTab): void {
+  if ("outerTabId" in hit) {
+    ensureGroupVisible(hit.outerGroupId);
+    setActiveTab(hit.outerGroupId, hit.outerTabId);
+  }
+  ensureGroupVisible(hit.groupId);
+  if (hit.childTabId) setActiveChild(hit.groupId, hit.tabId, hit.childTabId);
+  else setActiveTab(hit.groupId, hit.tabId);
+}
+
 /** 把焦点落到 findPanelLocation 找到的位置上（展开 + 激活对应 tab）。 */
 function activateLocation(loc: PanelLocation): void {
   if (loc.where === "tree") {
+    // 内部命中：走「展开外层组 → 切到外层标签 → 激活内层」
+    if (loc.onReveal) { loc.onReveal(); return; }
     ensureGroupVisible(loc.groupId);
     if (loc.childTabId) setActiveChild(loc.groupId, loc.tabId, loc.childTabId);
     else setActiveTab(loc.groupId, loc.tabId);
@@ -979,8 +1103,11 @@ export function togglePanelInTree(panelId: string): boolean {
   if (!loc) return openPanelInTree(panelId);
 
   if (loc.where === "tree") {
+    // 「已打开 → 收起」只按命中所在组判断，**不去碰外层标签的活动组**：用户停在别的
+    // 标签页上点下拉「关掉这个面板」，不该被切走。内部组隐藏时走激活路径（先展开
+    // 内层组；有外层标签时一并切过去）—— 与 activatePanel / openPanelInTree 同一条路。
     if (!loc.hidden) removeTab(loc.groupId, loc.tabId);
-    else { ensureGroupVisible(loc.groupId); setActiveTab(loc.groupId, loc.tabId); }
+    else activateLocation(loc);
     return true;
   }
   if (loc.where === "floating") {
