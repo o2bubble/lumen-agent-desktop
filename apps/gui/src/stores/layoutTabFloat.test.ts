@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   resetLayout, getTree, setTree, findGroup,
   addTabFloat, updateTabFloat, removeTabFloat, bringTabFloatToFront,
-  createTabFloatFromTab, clampTabFloatToArea, findOuterGroupOfTabId,
+  createTabFloatFromTab, floatTabInsideHost, clampTabFloatToArea, findOuterGroupOfTabId,
   serializeLayout, deserializeLayout, refreshAllTitles,
 } from "./layoutStore";
 import { registerPanel } from "./panelRegistry";
@@ -266,5 +266,36 @@ describe("跟随标签", () => {
     addTabFloat("outer-g", "host-tab", floatGroup(), 5, 5, 100, 100);
     refreshAllTitles();
     expect(floatsOf()).toHaveLength(1);
+  });
+});
+
+describe("可达入口：按钮 / 菜单（内部布局铺满、没有空白可拖）", () => {
+  it("floatTabInsideHost 用默认位置建浮窗（不依赖鼠标落点）", () => {
+    setTree(hostTree());
+    const id = floatTabInsideHost("outer-g", "host-tab", {
+      id: "inner-tab", panelId: "sk-a", title: "a",
+    });
+    expect(id).toBeTruthy();
+    const fp = floatsOf()[0];
+    expect(fp.x).toBe(40);
+    expect(fp.y).toBe(40);
+    expect(fp.width).toBe(420);
+    expect(fp.group.tabs[0].panelId).toBe("sk-a");
+    // 浮窗里的 tab id 必须重新生成，否则与树里那份撞 id
+    expect(fp.group.tabs[0].id).not.toBe("inner-tab");
+  });
+
+  it("宿主标签不存在 → 不创建", () => {
+    setTree(hostTree());
+    expect(floatTabInsideHost("outer-g", "no-such", { id: "x", panelId: "sk-a", title: "a" })).toBeNull();
+  });
+
+  it("连续浮两个：叠放进内容区，zIndex 递增", () => {
+    setTree(hostTree());
+    floatTabInsideHost("outer-g", "host-tab", { id: "t1", panelId: "sk-a", title: "a" });
+    floatTabInsideHost("outer-g", "host-tab", { id: "t2", panelId: "sk-b", title: "b" });
+    const list = floatsOf();
+    expect(list).toHaveLength(2);
+    expect(list[1].zIndex).toBeGreaterThan(list[0].zIndex);
   });
 });

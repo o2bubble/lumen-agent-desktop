@@ -526,6 +526,7 @@ const zh = {
     hide: "隐藏",
     split: "分割",
     floatTab: "浮动标签",
+    floatInsideTab: "浮到本标签内",
     openInNewWindow: "在新窗口打开",
     dissolveGroup: "解散分组",
     closeTab: "关闭标签",

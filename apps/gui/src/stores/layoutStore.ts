@@ -2035,6 +2035,37 @@ export function bringTabFloatToFront(groupId: string, tabId: string, floatId: st
  * 把内部布局里的标签拖到空白处时调用。鼠标点是视口坐标，这里换算成
  * **内容区相对坐标**并夹进内容区（浮窗不能露出标签范围）。
  */
+/**
+ * 把一节标签变成所属标签的内部浮窗（**默认位置**）。
+ *
+ * 这是给「按钮 / 菜单」这类**没有鼠标落点**的入口用的：内部布局的 split 铺满整个
+ * 内容区，压根不存在可以「拖到空白处」的地方 —— 靠拖拽当入口等于没有入口。
+ * 位置落在内容区左上角附近，渲染时会再夹进容器。
+ */
+export function floatTabInsideHost(
+  hostGroupId: string,
+  hostTabId: string,
+  tab: TabInstance,
+): string | null {
+  return addTabFloat(hostGroupId, hostTabId, buildFloatGroup(tab), 40, 40, 420, 320);
+}
+
+/** 把一个标签包成浮窗的组（tab id 重新生成，避免与树里那份撞 id）。 */
+function buildFloatGroup(tab: TabInstance): WindowTabGroup {
+  const tabClone: TabInstance = {
+    ...tab,
+    id: `tab-${tab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
+    icon: tab.icon ?? "default",
+    children: tab.children ? tab.children.map((c) => ({ ...c })) : undefined,
+  };
+  return {
+    type: "group",
+    id: `group-float-${crypto.randomUUID()}`,
+    tabs: [tabClone],
+    activeTabId: tabClone.id,
+  };
+}
+
 export function createTabFloatFromTab(
   hostGroupId: string,
   hostTabId: string,
@@ -2042,18 +2073,7 @@ export function createTabFloatFromTab(
   containerRect: { left: number; top: number; width: number; height: number },
   mouseX: number, mouseY: number,
 ): string | null {
-  const tabClone: TabInstance = {
-    ...tab,
-    id: `tab-${tab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
-    icon: tab.icon ?? "default",
-    children: tab.children ? tab.children.map((c) => ({ ...c })) : undefined,
-  };
-  const group: WindowTabGroup = {
-    type: "group",
-    id: `group-float-${crypto.randomUUID()}`,
-    tabs: [tabClone],
-    activeTabId: tabClone.id,
-  };
+  const group = buildFloatGroup(tab);
   const W = 420, H = 320;
   const relX = Math.max(0, Math.min(Math.max(0, containerRect.width - W), mouseX - containerRect.left - W / 2));
   const relY = Math.max(0, Math.min(Math.max(0, containerRect.height - H), mouseY - containerRect.top - H / 2));

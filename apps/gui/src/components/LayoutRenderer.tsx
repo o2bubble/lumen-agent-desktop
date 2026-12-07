@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1200,8 +1200,23 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   const innerCount = getInnerLayoutTabCount(groupId, tab.id);
   const lastInnerTab = innerCount !== null && innerCount <= 1;
 
+  // 内部布局里的标签：额外给一个「浮到本标签内」。内部布局的 split 铺满内容区、
+  // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
+  // （owner 是它所属的外层标签，浮窗挂在那里、跟着那个标签一起隐藏/恢复。）
+  const owner = tabInGroup ? null : findOwnerOfInnerGroup(getTree(), groupId);
+  const floatInsideItem: ContextMenuItem[] = owner && !isCompoundChild
+    ? [{
+        label: t("layout.floatInsideTab"),
+        action: () => {
+          floatTabInsideHost(owner.groupId, owner.tabId, tab);
+          removeTab(groupId, tab.id);
+        },
+      }]
+    : [];
+
   return [
     ...layoutMenuItems,
+    ...floatInsideItem,
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1444,6 +1459,17 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope }: {
   const closeAction = () => { isPinned ? hideGroup(nodeId) : closeGroup(nodeId); };
   const floatAction = () => {
     if (!dragTab) return;
+    // 内部布局里没有「空白处」可拖（split 铺满内容区），所以按钮就是主入口：
+    // 在这里「浮到窗口」的语义应该是「浮到这个标签内部」，而不是飞到全局。
+    if (scope !== ROOT_SCOPE) {
+      const hostTabId = scope.slice("tab:".length);
+      const owner = findOuterGroupOfTabId(getTree(), hostTabId);
+      if (owner) {
+        floatTabInsideHost(owner.groupId, owner.tab.id, dragTab);
+        removeTab(groupId, dragTab.id);
+        return;
+      }
+    }
     removeTab(groupId, dragTab.id);
     createFloatingFromTab(dragTab);
   };

@@ -527,6 +527,7 @@ const en: Locale = {
     hide: "Hide",
     split: "Split",
     floatTab: "Float Tab",
+    floatInsideTab: "Float inside this tab",
     openInNewWindow: "Open in New Window",
     dissolveGroup: "Dissolve Group",
     closeTab: "Close Tab",
