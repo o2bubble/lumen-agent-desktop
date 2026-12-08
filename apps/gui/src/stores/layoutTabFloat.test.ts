@@ -299,3 +299,40 @@ describe("可达入口：按钮 / 菜单（内部布局铺满、没有空白可�
     expect(list[1].zIndex).toBeGreaterThan(list[0].zIndex);
   });
 });
+
+describe("固定（pin）—— 位置与尺寸锁定", () => {
+  it("标记固定 / 取消固定（取消时把字段删掉而不是留 false）", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 0, 0, 100, 100)!;
+    updateTabFloat("outer-g", "host-tab", id, { pinned: true });
+    expect(floatsOf()[0].pinned).toBe(true);
+    updateTabFloat("outer-g", "host-tab", id, { pinned: false });
+    expect("pinned" in floatsOf()[0]).toBe(false);
+  });
+
+  it("固定状态跨序列化往返保留", () => {
+    setTree(hostTree());
+    const id = addTabFloat("outer-g", "host-tab", floatGroup(), 10, 20, 300, 200)!;
+    updateTabFloat("outer-g", "host-tab", id, { pinned: true });
+
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].tabs[0].floats[0].pinned).toBe(true);
+
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].tabs[0].floats[0].pinned).toBe(true);
+  });
+
+  it("非 true 的垃圾值被忽略（旧数据不该凭空锁住浮窗）", () => {
+    const bad = {
+      version: 2,
+      tree: { type: "group", id: "g", activeTabId: "t", tabs: [{
+        id: "t", panelId: "sk-host", title: "h",
+        floats: [{ id: "f", x: 0, y: 0, width: 100, height: 100, zIndex: 5, pinned: "yes",
+          group: { type: "group", id: "fg", tabs: [{ id: "x", panelId: "sk-a", title: "a" }], activeTabId: "x" } }],
+      }] },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    expect("pinned" in (back.tree as any).tabs[0].floats[0]).toBe(false);
+  });
+});

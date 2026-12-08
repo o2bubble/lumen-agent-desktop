@@ -1638,6 +1638,7 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
           onClose={() => removeTabFloat(groupId, tab.id, fp.id)}
           onMinimize={() => updateTabFloat(groupId, tab.id, fp.id, { minimized: true })}
           onEdgeChange={(edge) => updateTabFloat(groupId, tab.id, fp.id, { edge })}
+          onTogglePin={(pinned2) => updateTabFloat(groupId, tab.id, fp.id, { pinned: pinned2 })}
         />
       ))}
     </div>

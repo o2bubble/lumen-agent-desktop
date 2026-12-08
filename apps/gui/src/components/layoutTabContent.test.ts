@@ -248,6 +248,45 @@ describe("LayoutRenderer — 保持挂载", () => {
 // 状态，藏着就没有标签可右键 —— 「在标签内新建布局」这类操作的入口就没了
 // （用户实测反馈）。离开布局模式后恢复原样（藏起来）。
 
+describe("浮窗固定态：拖拽/缩放入口全部关闭", () => {
+  const floatGroup = () => ({
+    type: "group" as const, id: "fg-t", tabs: [{ id: "ft-t", panelId: "sk-a", title: "a" }], activeTabId: "ft-t",
+  });
+  const hostWithFloat = (pinned: boolean): TabInstance => ({
+    id: "host-f", panelId: "sk-host", title: "host",
+    layout: { type: "group", id: "inner-only", tabs: [tab("sk-a", "ia")], activeTabId: "ia" },
+    floats: [{
+      type: "floating" as const, id: "fp-t", x: 10, y: 10, width: 200, height: 150, zIndex: 11,
+      group: floatGroup(), ...(pinned ? { pinned: true } : {}),
+    }],
+  });
+
+  it("未固定：渲染 8 个缩放手柄（位置/尺寸可改）", () => {
+    const { tree } = outerTree([hostWithFloat(false)], "host-f");
+    setTree(tree);
+    const count = (render().match(/data-float-resize=/g) ?? []).length;
+    expect(count).toBe(8);
+  });
+
+  it("未固定：标题栏带 data-float-drag（可拖动）", () => {
+    const { tree } = outerTree([hostWithFloat(false)], "host-f");
+    setTree(tree);
+    expect(render()).toContain('data-float-drag=""');
+  });
+
+  it("已固定：标题栏不挂 data-float-drag（拖动入口从结构上就不存在）", () => {
+    const { tree } = outerTree([hostWithFloat(true)], "host-f");
+    setTree(tree);
+    expect(render()).not.toContain('data-float-drag=""');
+  });
+
+  it("已固定：一个缩放手柄都不渲染（位置与尺寸锁死）", () => {
+    const { tree } = outerTree([hostWithFloat(true)], "host-f");
+    setTree(tree);
+    expect(render()).not.toContain("data-float-resize=");
+  });
+});
+
 describe("布局操作胶囊按层级上色", () => {
   it("外层组的胶囊不带 inner 类；内部布局里的组带 inner 类", () => {
     const { tree } = outerTree([tab("sk-a", "solo"), tabWithLayout("L")], "L");

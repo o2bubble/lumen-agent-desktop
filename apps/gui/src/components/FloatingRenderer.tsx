@@ -11,6 +11,7 @@ import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } f
 import { clampTabFloatToArea, updateFloatingPanel } from "../stores/layoutStore";
 import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, type EdgeSide } from "../stores/dragScope";
 import { iconFor } from "../utils/icons";
+import { Pin } from "lucide-react";
 import { t } from "../i18n";
 
 const FLOATING_WIN_BASE = {
@@ -193,7 +194,7 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
  *  - `"container"`：`position: absolute`，x/y 是**所属容器**（标签内容区）坐标，
  *    拖动/缩放结果都被夹在容器内 —— 内部浮窗不能露出标签范围。
  */
-export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange }: {
+export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange, onTogglePin }: {
   panel: FloatingWindow | TabFloatingWindow;
   anchor?: "viewport" | "container";
   /** 容器尺寸（仅 anchor="container" 时需要，用于夹取） */
@@ -210,6 +211,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   onMinimize?: () => void;
   /** 吸附边变化（拖到边缘松手 / 取消吸附）。不传则全局浮窗走 updateFloatingPanel。 */
   onEdgeChange?: (edge: EdgeSide | undefined) => void;
+  /** 固定/取消固定（位置与尺寸锁定）。不传则全局浮窗走 updateFloatingPanel。 */
+  onTogglePin?: (pinned: boolean) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
@@ -222,6 +225,16 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   const chrome = resolveChrome(panel.chrome);
   /** 贴边收缩态：悬停才展开。刻意不放持久化 —— 这是瞬时的交互反馈。 */
   const [edgeHovered, setEdgeHovered] = useState(false);
+  /**
+   * 已固定：位置与尺寸都不允许改。
+   * 拖动、缩放、吸附三处的入口全部要挡 —— 只挡一处等于没挡（用户照样能从别的路径挪动）。
+   */
+  const pinned = panel.pinned === true;
+  const togglePin = useCallback(() => {
+    const next = !pinned;
+    if (onTogglePin) onTogglePin(next);
+    else updateFloatingPanel(panel.id, { pinned: next });
+  }, [panel.id, pinned, onTogglePin]);
   /** 切换标题栏：显式写 false（而不是删除对象）—— 用户切走的正是默认的「有标题栏」。 */
   const toggleTitleBar = useCallback(() => {
     const next = { ...(panel.chrome ?? {}), titleBar: !chrome.titleBar };
@@ -247,6 +260,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   // ── 拖拽移动（标题栏，或内容中标记 data-float-drag 的元素）──
 
   const onDragStart = useCallback((e: React.MouseEvent) => {
+    // 固定态：拖动整个不启动（不是拖完再还原 —— 那会有一帧的位移闪动）
+    if (pinned) return;
     e.preventDefault();
     if (anchor === "viewport") bringFloatingToFront(panel.id);
     dragRef.current = {
@@ -304,13 +319,14 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y, anchor, containerSize, onUpdate, onEdgeChange]);
+  }, [panel.id, panel.x, panel.y, anchor, containerSize, onUpdate, onEdgeChange, pinned]);
 
   // ── Resize 把手拖拽 ──
 
   const resizeDirs = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
 
   const onResizeMouseDown = useCallback((e: React.MouseEvent, dir: string) => {
+    if (pinned) return;
     e.preventDefault();
     e.stopPropagation();
     if (anchor === "viewport") bringFloatingToFront(panel.id);
@@ -363,7 +379,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y, panel.width, panel.height, anchor, onUpdate]);
+  }, [panel.id, panel.x, panel.y, panel.width, panel.height, anchor, onUpdate, pinned]);
 
   const cursorMap: Record<string, string> = {
     n: "n-resize", ne: "ne-resize", e: "e-resize", se: "se-resize",
@@ -414,6 +430,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
           else updateFloatingPanel(panel.id, { edge: undefined });
         };
         showCtxMenu(e.clientX, e.clientY, [
+          { label: pinned ? t("floating.unpin") : t("floating.pin"), action: togglePin },
           ...(panel.edge ? [{ label: t("floating.unsnap"), action: unsnap }] : []),
           ...(!chrome.titleBar ? [{ label: t("floating.showTitleBar"), action: toggleTitleBar }] : []),
           { label: t("floating.minimize"), action: () => (onMinimize ? onMinimize() : minimizeFloating(panel.id)) },
@@ -441,13 +458,17 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         // 全都在；还原是瞬时的，不会重新渲染或重新拉数据。
         // 千万不要把这里改成 `return null` —— 那会让状态全丢。
         ...(panel.minimized ? { display: "none" } : null),
+        // 固定态：光标不再暗示「可拖」
+        ...(pinned ? { cursor: "default" } : null),
       }}
       onMouseEnter={() => { if (panel.edge) setEdgeHovered(true); }}
       onMouseLeave={() => { if (panel.edge) setEdgeHovered(false); }}
     >
-      {/* 标题栏 —— 收缩成条时不渲染（条本身只有 10px，放不下按钮） */}
+      {/* 标题栏 —— 收缩成条时不渲染（条本身只有 10px，放不下按钮）。
+          固定态不挂 data-float-drag：拖拽入口从结构上就不存在，
+          而不是靠事件处理器提前 return（少一条可能被改漏的路径）。 */}
       {chrome.titleBar && !stripped && (
-      <div style={FLOATING_TITLE_BAR} data-float-drag>
+      <div style={FLOATING_TITLE_BAR} {...(pinned ? {} : { "data-float-drag": "" })}>
         {/* Dock handle — 拖拽入坞，与标题栏移动分离 */}
         <div
           onMouseDown={(e) => {
@@ -593,6 +614,23 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         >
           –
         </div>
+        {/* 固定 —— 锁定后拖动与缩放全部失效，位置/尺寸不再会误动 */}
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={pinned ? t("floating.unpin") : t("floating.pin")}
+          aria-pressed={pinned}
+          onClick={(e) => { e.stopPropagation(); togglePin(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); togglePin(); } }}
+          style={{
+            ...FLOATING_MIN_BTN,
+            color: pinned ? "var(--accent)" : "var(--fg-muted)",
+            backgroundColor: pinned ? "var(--accent-soft, rgba(0,122,204,0.14))" : "transparent",
+          }}
+          title={pinned ? t("floating.unpin") : t("floating.pin")}
+        >
+          <Pin size={12} />
+        </div>
         {/* 隐藏标题栏 —— 无标题栏形态的入口（右键菜单里有对应的「显示标题栏」） */}
         <div
           role="button"
@@ -671,7 +709,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       </div>
 
       {/* Resize 把手 (8 方向) */}
-      {chrome.resizable && resizeDirs.map((dir) => {
+      {/* 固定态不渲染缩放手柄 —— 留着手柄能拖但拖不动，比没有更让人困惑 */}
+      {chrome.resizable && !pinned && resizeDirs.map((dir) => {
         const isN = dir.includes("n"), isS = dir.includes("s");
         const isE = dir.includes("e"), isW = dir.includes("w");
 
@@ -688,6 +727,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         return (
           <div
             key={dir}
+            data-float-resize={dir}
             style={{
               ...FLOATING_RESIZE_HANDLE,
               ...posStyle,

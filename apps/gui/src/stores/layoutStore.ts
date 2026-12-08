@@ -117,6 +117,7 @@ function serializeTab(tab: TabInstance): any {
       ...(fp.chrome ? { chrome: fp.chrome } : {}),
       ...(fp.minimized === true ? { minimized: true } : {}),
       ...(fp.edge ? { edge: fp.edge } : {}),
+      ...(fp.pinned === true ? { pinned: true } : {}),
       group: serializeNode(fp.group),
     }));
   }
@@ -144,6 +145,7 @@ function serializeFloating(fp: FloatingWindow): any {
     type: "floating", id: fp.id,
     x: fp.x, y: fp.y, width: fp.width, height: fp.height, zIndex: fp.zIndex,
     ...(fp.edge ? { edge: fp.edge } : {}),
+    ...(fp.pinned === true ? { pinned: true } : {}),
     // 缺省不写该字段 —— 保持存量数据的形态，不为传统浮窗平白增加持久化噪音
     ...(fp.chrome ? { chrome: fp.chrome } : {}),
     // 最小化状态要跨重启保留：用户特意收起来的面板，下次打开不该自己蹦出来
@@ -343,6 +345,7 @@ function deserializeTabFloats(data: any): { floats?: TabFloatingWindow[] } {
       ...(fp.minimized === true ? { minimized: true as const } : {}),
       ...(fp.edge === "left" || fp.edge === "right" || fp.edge === "top" || fp.edge === "bottom"
         ? { edge: fp.edge as EdgeSide } : {}),
+      ...(fp.pinned === true ? { pinned: true as const } : {}),
       group,
     });
   }
@@ -427,6 +430,7 @@ function deserializeFloating(data: any): FloatingWindow | null {
     ...(data.minimized === true ? { minimized: true as const } : {}),
     ...(data.edge === "left" || data.edge === "right" || data.edge === "top" || data.edge === "bottom"
       ? { edge: data.edge as EdgeSide } : {}),
+    ...(data.pinned === true ? { pinned: true as const } : {}),
     group,
   };
 }
@@ -646,6 +650,7 @@ export function updateFloatingPanel(id: string, patch: Partial<FloatingWindow>):
   if ("edge" in patch && patch.edge === undefined) delete (fp as any).edge;
   if ("minimized" in patch && patch.minimized !== true) delete (fp as any).minimized;
   if ("chrome" in patch && patch.chrome === undefined) delete (fp as any).chrome;
+  if ("pinned" in patch && patch.pinned !== true) delete (fp as any).pinned;
   notifyFloatingChange();
 }
 
@@ -1978,7 +1983,7 @@ export function addTabFloat(
 /** 改内部浮窗（局部字段）。返回是否找到。 */
 export function updateTabFloat(
   groupId: string, tabId: string, floatId: string,
-  patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex" | "edge">>,
+  patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex" | "edge" | "pinned">>,
 ): boolean {
   let found = false;
   setTree(mapGroup(tree, groupId, (g) => ({
@@ -1995,6 +2000,7 @@ export function updateTabFloat(
           if ("chrome" in patch && patch.chrome === undefined) delete next.chrome;
           if ("minimized" in patch && patch.minimized !== true) delete next.minimized;
           if ("edge" in patch && patch.edge === undefined) delete next.edge;
+          if ("pinned" in patch && patch.pinned !== true) delete next.pinned;
           return next;
         }),
       };

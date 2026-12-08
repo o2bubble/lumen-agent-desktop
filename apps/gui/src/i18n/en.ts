@@ -508,6 +508,8 @@ const en: Locale = {
     taskPrefix: "Task",
   },
   floating: {
+    pin: "Pin position & size",
+    unpin: "Unpin",
     unsnap: "Unsnap from edge",
     hideTitleBar: "Hide title bar",
     showTitleBar: "Show title bar",

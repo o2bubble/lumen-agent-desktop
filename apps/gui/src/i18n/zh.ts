@@ -507,6 +507,8 @@ const zh = {
     taskPrefix: "任务",
   },
   floating: {
+    pin: "固定位置与大小",
+    unpin: "取消固定",
     unsnap: "取消贴边",
     hideTitleBar: "隐藏标题栏",
     showTitleBar: "显示标题栏",

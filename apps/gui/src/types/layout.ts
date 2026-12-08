@@ -134,6 +134,12 @@ export interface FloatingWindow extends WindowGeometry {
    *  的元素（可多个）即为拖拽区，宿主委托处理 —— 没标就拖不动。 */
   chrome?: FloatingChrome;
   /**
+   * 已固定（pin / lock）：位置与尺寸**不允许修改** —— 拖动、缩放、贴边吸附全部禁用。
+   * 用来把一块内容钉在角落当常驻工具（例如终端），避免误拖。
+   * 取消固定的入口：标题栏的图钉按钮，或无标题栏时的右键菜单。
+   */
+  pinned?: boolean;
+  /**
    * 已最小化：窗口从画面上消失，但**组件保持挂载**（只是 `display:none`），
    * 所以 React state / iframe / 滚动位置 / 正在流式写入的内容都还在，
    * 还原时不会重新渲染一遍。
@@ -167,6 +173,8 @@ export interface TabFloatingWindow extends WindowGeometry {
   zIndex: number;
   /** 贴边吸附（同 FloatingWindow.edge，相对所属标签的内容区） */
   edge?: EdgeSide;
+  /** 已固定：位置与尺寸不允许修改（同 FloatingWindow.pinned，相对所属标签的内容区） */
+  pinned?: boolean;
   chrome?: FloatingChrome;
   /** 最小化：只藏不卸（与全局浮窗同一套语义） */
   minimized?: boolean;
