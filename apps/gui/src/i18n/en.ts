@@ -526,6 +526,10 @@ const en: Locale = {
     copyLink: "Copy Link",
   },
   layout: {
+    primaryPanel: "Tab's main panel",
+    primaryActive: "Follow active inner panel",
+    iconInnerSection: "Inner panels",
+    iconBuiltinSection: "All icons",
     tabBarAlways: "Always show tab bar (even with one tab)",
     tabBarAuto: "Back to default (hide bar for one tab)",
     barVertical: "Make tab bar vertical",

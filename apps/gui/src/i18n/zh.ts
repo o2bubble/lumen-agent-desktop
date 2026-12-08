@@ -525,6 +525,10 @@ const zh = {
     copyLink: "复制链接",
   },
   layout: {
+    primaryPanel: "标签主面板",
+    primaryActive: "跟随当前内层面板",
+    iconInnerSection: "内层面板",
+    iconBuiltinSection: "全部图标",
     tabBarAlways: "单标签时也显示标签栏",
     tabBarAuto: "恢复默认（单标签隐藏标签栏）",
     barVertical: "标签栏改为竖排",

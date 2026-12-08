@@ -6,15 +6,17 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
-import { Icons, iconFor } from "../utils/icons";
-import type { IconKey, IconSpec } from "../types/layout";
+import { iconFor } from "../utils/icons";
+import type { IconSpec } from "../types/layout";
 import { layoutMode } from "../stores/layoutMode";
 import { FloatingPanelView } from "./FloatingRenderer";
+import IconPicker, { openIconPicker } from "./IconPicker";
+import { canOverrideIcon } from "./iconChoices";
 import { shouldAcceptTarget, pickInnermostGroup, resolveSourceScope, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
 import { dragCrossScope } from "../stores/dragCrossScope";
 
@@ -1199,65 +1201,6 @@ function TabLayoutBadge() {
 
 // ── 右键菜单构建 ──
 
-/**
- * 「更换图标」子菜单 —— 列出**所有内置图标**给用户挑，而不是逐个循环。
- *
- * 对带内部布局 / 复合子标签的标签，额外在顶部给出「内部面板的图标」快捷项：
- * 用户想要的往往是「用内层某个面板的图标」，从一长串内置键里找太费劲。
- *
- * 两项特殊动作：
- *  - 「跟随自动」：清掉覆盖，回到默认（内部布局跟随活动面板 / 复合取首个子面板）
- *  - 每个内置键一项，勾选当前生效的那个
- */
-export function buildIconPickerItems(groupId: string, tab: TabInstance): ContextMenuItem[] {
-  // 内部面板（带布局 → 布局里的标签；复合 → children）
-  const innerPanels: TabInstance[] = [];
-  if (tab.layout) {
-    const walk = (n: LayoutNode) => {
-      if (n.type === "group") { innerPanels.push(...n.tabs); return; }
-      n.children.forEach(walk);
-    };
-    walk(tab.layout);
-  }
-  if (tab.children?.length) innerPanels.push(...tab.children);
-
-  const pickIcon = (icon: IconSpec | undefined) => () => setTabIconOverride(groupId, tab.id, icon);
-  const current = tab.iconOverride;
-
-  const items: ContextMenuItem[] = [];
-  items.push({
-    label: current ? "↺ " + t("layout.iconFollowAuto") : "✓ " + t("layout.iconFollowAuto"),
-    action: pickIcon(undefined),
-  });
-
-  // 内部面板各一档（去重：同图标只留一条，标签用面板标题）
-  if (innerPanels.length > 0) {
-    items.push({ separator: true });
-    const seen = new Set<string>();
-    for (const p of innerPanels) {
-      const icon = (typeof p.icon === "string" ? p.icon : undefined) ?? getPanel(p.panelId)?.icon;
-      const key = String(icon);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({
-        label: (current === icon ? "✓ " : "") + p.title,
-        action: pickIcon(icon),
-      });
-    }
-  }
-
-  items.push({ separator: true });
-  for (const key of Object.keys(Icons) as IconKey[]) {
-    // 内部面板那一段已经列过的键不重复
-    if (innerPanels.some((p) => (p.icon ?? getPanel(p.panelId)?.icon) === key)) continue;
-    items.push({
-      label: (current === key ? "✓ " : "") + key,
-      action: pickIcon(key),
-    });
-  }
-  return items;
-}
-
 /** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
 export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
   const group = findGroup(getTree(), groupId);
@@ -1313,6 +1256,25 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       }]
     : [];
 
+  /**
+   * 主面板 —— 标签的标题/图标跟谁。
+   *
+   * 用户实测：把「计划」拖进「消息」标签后，标签改名成「计划」，但外层才是主体。
+   * 默认已改成「自己的面板」，这里给到显式选择：自身 / 跟随活动内层 / 指定某个内层。
+   */
+  const titleSourceCandidates = tab.layout ? listTitleSourceCandidates(tab) : [];
+  const primaryPanelItems: ContextMenuItem[] = titleSourceCandidates.length > 1
+    ? [{
+        label: t("layout.primaryPanel"),
+        children: titleSourceCandidates.map((c) => ({
+          label:
+            (c.kind === "self" ? (tab.titleSource ? "  " : "✓ ") : tab.titleSource === c.value ? "✓ " : "  ") +
+            (c.kind === "active" ? t("layout.primaryActive") : c.label),
+          action: () => setTabTitleSource(groupId, tab.id, c.value),
+        })),
+      }]
+    : [];
+
   // 标签栏方向：竖排（activity 图标栏）↔ 横排（传统标签条）。
   // 不写死方向 —— 同一组放在不同位置合适的形态不一样，交给用户选。
   const barVertical = isGroupBarVertical(groupId);
@@ -1341,15 +1303,15 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
 
   return [
     ...layoutMenuItems,
+    ...primaryPanelItems,
     ...floatInsideItem,
     ...collapseItem,
     ...tabStyleItem,
-    // 更换图标 —— 带内部布局的标签也能改（图标默认镜像活动内层面板，
-    // 这里就是覆盖入口；先前列了复合标签与胶囊菜单，漏了这条主路径）
-    {
-      label: t("layout.changeIcon"),
-      children: buildIconPickerItems(groupId, tab),
-    },
+    // 更换图标 —— **只对图标是自动推导的标签出现**（带内部布局 / 复合子面板）。
+    // 单面板标签的图标来自面板定义本身，改它没有意义（用户反馈）。
+    ...(canOverrideIcon(tab)
+      ? [{ label: t("layout.changeIcon"), action: () => openIconPicker(groupId, tab) }]
+      : []),
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1443,9 +1405,9 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
       disabled: (tab.children?.length ?? 0) < 2,
     },
     {
-      // 换成子菜单：列出内层面板图标 + 全部内置图标，比逐个循环好用得多
+      // 网格平铺 + 预览（用户反馈：竖排文字列表不好辨认）
       label: t("layout.changeIcon"),
-      children: buildIconPickerItems(groupId, tab),
+      action: () => openIconPicker(groupId, tab),
     },
     {
       label: t("layout.closeTab"),
@@ -2447,6 +2409,7 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
       )}
       <LayoutNodeView node={tree} probe={__tabLayoutProbe} scope={ROOT_SCOPE} />
       {rootVisual && rootVisual.kind === "root-edge" && <RootEdgeOverlay side={rootVisual.side} />}
+      <IconPicker />
       <button type="button" className="lm-exit" onClick={() => layoutMode.set(false)} data-od-id="lm-exit">
         <Check size={15} /> {t("layout.exitLayout")}
       </button>

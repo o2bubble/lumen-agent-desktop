@@ -137,36 +137,51 @@ describe("buildTabMenu — 在标签内新建布局", () => {
 // 图标选择只加在了「复合标签」菜单和胶囊的「更多」里，漏了普通标签这条主路径
 // （带内部布局的标签走的正是 buildTabMenu）。
 
-describe("buildTabMenu — 更换图标", () => {
-  it("普通标签：菜单里有「更换图标」，且带子菜单", () => {
+describe("buildTabMenu — 更换图标 / 主面板", () => {
+  it("单面板标签**没有**「更换图标」（图标来自面板定义，改了没意义）", () => {
     makeTree([tab("t1", "sessions"), tab("t2", "files")]);
-    const item = findItem(buildTabMenu(GID, tabById("t1")), "更换图标");
-    expect(item).toBeDefined();
-    expect(item!.children?.length).toBeGreaterThan(20);
+    expect(findItem(buildTabMenu(GID, tabById("t1")), "更换图标")).toBeUndefined();
   });
 
-  it("带内部布局的标签：同样有「更换图标」，且包含内层面板快捷项", () => {
+  it("带内部布局的标签有「更换图标」（点开网格选择器，不再是子菜单列表）", () => {
     makeTree([tab("t1", "sessions"), tab("t2", "files")]);
     createTabLayout(GID, "t1", "files");
-    const withLayout = tabById("t1");
-    expect(withLayout.layout).toBeDefined();
-
-    const item = findItem(buildTabMenu(GID, withLayout), "更换图标");
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "更换图标");
     expect(item).toBeDefined();
-    const labels = (item!.children ?? []).filter((c) => !c.separator).map((c) => c.label ?? "");
-    // 第一项是「跟随自动」
-    expect(labels[0]).toContain("跟随自动");
-    // 内层面板的标题也在（快捷项）
-    expect(labels.some((l) => l.includes("文件") || l.includes("会话"))).toBe(true);
+    expect(typeof item!.action).toBe("function");
+    expect(item!.children).toBeUndefined();
   });
 
-  it("选择某项后写进 iconOverride，且镜像不再覆盖它", () => {
+  it("带内部布局的标签有「标签主面板」，默认勾选自身、并列出跟随活动与内层项", () => {
     makeTree([tab("t1", "sessions"), tab("t2", "files")]);
-    const item = findItem(buildTabMenu(GID, tabById("t1")), "更换图标")!;
-    const dbItem = (item.children ?? []).find((c) => !c.separator && (c.label ?? "").includes("database"))!;
-    expect(dbItem).toBeDefined();
-    dbItem.action?.();
-    expect(tabById("t1").iconOverride).toBe("database");
+    createTabLayout(GID, "t1", "files");
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "标签主面板");
+    expect(item).toBeDefined();
+    const labels = (item!.children ?? []).map((c) => c.label ?? "");
+    expect(labels[0]).toContain("✓");                 // 默认 = 自身
+    expect(labels.some((l) => l.includes("跟随当前内层面板"))).toBe(true);
+  });
+
+  it("主面板选「跟随活动内层」后，标题/图标立即跟随内层", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    createTabLayout(GID, "t1", "files");
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "标签主面板")!;
+    const activeItem = (item.children ?? []).find((c) => (c.label ?? "").includes("跟随当前内层面板"))!;
+    activeItem.action?.();
+    expect(tabById("t1").titleSource).toBe("active");
+  });
+
+  it("选择内层标签作为主面板后，标题变成它的面板标题", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    createTabLayout(GID, "t1", "files");
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "标签主面板")!;
+    // 内层项里找「文件」
+    const innerItem = (item.children ?? []).find((c) => !c.label?.includes("跟随") && !c.label?.includes("✓") && (c.label ?? "").includes("文件"))!;
+    expect(innerItem).toBeDefined();
+    innerItem.action?.();
+    const t = tabById("t1");
+    expect(t.titleSource).toBeTruthy();
+    expect(t.title).toContain("文件");
   });
 });
 

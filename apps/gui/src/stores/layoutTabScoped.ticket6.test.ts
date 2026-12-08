@@ -40,6 +40,8 @@ const split = (id: string, children: LayoutNode[]): LayoutNode =>
 function outerTreeTwoTabs(): LayoutNode {
   const layoutTab: TabInstance = {
     ...tab("sk-outer", "tab-A"),
+    // 这些用例验证「跟随活动内层面板」这条**可选项**；默认已改为跟随自身面板
+    titleSource: "active",
     layout: split("inner-split", [
       group("inner-a", [tab("sk-left", "in-a")], "in-a"),
       group("inner-b", [tab("sk-right", "in-b")], "in-b"),
@@ -173,6 +175,7 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
         type: "group", id: "op-g",
         tabs: [{
           id: "tab-A", panelId: "stale", title: "Stale", icon: "files" as const,
+          titleSource: "active",
           layout: split("inner-split", [
             group("inner-a", [tab("sk-left", "in-a")]),
             group("inner-b", [tab("sk-right", "in-b")]),
@@ -254,6 +257,7 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
   it("切换内部活动标签后 title 镜像跟着变（panelId 仍不动）", () => {
     setTree(split("root", [group("op-g", [{
       ...tab("sk-outer", "tab-A"),
+      titleSource: "active",   // 本用例验证「跟随活动内层」可选项
       layout: split("inner-s", [
         group("ga", [tab("sk-left", "x1")]),
         group("gb", [tab("notes", "x2"), tab("sk-right", "x3")], "x2"),
@@ -270,6 +274,7 @@ describe("标题镜像：带 layout 的标签跟随当前活动的内部面板",
   it("运行时切换内部活动标签，外层 title 立刻跟着变（无需重新 refreshAllTitles）", () => {
     setTree(split("root", [group("op-g", [{
       ...tab("sk-outer", "tab-A"),
+      titleSource: "active",   // 本用例验证「跟随活动内层」可选项
       layout: split("inner-s", [
         group("ga", [tab("sk-left", "x1")]),
         group("gb", [tab("notes", "x2"), tab("sk-right", "x3")], "x2"),

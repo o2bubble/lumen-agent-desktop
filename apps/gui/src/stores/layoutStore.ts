@@ -107,6 +107,8 @@ function serializeTab(tab: TabInstance): any {
   if (tab.viewId) out.viewId = tab.viewId;
   if (tab.activeChildId) out.activeChildId = tab.activeChildId;
   if (tab.iconOverride) out.iconOverride = tab.iconOverride;
+  // 缺省 = 跟随自身面板；只有显式选了别的来源才写
+  if (tab.titleSource) out.titleSource = tab.titleSource;
   if (tab.children) out.children = tab.children.map(serializeTab);
   // 标签自带布局（与 children 互斥，见 deserializeTab）
   if (tab.layout && !tab.children?.length) out.layout = serializeNode(tab.layout);
@@ -318,6 +320,7 @@ function deserializeTab(data: any): TabInstance {
     // 与上面的 icon 同一条规则：只认字符串（内置键或 `svg:`），
     // 非法值丢弃 —— 让镜像回到自动跟随，而不是卡在一个渲染不出来的图标上
     ...(typeof data.iconOverride === "string" ? { iconOverride: data.iconOverride as IconSpec } : {}),
+    ...(typeof data.titleSource === "string" && data.titleSource ? { titleSource: data.titleSource } : {}),
     title: data.title,
     ...(iconKey ? { icon: iconKey } : {}),
     ...(children ? { children } : {}),
@@ -502,12 +505,46 @@ function panelMetaOf(tab: TabInstance): { panelId: string; title: string; icon?:
  *
  * `guessActiveInnerTab` 是启发式（见其注释）；这里只用它取标题与图标，精度要求低。
  */
+/**
+ * 带内部布局的标签，标题/图标该取谁的。
+ *
+ * **默认取标签自己的面板**（`titleSource` 缺省）。用户实测：把「计划」拖进
+ * 「消息」标签的布局里，标签立刻改名成「计划」—— 但用户认的是「我打开的
+ * 那个标签」，外层才是主体，内层只是它的内容之一。
+ *
+ * 想跟随内层就显式选：`"active"`（当前活动的内层面板）或某个内层标签 id。
+ */
 function mirrorInnerMeta(tab: TabInstance): { title: string; icon?: IconSpec } {
-  const active = tab.layout ? guessActiveInnerTab(tab.layout) : null;
-  if (!active) return { title: tab.title, icon: tab.icon };
-  const m = panelMetaOf(active);
-  // 用户手动指定过图标就以它为准 —— 镜像只负责「没指定时跟随内层活动面板」
-  return { title: m.title, icon: tab.iconOverride ?? m.icon };
+  const src = tab.titleSource;
+  let picked: TabInstance | null = null;
+  if (src === "active") {
+    picked = tab.layout ? guessActiveInnerTab(tab.layout) : null;
+  } else if (src) {
+    picked = tab.layout ? findInnerTabById(tab.layout, src) : null;
+  }
+  if (picked) {
+    const m = panelMetaOf(picked);
+    return { title: m.title, icon: tab.iconOverride ?? m.icon };
+  }
+  // 缺省 / 指定的内层标签已不存在 → 回到「自己的面板」
+  const def = getPanel(tab.panelId);
+  return {
+    title: def?.title ?? tab.title,
+    icon: tab.iconOverride ?? def?.icon ?? tab.icon,
+  };
+}
+
+/** 在内部布局里按 id 找标签（含复合子标签的第一层）。 */
+function findInnerTabById(node: LayoutNode | undefined, tabId: string): TabInstance | null {
+  if (!node) return null;
+  if (node.type === "group") {
+    return node.tabs.find((t) => t.id === tabId) ?? null;
+  }
+  for (const c of node.children) {
+    const f = findInnerTabById(c, tabId);
+    if (f) return f;
+  }
+  return null;
 }
 
 /** Walk the layout tree and restore titles from panel registry (persisted titles are stale after i18n/code updates) */
@@ -1556,6 +1593,60 @@ export function setGroupTabStyle(groupId: string, style: "activity" | undefined)
     void _drop;
     return style ? { ...rest, tabStyle: style } : rest;
   }));
+}
+
+/**
+ * 设置标签标题/图标的来源。
+ *
+ * `undefined` = 回到默认（本标签自己的面板）；`"active"` = 跟随当前活动内层面板；
+ * 其它 = 固定跟随某个内层标签。
+ */
+export function setTabTitleSource(groupId: string, tabId: string, source: string | undefined) {
+  setTree(mapGroup(tree, groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      const { titleSource: _drop, ...rest } = t;
+      void _drop;
+      const next: TabInstance = source ? { ...rest, titleSource: source } : rest;
+      // 立即反映到标题/图标（与 iconOverride 同理：别等下次刷新）
+      if (!t.layout) return next;
+      const m = mirrorInnerMeta(next);
+      return { ...next, title: m.title, icon: m.icon };
+    }),
+  })));
+}
+
+/**
+ * 列出「主面板」候选 —— 供右键菜单展示。
+ *
+ * 第一项是标签自己的面板（默认），随后是「跟随当前内层面板」与各内层标签。
+ */
+export function listTitleSourceCandidates(tab: TabInstance): {
+  value: string | undefined;
+  label: string;
+  kind: "self" | "active" | "inner";
+}[] {
+  const def = getPanel(tab.panelId);
+  const out: { value: string | undefined; label: string; kind: "self" | "active" | "inner" }[] = [
+    { value: undefined, label: def?.title ?? tab.title, kind: "self" },
+  ];
+  if (!tab.layout) return out;
+
+  out.push({ value: "active", label: "active", kind: "active" });
+  const walk = (n: LayoutNode) => {
+    if (n.type === "group") {
+      for (const t of n.tabs) {
+        // 与外层同面板的那份跳过（它就是「自身」）
+        const same = t.panelId === tab.panelId;
+        if (!same) out.push({ value: t.id, label: getPanel(t.panelId)?.title ?? t.title, kind: "inner" });
+      }
+      return;
+    }
+    n.children.forEach(walk);
+  };
+  walk(tab.layout);
+  return out;
 }
 
 /**

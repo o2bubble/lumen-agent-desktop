@@ -10,7 +10,8 @@
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, buildIconPickerItems } from "./LayoutRenderer";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
+import { collectIconChoices, canOverrideIcon } from "./iconChoices";
 import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
@@ -25,7 +26,7 @@ const mk = (id: string) => ({
 });
 
 beforeAll(() => {
-  for (const p of ["sk-a", "sk-b"]) registerPanel(mk(p));
+  for (const p of ["sk-a", "sk-b", "sk-host"]) registerPanel(mk(p));
 });
 
 beforeEach(() => {
@@ -457,11 +458,23 @@ describe("图标覆盖（iconOverride）", () => {
     ] },
   });
 
-  it("默认：图标镜像当前活动的内层面板", () => {
+  it("默认：标题/图标取**标签自己的面板**（不是内层活动面板）", () => {
+    // 用户实测：把「计划」拖进「消息」标签后，标签改名成「计划」——
+    // 外层才是主体，内层只是内容之一。
     const { tree } = outerTree([hostWithLayout()], "host-i");
     setTree(tree);
     refreshAllTitles();
-    expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("default");
+    const t = findGroup(getTree(), "outer-g")!.tabs[0];
+    expect(t.title).toBe("sk-host");   // 自身面板（注册表里的 title）
+    expect(t.icon).toBe("default");    // 自身面板的图标
+  });
+
+  it("显式 titleSource=active 时才跟随内层活动面板", () => {
+    const { tree } = outerTree([hostWithLayout({ titleSource: "active" })], "host-i");
+    setTree(tree);
+    refreshAllTitles();
+    // 启发性判据取右侧组（sk-b）的活动标签
+    expect(findGroup(getTree(), "outer-g")!.tabs[0].title).toBe("sk-b");
   });
 
   it("设了 iconOverride：镜像不再覆盖它", () => {
@@ -490,8 +503,29 @@ describe("图标覆盖（iconOverride）", () => {
     setTabIconOverride("outer-g", "host-i", undefined);
     const t = findGroup(getTree(), "outer-g")!.tabs[0];
     expect("iconOverride" in t).toBe(false);
-    // 镜像取内层活动面板的图标（测试夹具里内层面板 icon 是 default）
+    // 缺省来源是**自身面板**（sk-host，注册表里 icon=default）
     expect(t.icon).toBe("default");
+  });
+
+  it("titleSource 随标签持久化；缺省（自身）不写字段", () => {
+    const inner: TabInstance = { id: "i1", panelId: "sk-a", title: "a", icon: "default" };
+    const host: TabInstance = {
+      ...tab("sk-host", "host-src"), titleSource: "active",
+      layout: { type: "group", id: "ig", activeTabId: "i1", tabs: [inner] },
+    };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100],
+      children: [{ type: "group", id: "g", tabs: [host], activeTabId: "host-src" }] });
+
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].tabs[0].titleSource).toBe("active");
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].tabs[0].titleSource).toBe("active");
+
+    // 缺省不写 —— 不增加持久化噪音
+    const plain: TabInstance = { ...tab("sk-a", "plain"), layout: { type: "group", id: "ig2", activeTabId: "p1", tabs: [{ id: "p1", panelId: "sk-b", title: "b" }] } };
+    setTree({ type: "split", id: "root2", direction: "vertical", sizes: [100],
+      children: [{ type: "group", id: "g2", tabs: [plain], activeTabId: "plain" }] });
+    expect("titleSource" in (serializeLayout() as any).tree.children[0].tabs[0]).toBe(false);
   });
 
   it("清除覆盖后回到自动", () => {
@@ -781,9 +815,8 @@ describe("布局模式下单标签组的标签栏", () => {
   });
 });
 
-describe("图标选择菜单（buildIconPickerItems）", () => {
-  // 两个内层面板用**不同图标** —— 同图标会按图标去重（这是刻意行为：
-  // 同图标没必要列两条），用默认图标测不出「内层面板快捷项」这一档
+describe("图标候选集（collectIconChoices）—— 网格选择器的数据源", () => {
+  // 两个内层面板用**不同图标** —— 同图标会按图标去重（刻意行为）
   const host: TabInstance = {
     id: "h", panelId: "sk-host", title: "host",
     layout: { type: "split", id: "i", direction: "horizontal", sizes: [50, 50], children: [
@@ -792,33 +825,36 @@ describe("图标选择菜单（buildIconPickerItems）", () => {
     ] },
   };
 
-  it("第一项是「跟随自动」，且列出全部内置图标", () => {
-    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100],
-      children: [{ type: "group", id: "g", tabs: [host], activeTabId: "h" }] });
-    const items = buildIconPickerItems("g", host);
-    expect(items[0].label).toContain("跟随自动");
-    // 内置图标数 = Icons 的键数（减去被内层面板段吸收的）+ 分隔符 + 跟随项
-    const labels = items.filter((i) => !i.separator).map((i) => i.label!);
-    expect(labels.length).toBeGreaterThan(20);
-    expect(labels.some((l) => l.includes("database"))).toBe(true);
-    expect(labels.some((l) => l.includes("gitBranch"))).toBe(true);
+  it("能变图标的只有带布局/复合的标签", () => {
+    expect(canOverrideIcon(host)).toBe(true);
+    expect(canOverrideIcon({ id: "x", panelId: "sk-a", title: "a" })).toBe(false);
+    expect(canOverrideIcon({ id: "c", panelId: "", title: "c", children: [tab("sk-a", "c1")] })).toBe(true);
   });
 
-  it("带内部布局时，顶部给出内层面板快捷项（按面板标题）", () => {
-    const items = buildIconPickerItems("g", host);
-    const labels = items.filter((i) => !i.separator).map((i) => i.label!);
-    expect(labels.some((l) => l.includes("面板甲"))).toBe(true);
-    expect(labels.some((l) => l.includes("面板乙"))).toBe(true);
-    // 已在内层面板段用过的图标键，不再在后面的内置列表里重复出现
-    // （内层项显示的是面板标题「面板甲」，所以裸键名 "files" 应该一条都没有）
-    expect(labels.filter((l) => l.replace("✓ ", "") === "files")).toHaveLength(0);
-    expect(labels.filter((l) => l.replace("✓ ", "") === "terminal")).toHaveLength(0);
+  it("内置图标段包含全部图标（含 database / gitBranch）", () => {
+    const c = collectIconChoices(host);
+    expect(c.builtin.length).toBeGreaterThan(20);
+    const labels = c.builtin.map((x) => x.label);
+    expect(labels).toContain("database");
+    expect(labels).toContain("gitBranch");
   });
 
-  it("已设置的覆盖值带勾选标记", () => {
-    const withOvr: TabInstance = { ...host, iconOverride: "database" };
-    const items = buildIconPickerItems("g", withOvr);
-    const db = items.find((i) => !i.separator && i.label!.includes("database"));
-    expect(db?.label).toContain("✓");
+  it("内层面板段按面板标题列出，且用过的图标键不重复出现在内置段", () => {
+    const c = collectIconChoices(host);
+    // 面板标题以 registry 为准（生产里是 i18n 后的标题；测试夹具里 title=id）
+    expect(c.inner.map((x) => x.label)).toEqual(["sk-a", "sk-b"]);
+    const builtinLabels = c.builtin.map((x) => x.label);
+    expect(builtinLabels).not.toContain("files");
+    expect(builtinLabels).not.toContain("terminal");
+  });
+
+  it("与外层同面板的那份不算「内层面板」", () => {
+    const t2: TabInstance = {
+      ...host,
+      layout: { type: "group", id: "ig", activeTabId: "self-copy", tabs: [
+        { id: "self-copy", panelId: "sk-host", title: "自身副本", icon: "default" },
+      ] },
+    };
+    expect(collectIconChoices(t2).inner).toHaveLength(0);
   });
 });
