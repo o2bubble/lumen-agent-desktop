@@ -137,6 +137,7 @@ function serializeNode(node: LayoutNode): any {
     activeTabId: node.activeTabId,
     ...(node.tabStyle ? { tabStyle: node.tabStyle } : {}),
     ...(node.visibility ? { visibility: node.visibility } : {}),
+    ...(node.alwaysShowTabBar === true ? { alwaysShowTabBar: true } : {}),
   };
 }
 
@@ -414,6 +415,8 @@ function deserializeNode(data: any): LayoutNode {
     activeTabId: data.activeTabId,
     ...(data.tabStyle ? { tabStyle: data.tabStyle } : {}),
     ...(data.visibility ? { visibility: data.visibility } : {}),
+    // 只认严格的 true —— 旧数据没有该字段，垃圾值不该改变默认的省空间行为
+    ...(data.alwaysShowTabBar === true ? { alwaysShowTabBar: true as const } : {}),
   };
 }
 
@@ -1530,6 +1533,39 @@ export function setTabIcon(groupId: string, tabId: string, icon: IconSpec) {
       tabs: g.tabs.map((t) => (t.id === tabId ? { ...t, icon } : t)),
     }))
   );
+}
+
+/**
+ * 改一个组的标签栏形态。
+ *
+ * `"activity"` = 竖排图标栏（像左侧边栏），`undefined` = 传统横排标签条。
+ * 交给用户选而不写死方向：同样的组放在不同位置，合适的形态不一样
+ * （竖栏配竖条、横栏配横条只是默认直觉，用户可能想反过来）。
+ *
+ * 刻意只暴露这两档：`activity-right` / `activity-bottom` 是给锚点组（左/右/底）
+ * 用的固定变体，不属于用户日常要切的形态。
+ */
+export function setGroupTabStyle(groupId: string, style: "activity" | undefined) {
+  setTree(mapGroup(tree, groupId, (g) => {
+    const { tabStyle: _drop, ...rest } = g;
+    void _drop;
+    return style ? { ...rest, tabStyle: style } : rest;
+  }));
+}
+
+/** 切换「单标签也显示标签栏」。false 时把字段删掉（与从未设过等价）。 */
+export function setGroupAlwaysShowTabBar(groupId: string, on: boolean) {
+  setTree(mapGroup(tree, groupId, (g) => {
+    const { alwaysShowTabBar: _drop, ...rest } = g;
+    void _drop;
+    return on ? { ...rest, alwaysShowTabBar: true } : rest;
+  }));
+}
+
+/** 该组的标签栏当前是不是竖排（activity 系的任意变体）。 */
+export function isGroupBarVertical(groupId: string): boolean {
+  const style = findGroup(tree, groupId)?.tabStyle;
+  return style === "activity" || style === "activity-right" || style === "activity-bottom";
 }
 
 /** 调整复合子 tab 在父 tab 内的顺序 */

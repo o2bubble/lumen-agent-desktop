@@ -63,6 +63,14 @@ export interface TabGroup {
   tabStyle?: TabStyle;
   /** 可见状态: expanded=完整, collapsed=仅图标栏(activity), hidden=隐藏 */
   visibility?: Visibility;
+  /**
+   * 只有一个标签时**也显示**标签栏。
+   *
+   * 默认行为是「单标签省空间、把标签栏藏起来」。用户可以在布局编辑模式里
+   * 把它打开，让某个组始终露出标签栏（例如想一眼看到当前是什么面板）。
+   * 缺省 = false（保持原有省空间行为）。
+   */
+  alwaysShowTabBar?: boolean;
 }
 
 /** 悬浮面板外壳配置 — 缺省即传统浮窗（带标题栏、不透明、可缩放）。

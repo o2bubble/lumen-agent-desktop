@@ -526,6 +526,10 @@ const en: Locale = {
     copyLink: "Copy Link",
   },
   layout: {
+    tabBarAlways: "Always show tab bar (even with one tab)",
+    tabBarAuto: "Back to default (hide bar for one tab)",
+    barVertical: "Make tab bar vertical",
+    barHorizontal: "Make tab bar horizontal",
     collapseGroup: "Collapse this group (icons only)",
     expandGroup: "Expand this group",
     hide: "Hide",

@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
 import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
-import { resetLayout, setTree, setActiveTab } from "../stores/layoutStore";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, serializeLayout, deserializeLayout } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -371,6 +371,139 @@ describe("组折叠（收成图标条）—— 沿父 split 的方向收", () =>
     const html = render();
     expect(html).not.toContain("CONTENT_SK-A");   // 折叠组的内容不该渲染
     expect(html).toContain("CONTENT_SK-B");       // 兄弟组照常
+  });
+});
+
+describe("activity 组折叠 —— 方向也要跟父 split", () => {
+  const actCollapsed = (): TabGroup => ({
+    type: "group", id: "act-c", tabStyle: "activity", visibility: "collapsed",
+    tabs: [tab("sk-a", "a1"), tab("sk-b", "a2")], activeTabId: "a1",
+  });
+
+  it("父级 vertical（上下堆叠）→ 收成横条（曾硬编码成竖条：48×90 而非满宽×35）", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+      children: [actCollapsed(), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain("height:35px");
+    expect(m![1]).toContain("width:100%");
+  });
+
+  it("父级 horizontal（左右并排）→ 仍收成竖条", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [actCollapsed(), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
+    expect(m![1]).toContain("width:48px");
+  });
+});
+
+describe("标签栏方向切换（setGroupTabStyle）", () => {
+  it("默认（无 tabStyle）→ 横排；切到 activity → 竖排；再切回 → 横排", () => {
+    const g: TabGroup = { type: "group", id: "sw", tabs: [tab("sk-a", "a")], activeTabId: "a" };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
+
+    expect(isGroupBarVertical("sw")).toBe(false);
+    setGroupTabStyle("sw", "activity");
+    expect(isGroupBarVertical("sw")).toBe(true);
+    expect(findGroup(getTree(), "sw")!.tabStyle).toBe("activity");
+
+    setGroupTabStyle("sw", undefined);
+    expect(isGroupBarVertical("sw")).toBe(false);
+    // 切回默认要把字段**删掉**（不是留 undefined 键）——与「从未设过」等价
+    expect("tabStyle" in findGroup(getTree(), "sw")!).toBe(false);
+  });
+
+  it("activity-bottom 也算竖排系（菜单据此显示正确的切换文案）", () => {
+    const g: TabGroup = { type: "group", id: "ab", tabStyle: "activity-bottom", tabs: [tab("sk-a", "a")], activeTabId: "a" };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
+    expect(isGroupBarVertical("ab")).toBe(true);
+  });
+
+  it("切到竖排后渲染出图标栏（两个标签才会显示 —— 单个标签在非布局模式下省空间）", () => {
+    const g: TabGroup = { type: "group", id: "sw2", tabs: [tab("sk-a", "a"), tab("sk-b", "b")], activeTabId: "a" };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
+    setGroupTabStyle("sw2", "activity");
+    expect(render()).toContain('data-tab-strip="true"');
+  });
+});
+
+describe("单标签是否显示标签栏（用户可控）", () => {
+  const single = (extra: Record<string, unknown> = {}): TabGroup => ({
+    type: "group", id: "one", tabs: [tab("sk-a", "a")], activeTabId: "a", ...extra,
+  });
+  const wrap = (g: TabGroup): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
+
+  it("默认（非布局模式）：单标签不显示标签栏", () => {
+    layoutMode.set(false);
+    setTree(wrap(single()));
+    expect(render()).not.toContain('data-tab-strip="true"');
+  });
+
+  it("alwaysShowTabBar = true：单标签也显示标签栏", () => {
+    layoutMode.set(false);
+    setTree(wrap(single({ alwaysShowTabBar: true })));
+    expect(render()).toContain('data-tab-strip="true"');
+  });
+
+  it("activity 风格同样受控：默认不显示、打开后显示图标栏", () => {
+    layoutMode.set(false);
+    setTree(wrap(single({ tabStyle: "activity" })));
+    expect(render()).not.toContain('data-tab-strip="true"');
+    setTree(wrap(single({ tabStyle: "activity", alwaysShowTabBar: true })));
+    expect(render()).toContain('data-tab-strip="true"');
+  });
+
+  it("开关持久化：序列化 → 反序列化后保留；关闭时字段被删掉", () => {
+    setTree(wrap(single()));
+    setGroupAlwaysShowTabBar("one", true);
+    expect(findGroup(getTree(), "one")!.alwaysShowTabBar).toBe(true);
+
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].alwaysShowTabBar).toBe(true);
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].alwaysShowTabBar).toBe(true);
+
+    setGroupAlwaysShowTabBar("one", false);
+    expect("alwaysShowTabBar" in findGroup(getTree(), "one")!).toBe(false);
+  });
+
+  it("内部布局里的组同样保留该字段（那条路径走 serializeNode，与主树不同）", () => {
+    // serializeLayout 的 tree 直接返回活对象（只过滤临时面板），主树字段天然在；
+    // 但 tab.layout 内部要经过 serializeNode，是另一条路径，必须单独锁。
+    const inner: TabGroup = { type: "group", id: "inner-g", tabs: [tab("sk-b", "i1")], activeTabId: "i1", alwaysShowTabBar: true };
+    const host: TabInstance = { ...tab("sk-a", "host"), layout: inner };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100],
+      children: [{ type: "group", id: "outer", tabs: [host], activeTabId: "host" }] });
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].tabs[0].layout.alwaysShowTabBar).toBe(true);
+
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    const backInner = (back.tree as any).children[0].tabs[0].layout;
+    expect(backInner.alwaysShowTabBar).toBe(true);
+  });
+
+  it("没有开启的组不写出该字段（不增加持久化噪音）", () => {
+    setTree(wrap(single()));
+    const saved: any = serializeLayout();
+    expect("alwaysShowTabBar" in saved.tree.children[0]).toBe(false);
+  });
+
+  it("垃圾值（非 true）不会打开该开关", () => {
+    const bad = {
+      version: 2,
+      tree: { type: "group", id: "g", activeTabId: "a", alwaysShowTabBar: "yes",
+        tabs: [{ id: "a", panelId: "sk-a", title: "a" }] },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    expect("alwaysShowTabBar" in (back.tree as any)).toBe(false);
   });
 });
 

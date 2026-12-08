@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -351,22 +351,32 @@ export function findActivityGroup(node: LayoutNode): TabGroupType | null {
 /** 折叠的包装列 — 整列收成 activity 图标条。
  *  内部切割产生的包装 split 自身折叠时, 只渲染内部 activity 组的图标栏
  *  (48px 宽/35px 高), 内容不渲染 → 上层按 collapsed 回收宽度/高度。 */
-function CollapsedColumnBar({ split, scope }: { split: SplitNode; scope: DragScope }) {
+function CollapsedColumnBar({ split, scope, parentDir }: {
+  split: SplitNode; scope: DragScope;
+  /** 父 split 的方向 —— 折叠成条时沿哪个轴收（同普通组/activity 组） */
+  parentDir?: "horizontal" | "vertical";
+}) {
+  // 父级上下堆叠 → 收成横条；否则竖条（左右并排时占的是一列，收窄才对）
+  const horizontal = parentDir === "vertical";
   const activity = findActivityGroup(split);
   if (!activity) {
     // 包装层内没有 activity 组(非常规布局) → 渲染占位条, 保证仍有可见抓手
-    return <div style={{ width: 48, flexShrink: 0, backgroundColor: "var(--bg-hover)", borderRight: "1px solid var(--border-medium)" }} />;
+    return horizontal
+      ? <div style={{ width: "100%", height: 35, flexShrink: 0, backgroundColor: "var(--bg-hover)", borderBottom: "1px solid var(--border-medium)" }} />
+      : <div style={{ width: 48, height: "100%", flexShrink: 0, backgroundColor: "var(--bg-hover)", borderRight: "1px solid var(--border-medium)" }} />;
   }
-  const bar: React.CSSProperties = {
-    width: 48, flexDirection: "column",
-    borderRight: "1px solid var(--border-medium)",
-  };
-  const indicator: React.CSSProperties = { left: 0, top: 6, bottom: 6, width: 2 };
+  const bar: React.CSSProperties = horizontal
+    ? { width: "100%", height: 35, flexDirection: "row", borderBottom: "1px solid var(--border-medium)" }
+    : { width: 48, flexDirection: "column", borderRight: "1px solid var(--border-medium)" };
+  const indicator: React.CSSProperties = horizontal
+    ? { top: 0, left: 6, right: 6, height: 2 }
+    : { left: 0, top: 6, bottom: 6, width: 2 };
   return (
-    <div style={{ display: "flex", flexDirection: "row", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: horizontal ? "column" : "row", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
       <IconOverflowBar node={activity}
         barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...bar } as React.CSSProperties}
-        indicator={indicator} isActivityBottom={false}
+        indicator={indicator} isActivityBottom={horizontal}
+        collapsed
         dropIsReorder={false} scope={scope} />
     </div>
   );
@@ -450,7 +460,7 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
               {/* 折叠的包装列(内部切割产生): 整列收成 activity 图标条 —— 不能
                   落到 LayoutNodeView(它会按正常 split 铺开, 宽度收不回来)。 */}
               {collapsed && child.type === "split" ? (
-                <CollapsedColumnBar split={child} scope={scope} />
+                <CollapsedColumnBar split={child} scope={scope} parentDir={node.direction} />
               ) : (
                 <LayoutNodeView node={child} probe={probe} scope={scope} dir={node.direction} />
               )}
@@ -1214,6 +1224,22 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       }]
     : [];
 
+  // 标签栏方向：竖排（activity 图标栏）↔ 横排（传统标签条）。
+  // 不写死方向 —— 同一组放在不同位置合适的形态不一样，交给用户选。
+  const barVertical = isGroupBarVertical(groupId);
+  const alwaysBar = group?.alwaysShowTabBar === true;
+  const tabStyleItem: ContextMenuItem[] = [
+    {
+      label: barVertical ? t("layout.barHorizontal") : t("layout.barVertical"),
+      action: () => setGroupTabStyle(groupId, barVertical ? undefined : "activity"),
+    },
+    {
+      // 默认行为是「单标签省空间、藏起标签栏」；这里让用户按组覆盖它。
+      label: alwaysBar ? t("layout.tabBarAuto") : t("layout.tabBarAlways"),
+      action: () => setGroupAlwaysShowTabBar(groupId, !alwaysBar),
+    },
+  ];
+
   // 折叠/展开：与标签条上的按钮同一个动作。只对有父 split 的组提供 —— 根组折叠
   // 没有兄弟可让空间（见标签条按钮处的注释）。
   const parentSplit = findParentSplit(getTree(), groupId);
@@ -1228,6 +1254,7 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
     ...layoutMenuItems,
     ...floatInsideItem,
     ...collapseItem,
+    ...tabStyleItem,
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1657,6 +1684,8 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
         position: "relative",
       }}
     >
+      {/* 内部布局根是 split 时，其 children 由 SplitView 用 node.direction 传下去，
+          折叠方向自然正确；根是单个 group 时没有父级可参考，按竖条处理。 */}
       <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
       {/* 标签内部浮窗：覆盖在内部布局之上，坐标相对本容器，超出部分被裁掉 */}
       {tab.floats?.map((fp) => (
@@ -1807,13 +1836,24 @@ function TabGroupView({ node, probe, scope, dir }: {
     const collapsed = (node.visibility || "expanded") === "collapsed";
     // 布局模式下即使是单标签也露出图标栏 —— 否则没有标签可右键，
     // 「在标签内新建布局」等操作就没有入口（用户实测反馈）。
-    const showIconBar = collapsed || node.tabs.length > 1 || dragState.active || layoutMode.enabled;
+    const showIconBar = collapsed || node.tabs.length > 1 || dragState.active
+      || layoutMode.enabled || node.alwaysShowTabBar === true;
 
-    const iconBar: React.CSSProperties = isActivityBottom
+    /**
+     * 折叠成条时沿哪个轴收 —— **跟随父 split**，与普通组同一套规则。
+     *
+     * 之前这里只有 `isActivityBottom` 一个开关：竖排 activity 组不管放在左右并排
+     * 还是上下堆叠里，折叠后都是 48px 竖条。放在上下堆叠里就成了「往左右折叠」——
+     * 宽度从满宽缩到 48，而高度仍占着半屏（用户实测）。
+     * 显式配置的 activity-bottom 本来就是横条，不受影响。
+     */
+    const stripHorizontal = isActivityBottom || (collapsed && dir === "vertical");
+
+    const iconBar: React.CSSProperties = stripHorizontal
       ? { width: "100%", height: 35, flexDirection: "row", borderRight: "none", borderBottom: "1px solid var(--border-medium)" }
       : { width: 48, flexDirection: "column", borderRight: isActivityRight ? "none" : "1px solid var(--border-medium)", borderLeft: isActivityRight ? "1px solid var(--border-medium)" : "none" };
 
-    const indicator: React.CSSProperties = isActivityBottom
+    const indicator: React.CSSProperties = stripHorizontal
       ? { top: 0, left: 6, right: 6, height: 2 }
       : isActivityRight
         ? { right: 0, top: 6, bottom: 6, width: 2 }
@@ -1826,12 +1866,12 @@ function TabGroupView({ node, probe, scope, dir }: {
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
         style={{
           display: "flex",
-          flexDirection: isActivityBottom ? "column" : "row",
+          flexDirection: stripHorizontal ? "column" : "row",
           flex: collapsed ? undefined : 1,
           ...(collapsed
-            ? isActivityBottom
-              ? { height: 35, flexShrink: 0 }
-              : { width: 48, flexShrink: 0 }
+            ? stripHorizontal
+              ? { height: 35, flexShrink: 0, width: "100%" }
+              : { width: 48, flexShrink: 0, height: "100%" }
             : { minWidth: 0, minHeight: 0 }),
           position: "relative",
           ...hintBorder("left"), ...hintBorder("right"),
@@ -1842,7 +1882,8 @@ function TabGroupView({ node, probe, scope, dir }: {
           <div data-tab-strip="true" style={{ display: "contents" }}>
           <IconOverflowBar node={node}
             barStyle={{ ...ICON_BAR_BASE, backgroundColor: iconBarHighlight ?? "var(--bg-hover)", ...iconBar }}
-            indicator={indicator} isActivityBottom={isActivityBottom}
+            indicator={indicator} isActivityBottom={stripHorizontal}
+            collapsed={collapsed}
             iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
           </div>
         )}
@@ -1978,7 +2019,8 @@ function TabGroupView({ node, probe, scope, dir }: {
   }
 
   // 同上：布局模式下单标签也显示标签栏，让右键菜单（新建内部布局等）可达。
-  const showTabBar = node.tabs.length > 1 || dragState.active || layoutMode.enabled;
+  const showTabBar = node.tabs.length > 1 || dragState.active
+    || layoutMode.enabled || node.alwaysShowTabBar === true;
 
   return (
     <div
