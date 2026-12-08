@@ -3,7 +3,7 @@
 // 预览环境没有 DOM，跳过 ContextMenu 的渲染细节，只测菜单数据。
 
 import { beforeEach, describe, it, expect } from "vitest";
-import { buildTabMenu } from "./LayoutRenderer";
+import { buildTabMenu, buildChipMoreMenu } from "./LayoutRenderer";
 import {
   resetLayout, setTree, findGroup, getTree,
   createTabLayout, closeGroup, isTabInsideLayout,
@@ -167,5 +167,26 @@ describe("buildTabMenu — 更换图标", () => {
     expect(dbItem).toBeDefined();
     dbItem.action?.();
     expect(tabById("t1").iconOverride).toBe("database");
+  });
+});
+
+// ── 胶囊「更多」菜单：不该有「更换图标」 ──
+//
+// 用户实测问「布局还需要图标么？」—— 胶囊是组级操作，图标是标签级概念。
+// 放进来时：多标签组改的是「当前活动标签」（不知道改谁）、空组时没有对象。
+
+describe("buildChipMoreMenu — 只放组级/容器级动作", () => {
+  it("不含「更换图标」", () => {
+    const items = buildChipMoreMenu({ groupId: GID, dragTab: tab("t1", "sessions"), isPinned: false });
+    expect(items.some((i) => (i.label ?? "").includes("更换图标"))).toBe(false);
+  });
+
+  it("保留新窗口打开 / 关闭标签，并在无标签时禁用", () => {
+    const withTab = buildChipMoreMenu({ groupId: GID, dragTab: tab("t1", "sessions"), isPinned: false });
+    expect(withTab).toHaveLength(2);
+    expect(withTab.every((i) => i.disabled === false)).toBe(true);
+
+    const empty = buildChipMoreMenu({ groupId: GID, dragTab: undefined, isPinned: false });
+    expect(empty.every((i) => i.disabled === true)).toBe(true);
   });
 });

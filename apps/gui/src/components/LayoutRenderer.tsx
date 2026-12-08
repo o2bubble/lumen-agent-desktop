@@ -1373,6 +1373,35 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   ];
 }
 
+/**
+ * 布局操作胶囊的「更多」菜单 —— **只放组级/标签容器级动作**。
+ *
+ * 刻意**不含「更换图标」**：胶囊是组级操作（拖动/分割/浮动/关闭组/折叠），
+ * 图标是标签级概念。放进来的话有两处说不通 ——
+ *  · 组里多个标签时它改的是「当前活动标签」，用户不知道改的是谁；
+ *  · 空组时它根本没有作用对象（用户实测直接问「布局还需要图标么？」）。
+ * 换图标的入口在标签自己的右键菜单（buildTabMenu / buildCompoundGroupMenu）。
+ */
+export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
+  groupId: string;
+  dragTab: TabInstance | undefined;
+  isPinned: boolean;
+  singleTab?: TabInstance;
+}): ContextMenuItem[] {
+  return [
+    {
+      label: t("layout.openInNewWindow"),
+      action: () => { if (dragTab) { removeTab(groupId, dragTab.id); createTauriWindowFromTab(dragTab); } },
+      disabled: !dragTab,
+    },
+    {
+      label: t("layout.closeTab"),
+      action: () => { if (dragTab) removeTab(groupId, dragTab.id); },
+      disabled: !dragTab || (isPinned && !!singleTab),
+    },
+  ];
+}
+
 function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuItem[] {
   const group = findGroup(getTree(), groupId);
   const tabCount = group?.tabs.length ?? 0;
@@ -1611,23 +1640,7 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
     removeTab(groupId, dragTab.id);
     createFloatingFromTab(dragTab);
   };
-  const moreItems: ContextMenuItem[] = [
-    {
-      label: t("layout.changeIcon"),
-      disabled: !dragTab,
-      children: dragTab ? buildIconPickerItems(groupId, dragTab) : [],
-    },
-    {
-      label: t("layout.openInNewWindow"),
-      action: () => { if (dragTab) { removeTab(groupId, dragTab.id); createTauriWindowFromTab(dragTab); } },
-      disabled: !dragTab,
-    },
-    {
-      label: t("layout.closeTab"),
-      action: () => { if (dragTab) removeTab(groupId, dragTab.id); },
-      disabled: !dragTab || (isPinned && !!singleTab),
-    },
-  ];
+  const moreItems: ContextMenuItem[] = buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab });
 
   return (
     <div className={chipClass} style={{ display: layoutModeActive ? "flex" : "none", ...anchorStyle }} data-od-id="lm-chip">
