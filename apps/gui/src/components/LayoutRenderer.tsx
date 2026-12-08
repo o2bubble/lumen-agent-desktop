@@ -352,20 +352,35 @@ export function findActivityGroup(node: LayoutNode): TabGroupType | null {
 /** 折叠的包装列 — 整列收成 activity 图标条。
  *  内部切割产生的包装 split 自身折叠时, 只渲染内部 activity 组的图标栏
  *  (48px 宽/35px 高), 内容不渲染 → 上层按 collapsed 回收宽度/高度。 */
+/** 列里第一个**有标签**的组 —— 折叠成条时用它渲染图标（找不到 activity 组时的退路）。 */
+function findFirstGroupWithTabs(node: LayoutNode): TabGroupType | null {
+  if (node.type === "group") return node.tabs.length > 0 ? node : null;
+  for (const c of node.children) {
+    const g = findFirstGroupWithTabs(c);
+    if (g) return g;
+  }
+  return null;
+}
+
 function CollapsedColumnBar({ split, scope, parentDir }: {
   split: SplitNode; scope: DragScope;
   /** 父 split 的方向 —— 折叠成条时沿哪个轴收（同普通组/activity 组） */
   parentDir?: "horizontal" | "vertical";
 }) {
-  // 父级上下堆叠 → 收成横条；否则竖条（左右并排时占的是一列，收窄才对）
-  const horizontal = parentDir === "vertical";
   const activity = findActivityGroup(split);
-  if (!activity) {
-    // 包装层内没有 activity 组(非常规布局) → 渲染占位条, 保证仍有可见抓手
+  // 优先用 activity 组；没有就用列里**第一个有标签的组**。
+  // 绝不画空白占位条 —— 那会让用户以为「折叠出来什么都没有」（实测）。
+  const barGroup = activity ?? findFirstGroupWithTabs(split);
+  const horizontal = barGroup
+    ? barGroup.tabStyle === "activity-bottom"
+    : parentDir === "vertical";
+  if (!barGroup) {
+    // 整列都是空组：确实没东西可显示，给一条细的视觉痕迹即可
     return horizontal
-      ? <div style={{ width: "100%", height: 35, flexShrink: 0, backgroundColor: "var(--bg-hover)", borderBottom: "1px solid var(--border-medium)" }} />
-      : <div style={{ width: 48, height: "100%", flexShrink: 0, backgroundColor: "var(--bg-hover)", borderRight: "1px solid var(--border-medium)" }} />;
+      ? <div style={{ width: "100%", height: 8, flexShrink: 0, backgroundColor: "var(--bg-hover)", borderBottom: "1px solid var(--border-medium)" }} />
+      : <div style={{ width: 8, height: "100%", flexShrink: 0, backgroundColor: "var(--bg-hover)", borderRight: "1px solid var(--border-medium)" }} />;
   }
+  const activityBar = barGroup;
   const bar: React.CSSProperties = horizontal
     ? { width: "100%", height: 35, flexDirection: "row", borderBottom: "1px solid var(--border-medium)" }
     : { width: 48, flexDirection: "column", borderRight: "1px solid var(--border-medium)" };
@@ -374,7 +389,7 @@ function CollapsedColumnBar({ split, scope, parentDir }: {
     : { left: 0, top: 6, bottom: 6, width: 2 };
   return (
     <div style={{ display: "flex", flexDirection: horizontal ? "column" : "row", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
-      <IconOverflowBar node={activity}
+      <IconOverflowBar node={activityBar}
         barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...bar } as React.CSSProperties}
         indicator={indicator} isActivityBottom={horizontal}
         collapsed
@@ -463,7 +478,7 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
               {collapsed && child.type === "split" ? (
                 <CollapsedColumnBar split={child} scope={scope} parentDir={node.direction} />
               ) : (
-                <LayoutNodeView node={child} probe={probe} scope={scope} dir={node.direction} />
+                <LayoutNodeView node={child} probe={probe} scope={scope} />
               )}
             </div>
             {showDivider && (
@@ -1760,10 +1775,8 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
   );
 }
 
-function TabGroupView({ node, probe, scope, dir }: {
+function TabGroupView({ node, probe, scope }: {
   node: TabGroupType; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
-  /** 父 split 方向：horizontal = 多列并排（折叠收成竖条），vertical = 上下堆叠（收成横条） */
-  dir?: "horizontal" | "vertical";
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dropZone, setDropZone] = useState<ZoneType | null>(null);
@@ -1891,14 +1904,16 @@ function TabGroupView({ node, probe, scope, dir }: {
       || layoutMode.enabled || node.alwaysShowTabBar === true;
 
     /**
-     * 折叠成条时沿哪个轴收 —— **跟随父 split**，与普通组同一套规则。
+     * 折叠成条时沿哪个轴收 —— **跟标签栏自身的朝向**。
      *
-     * 之前这里只有 `isActivityBottom` 一个开关：竖排 activity 组不管放在左右并排
-     * 还是上下堆叠里，折叠后都是 48px 竖条。放在上下堆叠里就成了「往左右折叠」——
-     * 宽度从满宽缩到 48，而高度仍占着半屏（用户实测）。
-     * 显式配置的 activity-bottom 本来就是横条，不受影响。
+     * 这是用户能看到的唯一线索：横排标签条（顶部横着排的那一行）就该收成横条，
+     * 竖排图标栏（左侧那种）就该收成竖条。曾经试过「跟父 split 方向」，结果
+     * 横排标签的组在左右并排里会收成竖条 —— 看着完全不像它原来的样子
+     * （用户实测：`计划 | 子代理` 收成 48px 竖列）。
+     *
+     * 对 activity 系：只有显式配成 activity-bottom（底部横排图标栏）才是横条。
      */
-    const stripHorizontal = isActivityBottom || (collapsed && dir === "vertical");
+    const stripHorizontal = isActivityBottom;
 
     const iconBar: React.CSSProperties = stripHorizontal
       ? { width: "100%", height: 35, flexDirection: "row", borderRight: "none", borderBottom: "1px solid var(--border-medium)" }
@@ -1914,6 +1929,8 @@ function TabGroupView({ node, probe, scope, dir }: {
       <div
         ref={containerRef}
         data-group-id={node.id}
+        // 折叠成条时标出方向，与 tabs 分支同一套标记（测试与调试都按它断言）
+        {...(collapsed ? { "data-collapsed-strip": stripHorizontal ? "horizontal" : "vertical" } : {})}
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
         style={{
           display: "flex",
@@ -2004,6 +2021,9 @@ function TabGroupView({ node, probe, scope, dir }: {
     );
   }
 
+  // 有父 split 才有「折叠」的意义：根组折叠后没有兄弟可让空间。
+  const hasParentSplit = findParentSplit(getTree(), node.id) !== null;
+
   // ── 默认 tabs 风格 ──
 
   /**
@@ -2019,7 +2039,8 @@ function TabGroupView({ node, probe, scope, dir }: {
    * 宽度收不回来（activity 分支同样处理，见上面的 `flex: collapsed ? undefined : 1`）。
    */
   if ((node.visibility || "expanded") === "collapsed") {
-    const horizontal = dir === "vertical";
+    // tabs 风格 = 横排标签条 → 收成**横条**（面板在垂直方向折叠，高度缩到 35px）。
+    const horizontal = true;
     const barStyle: React.CSSProperties = horizontal
       ? {
           width: "100%", height: 35, flexDirection: "row",
@@ -2133,7 +2154,7 @@ function TabGroupView({ node, probe, scope, dir }: {
             只在有父 split 时提供：根组折叠后没有兄弟可让空间，只会让自己变成一条
             图标栏却无收益（想收边栏请用「隐藏」而不是「折叠」）。
           */}
-          {dir && (
+          {hasParentSplit && (
             <button
               type="button"
               data-od-id="lm-collapse-group"
@@ -2149,7 +2170,8 @@ function TabGroupView({ node, probe, scope, dir }: {
               onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "var(--bg-hover)"; e.currentTarget.style.color = "var(--fg-primary)"; }}
               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; e.currentTarget.style.color = "var(--fg-muted)"; }}
             >
-              {dir === "vertical" ? <ChevronsUpDown size={12} /> : <ChevronsLeftRight size={12} />}
+              {/* 图标跟着折叠后的形状：横条用上下箭头，竖条用左右箭头 */}
+              <ChevronsUpDown size={12} />
             </button>
           )}
         </div>
@@ -2212,15 +2234,13 @@ function TabGroupView({ node, probe, scope, dir }: {
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node, probe, scope, dir }: {
+function LayoutNodeView({ node, probe, scope }: {
   node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
-  /** 父 split 的方向 —— 决定折叠时沿哪个轴收成条（见 TabGroupView 的折叠分支） */
-  dir?: "horizontal" | "vertical";
 }) {
   if (node.type === "split") {
     return <SplitView node={node} probe={probe} scope={scope} />;
   }
-  return <TabGroupView node={node} probe={probe} scope={scope} dir={dir} />;
+  return <TabGroupView node={node} probe={probe} scope={scope} />;
 }
 
 // ── 根边缘悬浮覆盖层 ──

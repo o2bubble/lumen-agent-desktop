@@ -2376,8 +2376,18 @@ export function toggleGroupCollapse(groupId: string) {
   const cur: Visibility = group.visibility || "expanded";
   const next: Visibility = cur === "collapsed" ? "expanded" : "collapsed";
   applyVisibility(groupId, next);
-  // 包装列一并跟随（收缩/展开都要），否则整列宽度收不回来
-  const wrapper = findCollapsibleWrapper(tree, groupId);
+
+  /**
+   * 包装列连带收起 —— **只对竖排图标栏（activity 系）适用**。
+   *
+   * 那个逻辑是为了解决「activity 组收窄了自己的 48px，但外层包装列仍占着宽度」
+   * 的问题（侧边栏场景）。对横排标签条（tabs）来说它是错的：
+   *  - tabs 组折叠后是**横条**，本来就只缩高度，不需要动外层列；
+   *  - 一旦连带收掉整列，`CollapsedColumnBar` 在列里找不到 activity 组，
+   *    只能渲染一个**空白占位条** —— 用户看到「折叠的啥也没有」（实测）。
+   */
+  const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
+  const wrapper = isActivityStyle ? findCollapsibleWrapper(tree, groupId) : null;
   if (wrapper) {
     if (next === "collapsed") setNodeVisibility(wrapper, "collapsed");
     else setNodeVisibility(wrapper, "expanded");

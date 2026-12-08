@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
 import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, buildIconPickerItems } from "./LayoutRenderer";
-import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles } from "../stores/layoutStore";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -287,36 +287,43 @@ describe("浮窗固定态：拖拽/缩放入口全部关闭", () => {
   });
 });
 
-describe("组折叠（收成图标条）—— 沿父 split 的方向收", () => {
-  const collapsedGroup = (direction: "horizontal" | "vertical"): LayoutNode => ({
+describe("组折叠（收成图标条）—— 沿**标签栏自身的朝向**收", () => {
+  // 用户能看到的唯一线索是标签栏长什么样：横排标签条就该收成横条（垂直方向折叠），
+  // 竖排图标栏就该收成竖条（水平方向折叠）。曾经按「父 split 方向」决定，
+  // 结果横排标签的组在左右并排里收成 48px 竖列 —— 完全不像它原来的样子。
+  const collapsedGroup = (style?: "activity" | "activity-bottom" | "activity-right"): TabGroup => ({
     type: "group", id: "cg", visibility: "collapsed", activeTabId: "t1",
     tabs: [tab("sk-a", "t1"), tab("sk-b", "t2")],
+    ...(style ? { tabStyle: style } : {}),
+  });
+  const wrap = (g: TabGroup, dir: "horizontal" | "vertical"): LayoutNode => ({
+    type: "split", id: "root", direction: dir, sizes: [30, 70],
+    children: [g, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
   });
 
-  it("父级是 horizontal（多列并排）→ 收成**竖条**，横向空间让给兄弟", () => {
-    const tree: LayoutNode = {
-      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
-      children: [collapsedGroup("horizontal"), { type: "group", id: "sib", tabs: [tab("sk-a", "s1")], activeTabId: "s1" }],
-    };
-    setTree(tree);
-    const html = render();
-    expect(html).toContain('data-collapsed-strip="vertical"');
-    expect(html).not.toContain('data-collapsed-strip="horizontal"');
+  it("横排标签条（tabs）：无论父级方向都收成横条（垂直方向折叠）", () => {
+    for (const dir of ["horizontal", "vertical"] as const) {
+      setTree(wrap(collapsedGroup(), dir));
+      expect(render()).toContain('data-collapsed-strip="horizontal"');
+    }
   });
 
-  it("父级是 vertical（上下堆叠）→ 收成**横条**，纵向空间让给兄弟", () => {
-    const tree: LayoutNode = {
-      type: "split", id: "root", direction: "vertical", sizes: [30, 70],
-      children: [collapsedGroup("vertical"), { type: "group", id: "sib", tabs: [tab("sk-a", "s1")], activeTabId: "s1" }],
-    };
-    setTree(tree);
+  it("竖排图标栏（activity）：收成竖条（水平方向折叠）", () => {
+    for (const dir of ["horizontal", "vertical"] as const) {
+      setTree(wrap(collapsedGroup("activity"), dir));
+      expect(render()).toContain('data-collapsed-strip="vertical"');
+    }
+  });
+
+  it("底部横排图标栏（activity-bottom）：收成横条", () => {
+    setTree(wrap(collapsedGroup("activity-bottom"), "horizontal"));
     expect(render()).toContain('data-collapsed-strip="horizontal"');
   });
 
   it("横条要撑满整行宽度（否则 shrink-to-fit 只有图标那么宽，实测 44px）", () => {
     const tree: LayoutNode = {
       type: "split", id: "root", direction: "vertical", sizes: [30, 70],
-      children: [collapsedGroup("vertical"), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+      children: [collapsedGroup(), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
     };
     setTree(tree);
     const html = render();
@@ -326,12 +333,13 @@ describe("组折叠（收成图标条）—— 沿父 split 的方向收", () =>
     expect(m![1]).toContain("width:100%");
   });
 
-  it("竖条要撑满整列高度", () => {
-    const tree: LayoutNode = {
-      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
-      children: [collapsedGroup("horizontal"), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+  it("竖条（activity）要撑满整列高度", () => {
+    const act: TabGroup = {
+      type: "group", id: "cg", tabStyle: "activity", visibility: "collapsed",
+      tabs: [tab("sk-a", "t1"), tab("sk-b", "t2")], activeTabId: "t1",
     };
-    setTree(tree);
+    setTree({ type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [act, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
     const m = render().match(/data-group-id="cg"[^>]*style="([^"]*)"/);
     expect(m![1]).toContain("height:100%");
   });
@@ -348,7 +356,7 @@ describe("组折叠（收成图标条）—— 沿父 split 的方向收", () =>
     const tree: LayoutNode = {
       type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
       children: [
-        collapsedGroup("horizontal"),
+        collapsedGroup(),
         { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
       ],
     };
@@ -362,7 +370,7 @@ describe("组折叠（收成图标条）—— 沿父 split 的方向收", () =>
     const tree: LayoutNode = {
       type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
       children: [
-        collapsedGroup("horizontal"),
+        collapsedGroup(),
         // 兄弟组故意用**另一个**面板，否则两个组渲染同一段内容，断言分不清是谁的
         { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
       ],
@@ -374,32 +382,33 @@ describe("组折叠（收成图标条）—— 沿父 split 的方向收", () =>
   });
 });
 
-describe("activity 组折叠 —— 方向也要跟父 split", () => {
-  const actCollapsed = (): TabGroup => ({
-    type: "group", id: "act-c", tabStyle: "activity", visibility: "collapsed",
+describe("activity 组折叠 —— 竖排图标栏就收竖条", () => {
+  const actCollapsed = (style: "activity" | "activity-bottom" = "activity"): TabGroup => ({
+    type: "group", id: "act-c", tabStyle: style, visibility: "collapsed",
     tabs: [tab("sk-a", "a1"), tab("sk-b", "a2")], activeTabId: "a1",
   });
-
-  it("父级 vertical（上下堆叠）→ 收成横条（曾硬编码成竖条：48×90 而非满宽×35）", () => {
-    const tree: LayoutNode = {
-      type: "split", id: "root", direction: "vertical", sizes: [50, 50],
-      children: [actCollapsed(), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
-    };
-    setTree(tree);
-    const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
-    expect(m).not.toBeNull();
-    expect(m![1]).toContain("height:35px");
-    expect(m![1]).toContain("width:100%");
+  const wrap = (g: TabGroup, dir: "horizontal" | "vertical"): LayoutNode => ({
+    type: "split", id: "root", direction: dir, sizes: [50, 50],
+    children: [g, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
   });
 
-  it("父级 horizontal（左右并排）→ 仍收成竖条", () => {
-    const tree: LayoutNode = {
-      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
-      children: [actCollapsed(), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
-    };
-    setTree(tree);
-    const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
-    expect(m![1]).toContain("width:48px");
+  it("竖排图标栏（activity）→ 收成竖条，**无论父级方向**", () => {
+    for (const dir of ["horizontal", "vertical"] as const) {
+      setTree(wrap(actCollapsed(), dir));
+      const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
+      expect(m).not.toBeNull();
+      expect(m![1]).toContain("width:48px");
+      expect(m![1]).toContain("height:100%");
+    }
+  });
+
+  it("底部横排图标栏（activity-bottom）→ 收成横条", () => {
+    for (const dir of ["horizontal", "vertical"] as const) {
+      setTree(wrap(actCollapsed("activity-bottom"), dir));
+      const m = render().match(/data-group-id="act-c"[^>]*style="([^"]*)"/);
+      expect(m![1]).toContain("height:35px");
+      expect(m![1]).toContain("width:100%");
+    }
   });
 });
 
@@ -571,6 +580,69 @@ describe("单标签是否显示标签栏（用户可控）", () => {
     };
     const back = deserializeLayout(bad);
     expect("alwaysShowTabBar" in (back.tree as any)).toBe(false);
+  });
+});
+
+describe("折叠不应把整列收成空白（用户实测）", () => {
+  it("横排标签组折叠：只把自己收成横条，**不连带收起外层列**", () => {
+    const chat: TabGroup = {
+      type: "group", id: "chat", visibility: "collapsed", activeTabId: "c1",
+      tabs: [tab("sk-a", "c1"), tab("sk-b", "c2")],
+    };
+    setTree({ type: "split", id: "col", direction: "vertical", sizes: [100], children: [chat] });
+    const html = render();
+    // 组还在（收成横条），列也在
+    expect(html).toContain('data-group-id="chat"');
+    expect(html).toContain('data-collapsed-strip="horizontal"');
+    // 列没被标成折叠
+    const colMatch = html.match(/data-group-id="col"|id="col"/);
+    expect(html).not.toMatch(/data-collapsed-strip="(horizontal|vertical)"[^>]*>[^<]*$/);
+  });
+
+  it("toggleGroupCollapse：tabs 组不动包装列；activity 组才动", () => {
+    // tabs 组：外层列保持 expanded
+    const mk = (style?: "activity"): void => {
+      const g: TabGroup = { type: "group", id: "g1", tabs: [tab("sk-a", "a1")], activeTabId: "a1", ...(style ? { tabStyle: style } : {}) };
+      setTree({
+        type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+        children: [
+          { type: "split", id: "wrap", direction: "vertical", sizes: [100], children: [g] },
+          { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+        ],
+      });
+      toggleGroupCollapse("g1");
+    };
+
+    mk();
+    expect(findGroup(getTree(), "g1")!.visibility).toBe("collapsed");
+    // 外层 wrap 未被连带收起（这是之前「折叠后整列变空白」的根因）
+    const wrap = (getTree() as any).children[0];
+    expect(wrap.visibility ?? "expanded").toBe("expanded");
+
+    mk("activity");
+    expect(findGroup(getTree(), "g1")!.visibility).toBe("collapsed");
+    expect((getTree() as any).children[0].visibility).toBe("collapsed");
+  });
+});
+
+describe("包装列折叠时不能是空白条（旧版用户看到「折叠的啥也没有」）", () => {
+  it("列里没有 activity 组时，用第一个有标签的组渲染图标条", () => {
+    const inner: TabGroup = {
+      type: "group", id: "ig", tabs: [tab("sk-a", "i1"), tab("sk-b", "i2")], activeTabId: "i1",
+    };
+    // 包装 split 自己 collapsed（历史数据/连带收起留下的状态）
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [
+        { type: "split", id: "wrap", direction: "vertical", sizes: [100], visibility: "collapsed", children: [inner] } as any,
+        { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+      ],
+    };
+    setTree(tree);
+    const html = render();
+    // 应当渲染图标（title=面板标题），而不是一条什么都没有的空 div
+    expect(html).toContain('title="sk-a"');
+    expect(html).toContain('title="sk-b"');
   });
 });
 
