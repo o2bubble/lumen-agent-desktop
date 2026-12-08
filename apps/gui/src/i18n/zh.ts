@@ -525,6 +525,8 @@ const zh = {
     copyLink: "复制链接",
   },
   layout: {
+    collapseGroup: "折叠这一组（只留图标条）",
+    expandGroup: "展开这一组",
     hide: "隐藏",
     split: "分割",
     floatTab: "浮动标签",

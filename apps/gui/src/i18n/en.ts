@@ -526,6 +526,8 @@ const en: Locale = {
     copyLink: "Copy Link",
   },
   layout: {
+    collapseGroup: "Collapse this group (icons only)",
+    expandGroup: "Expand this group",
     hide: "Hide",
     split: "Split",
     floatTab: "Float Tab",

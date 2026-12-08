@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -452,7 +452,7 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
               {collapsed && child.type === "split" ? (
                 <CollapsedColumnBar split={child} scope={scope} />
               ) : (
-                <LayoutNodeView node={child} probe={probe} scope={scope} />
+                <LayoutNodeView node={child} probe={probe} scope={scope} dir={node.direction} />
               )}
             </div>
             {showDivider && (
@@ -1214,9 +1214,20 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       }]
     : [];
 
+  // 折叠/展开：与标签条上的按钮同一个动作。只对有父 split 的组提供 —— 根组折叠
+  // 没有兄弟可让空间（见标签条按钮处的注释）。
+  const parentSplit = findParentSplit(getTree(), groupId);
+  const collapseItem: ContextMenuItem[] = parentSplit
+    ? [{
+        label: group?.visibility === "collapsed" ? t("layout.expandGroup") : t("layout.collapseGroup"),
+        action: () => toggleGroupCollapse(groupId),
+      }]
+    : [];
+
   return [
     ...layoutMenuItems,
     ...floatInsideItem,
+    ...collapseItem,
     {
       label: t("layout.floatTab"),
       action: () => {
@@ -1302,9 +1313,15 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
 
 // ── 图标按钮（模块级，icon rect 注册）──
 
-function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope }: {
+function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope, collapsed }: {
   groupId: string; tab: TabInstance; indicatorStyle: React.CSSProperties;
   isDropIcon: boolean; isActiveTab: boolean; scope: DragScope;
+  /**
+   * 组当前处于**折叠**态：点任意图标都应该是「展开并切到这个 tab」。
+   * 不传（activity bar 的常态）时沿用原行为：点活动图标收起、点别的只切换。
+   * 折叠态下如果点非活动图标只切 tab，用户看不到任何变化（内容还没展开），很困惑。
+   */
+  collapsed?: boolean;
 }) {
   const iconRef = useRef<HTMLDivElement>(null);
 
@@ -1318,6 +1335,11 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope 
       onMouseDown={(e) => { ensureGlobalDragListeners(); prepareDrag(groupId, tab, e.clientX, e.clientY); }}
       onClick={() => {
         if (dragDidStart) return;
+        if (collapsed) {
+          setActiveTab(groupId, tab.id);
+          toggleGroupCollapse(groupId);   // collapsed → expanded
+          return;
+        }
         if (isActiveTab) {
           toggleGroupCollapse(groupId);
         } else {
@@ -1349,7 +1371,7 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope 
 
 // ── Activity bar 图标溢出 ──
 // 图标不再因空间不足而压缩间距(flexShrink:0)；放不下的 tab 收进末尾"…"菜单(点击切过去)。
-function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope }: {
+function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope, collapsed }: {
   node: TabGroupType;
   barStyle: React.CSSProperties;
   indicator: React.CSSProperties;
@@ -1358,6 +1380,8 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
   dropIsReorder: boolean;
   dropReorderBeforeTabId?: string;
   scope: DragScope;
+  /** 见 IconBtn.collapsed */
+  collapsed?: boolean;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [vis, setVis] = useState<{ n: number; over: boolean }>({ n: node.tabs.length, over: false });
@@ -1389,7 +1413,8 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
         <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
           isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction={rhDir} scope={scope} />,
         <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator}
-          isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} />,
+          isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope}
+          collapsed={collapsed} />,
       ])}
       <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
         isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction={rhDir} scope={scope} />
@@ -1424,17 +1449,27 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
 
 // ── 分割按钮（模块级，group 右上角 ⊕ → 选择方向）──
 
-function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope }: {
+function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
   nodeId: string;
   groupId: string;
   singleTab?: TabInstance;
   activeTab?: TabInstance;
   /** 本组所属作用域：外层根 vs 某标签的内部布局 —— 决定胶囊的颜色（层级区分） */
   scope: DragScope;
+  /**
+   * 锚到内容区**底部**而不是顶部。
+   *
+   * 内容区里渲染的是标签自带的内部布局时，内部布局首行的标签条就在内容区顶部 ——
+   * 胶囊（约 120px 宽）浮在 top:6 会盖住那一行右上角的折叠按钮（实测点不到）。
+   * 挪到底部即可错开。
+   */
+  bottom?: boolean;
 }) {
   // 内外层用不同底色：两者位置都锚在各自容器的右上角，视觉上会挨在一起，
   // 靠颜色一眼分出「这是外面那层」还是「这是标签内部那层」。
   const chipClass = scope === ROOT_SCOPE ? "lm-chip" : "lm-chip lm-chip-inner";
+  // 底部锚点：覆盖 CSS 里的 top，改用 bottom
+  const anchorStyle: React.CSSProperties | undefined = bottom ? { top: "auto", bottom: 6 } : undefined;
   const [splitOpen, setSplitOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [, forceRender] = useState(0);
@@ -1496,7 +1531,7 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope }: {
   ];
 
   return (
-    <div className={chipClass} style={{ display: layoutModeActive ? "flex" : "none" }} data-od-id="lm-chip">
+    <div className={chipClass} style={{ display: layoutModeActive ? "flex" : "none", ...anchorStyle }} data-od-id="lm-chip">
       <button
         type="button"
         className="lm-chip-btn"
@@ -1645,7 +1680,11 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
   );
 }
 
-function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
+function TabGroupView({ node, probe, scope, dir }: {
+  node: TabGroupType; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
+  /** 父 split 方向：horizontal = 多列并排（折叠收成竖条），vertical = 上下堆叠（收成横条） */
+  dir?: "horizontal" | "vertical";
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dropZone, setDropZone] = useState<ZoneType | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | undefined>(undefined);
@@ -1851,7 +1890,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
           {isEmpty
             ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, color: "var(--fg-muted)", fontSize: 12, fontFamily: "var(--font-sans)" }}>{t("layout.emptyGroup")}</div>
             : renderTabContent()}
-          <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+          <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
         </div>
         )}
         {isActivityRight && showIconBar && (
@@ -1874,6 +1913,69 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
   }
 
   // ── 默认 tabs 风格 ──
+
+  /**
+   * 折叠态：只留一条图标栏（与 activity bar 同一套 `IconOverflowBar`）。
+   *
+   * 方向跟随**父 split** —— 用户原话「按照它现在的一个方向收缩和展开」：
+   *   · 父级是 horizontal（多列并排）→ 收成 48px 宽的**竖条**，横向空间让给兄弟
+   *   · 父级是 vertical（上下堆叠）→ 收成 35px 高的**横条**，纵向空间让给别人
+   * 没有父级（根组）时按竖条处理：根组本来就占满，收成竖直的窄条更直观。
+   *
+   * `flex: undefined` —— 容器（SplitView 里那层）对 collapsed 子节点给的是
+   * `flex: 0 0 auto`，这里若保留 GROUP_DEFAULT 的 `flex: 1`，等于又要求撑满，
+   * 宽度收不回来（activity 分支同样处理，见上面的 `flex: collapsed ? undefined : 1`）。
+   */
+  if ((node.visibility || "expanded") === "collapsed") {
+    const horizontal = dir === "vertical";
+    const barStyle: React.CSSProperties = horizontal
+      ? {
+          width: "100%", height: 35, flexDirection: "row",
+          borderBottom: "1px solid var(--border-medium)",
+          borderRight: "none",
+        }
+      : {
+          width: 48, flexDirection: "column",
+          borderRight: "1px solid var(--border-medium)",
+        };
+    const indicator: React.CSSProperties = horizontal
+      ? { top: 0, left: 6, right: 6, height: 2 }
+      : { left: 0, top: 6, bottom: 6, width: 2 };
+
+    return (
+      <div
+        ref={containerRef}
+        data-group-id={node.id}
+        data-collapsed-strip={horizontal ? "horizontal" : "vertical"}
+        className="lm-block"
+        style={{
+          ...GROUP_DEFAULT,
+          flex: undefined,
+          // SplitView 给 collapsed 子节点套的容器是 `display:flex`（默认 row），
+          // 组在里面会 shrink-to-fit：横条只占图标那点宽度（实测 44px）。
+          // 交叉轴必须显式撑满，条才会横贯整行 / 竖贯整列。
+          ...(horizontal ? { width: "100%" } : { height: "100%" }),
+          ...hintBorder("left"), ...hintBorder("right"),
+          ...hintBorder("top"), ...hintBorder("bottom"),
+        }}
+      >
+        <IconOverflowBar
+          node={node}
+          barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...barStyle } as React.CSSProperties}
+          indicator={indicator}
+          isActivityBottom={horizontal}
+          dropIsReorder={false}
+          scope={scope}
+          collapsed
+        />
+        {/*
+          折叠态**不渲染**布局操作胶囊：胶囊有 5 个按钮（约 120px 宽），锚在右上角，
+          在 48px 的竖条里会整个盖住图标 —— 实测点图标展开时命中的是胶囊的「更多」。
+          折叠后要展开，点图标即可（IconBtn 在 collapsed 态是「展开并激活」）。
+        */}
+      </div>
+    );
+  }
 
   // 同上：布局模式下单标签也显示标签栏，让右键菜单（新建内部布局等）可达。
   const showTabBar = node.tabs.length > 1 || dragState.active || layoutMode.enabled;
@@ -1932,6 +2034,31 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
           ])}
           <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
             isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
+          {/*
+            折叠这一组 —— 收成图标条，把空间让给兄弟面板。
+            放在标签条末尾（marginLeft:auto 推到右边、flexShrink:0 不被压扁）。
+            只在有父 split 时提供：根组折叠后没有兄弟可让空间，只会让自己变成一条
+            图标栏却无收益（想收边栏请用「隐藏」而不是「折叠」）。
+          */}
+          {dir && (
+            <button
+              type="button"
+              data-od-id="lm-collapse-group"
+              title={t("layout.collapseGroup")}
+              aria-label={t("layout.collapseGroup")}
+              onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(node.id); }}
+              style={{
+                marginLeft: "auto", flexShrink: 0, width: 22, height: 22,
+                display: "grid", placeItems: "center",
+                border: "none", background: "transparent", borderRadius: 4,
+                color: "var(--fg-muted)", cursor: "pointer", padding: 0,
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = "var(--bg-hover)"; e.currentTarget.style.color = "var(--fg-primary)"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = "transparent"; e.currentTarget.style.color = "var(--fg-muted)"; }}
+            >
+              {dir === "vertical" ? <ChevronsUpDown size={12} /> : <ChevronsLeftRight size={12} />}
+            </button>
+          )}
         </div>
       ) : dropZone === "bar" ? (
         <div style={{
@@ -1984,7 +2111,7 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
         {isEmpty
           ? <div style={EMPTY_GROUP}>{t("layout.emptyGroup")}</div>
           : renderTabContent()}
-        <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+        <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
       </div>
     </div>
   );
@@ -1992,11 +2119,15 @@ function TabGroupView({ node, probe, scope }: { node: TabGroupType; probe?: (tab
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node, probe, scope }: { node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
+function LayoutNodeView({ node, probe, scope, dir }: {
+  node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
+  /** 父 split 的方向 —— 决定折叠时沿哪个轴收成条（见 TabGroupView 的折叠分支） */
+  dir?: "horizontal" | "vertical";
+}) {
   if (node.type === "split") {
     return <SplitView node={node} probe={probe} scope={scope} />;
   }
-  return <TabGroupView node={node} probe={probe} scope={scope} />;
+  return <TabGroupView node={node} probe={probe} scope={scope} dir={dir} />;
 }
 
 // ── 根边缘悬浮覆盖层 ──

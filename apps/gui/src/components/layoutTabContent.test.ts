@@ -287,6 +287,110 @@ describe("浮窗固定态：拖拽/缩放入口全部关闭", () => {
   });
 });
 
+describe("组折叠（收成图标条）—— 沿父 split 的方向收", () => {
+  const collapsedGroup = (direction: "horizontal" | "vertical"): LayoutNode => ({
+    type: "group", id: "cg", visibility: "collapsed", activeTabId: "t1",
+    tabs: [tab("sk-a", "t1"), tab("sk-b", "t2")],
+  });
+
+  it("父级是 horizontal（多列并排）→ 收成**竖条**，横向空间让给兄弟", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [collapsedGroup("horizontal"), { type: "group", id: "sib", tabs: [tab("sk-a", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    const html = render();
+    expect(html).toContain('data-collapsed-strip="vertical"');
+    expect(html).not.toContain('data-collapsed-strip="horizontal"');
+  });
+
+  it("父级是 vertical（上下堆叠）→ 收成**横条**，纵向空间让给兄弟", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "vertical", sizes: [30, 70],
+      children: [collapsedGroup("vertical"), { type: "group", id: "sib", tabs: [tab("sk-a", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    expect(render()).toContain('data-collapsed-strip="horizontal"');
+  });
+
+  it("横条要撑满整行宽度（否则 shrink-to-fit 只有图标那么宽，实测 44px）", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "vertical", sizes: [30, 70],
+      children: [collapsedGroup("vertical"), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    const html = render();
+    // 折叠组容器上应带 width:100%
+    const m = html.match(/data-group-id="cg"[^>]*style="([^"]*)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain("width:100%");
+  });
+
+  it("竖条要撑满整列高度", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [collapsedGroup("horizontal"), { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }],
+    };
+    setTree(tree);
+    const m = render().match(/data-group-id="cg"[^>]*style="([^"]*)"/);
+    expect(m![1]).toContain("height:100%");
+  });
+
+  it("未折叠 → 没有图标条标记（内容照常渲染）", () => {
+    const g: TabGroup = { type: "group", id: "cg", activeTabId: "t1", tabs: [tab("sk-a", "t1")] };
+    setTree({ type: "split", id: "root", direction: "horizontal", sizes: [100], children: [g] });
+    const html = render();
+    expect(html).not.toContain("data-collapsed-strip=");
+    expect(html).toContain("CONTENT_SK-A");
+  });
+
+  it("折叠态不渲染布局操作胶囊（它会盖住图标，实测点不到）", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [
+        collapsedGroup("horizontal"),
+        { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+      ],
+    };
+    setTree(tree);
+    // 两个组，折叠组不渲染胶囊 → 全页只有 1 个（兄弟组的）
+    const count = (render().match(/data-od-id="lm-chip"/g) ?? []).length;
+    expect(count).toBe(1);
+  });
+
+  it("折叠后不渲染内容（只留图标条；兄弟组内容照常）", () => {
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [
+        collapsedGroup("horizontal"),
+        // 兄弟组故意用**另一个**面板，否则两个组渲染同一段内容，断言分不清是谁的
+        { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+      ],
+    };
+    setTree(tree);
+    const html = render();
+    expect(html).not.toContain("CONTENT_SK-A");   // 折叠组的内容不该渲染
+    expect(html).toContain("CONTENT_SK-B");       // 兄弟组照常
+  });
+});
+
+describe("折叠入口 —— 标签条上的按钮", () => {
+  it("有父 split 的组：标签条上出现折叠按钮", () => {
+    const { tree } = outerTree([tab("sk-a", "a"), tab("sk-b", "b")], "a");
+    setTree(tree);
+    expect(render()).toContain('data-od-id="lm-collapse-group"');
+  });
+
+  it("根组（没有父 split）：不出现折叠按钮（折叠没有兄弟可让空间）", () => {
+    const rootGroup: TabGroup = {
+      type: "group", id: "only", activeTabId: "a",
+      tabs: [tab("sk-a", "a"), tab("sk-b", "b")],
+    };
+    setTree(rootGroup);
+    expect(render()).not.toContain('data-od-id="lm-collapse-group"');
+  });
+});
+
 describe("布局操作胶囊按层级上色", () => {
   it("外层组的胶囊不带 inner 类；内部布局里的组带 inner 类", () => {
     const { tree } = outerTree([tab("sk-a", "solo"), tabWithLayout("L")], "L");
