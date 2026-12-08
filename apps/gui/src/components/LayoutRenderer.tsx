@@ -719,19 +719,33 @@ function registerGroup(id: string, reg: GroupReg) {
 
 export { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
 
+/**
+ * 是否落在窗口四边的「拖到这里拆分整个窗口」区域。
+ *
+ * 原实现只在**正中 40px**（±20）判定 —— 用户实测「面板拖到四个边界怎么也没法
+ * 触发」，因为要精确命中那个小徽章。改为**中间 30% 跨度**都算：
+ *  · 1920 宽的窗口，顶部/底部可触发宽度 ≈ 576px（原 40px）
+ *  · 左右边界同理按高度 30%
+ * 仍不铺满整条边 —— 组的标签条两端要留给「拖到组边缘拆出面板」，不能全被抢走。
+ */
 function isOverRootIndicator(mx: number, my: number): "left" | "right" | "top" | "bottom" | null {
   const el = layoutRef.current;
   if (!el) return null;
   const rect = el.getBoundingClientRect();
-  const badgeSize = 40, offset = 6, half = badgeSize / 2, thick = offset + badgeSize;
+  const badgeSize = 40, offset = 6, thick = offset + badgeSize;   // 46px 厚
+  const spanX = (rect.width * 0.3) / 2;    // 水平方向：中心 ±15%
+  const spanY = (rect.height * 0.3) / 2;   // 垂直方向：中心 ±15%
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+
   if (my >= rect.top && my <= rect.top + thick &&
-      mx >= rect.left + rect.width / 2 - half && mx <= rect.left + rect.width / 2 + half) return "top";
+      mx >= cx - spanX && mx <= cx + spanX) return "top";
   if (my <= rect.bottom && my >= rect.bottom - thick &&
-      mx >= rect.left + rect.width / 2 - half && mx <= rect.left + rect.width / 2 + half) return "bottom";
+      mx >= cx - spanX && mx <= cx + spanX) return "bottom";
   if (mx >= rect.left && mx <= rect.left + thick &&
-      my >= rect.top + rect.height / 2 - half && my <= rect.top + rect.height / 2 + half) return "left";
+      my >= cy - spanY && my <= cy + spanY) return "left";
   if (mx <= rect.right && mx >= rect.right - thick &&
-      my >= rect.top + rect.height / 2 - half && my <= rect.top + rect.height / 2 + half) return "right";
+      my >= cy - spanY && my <= cy + spanY) return "right";
   return null;
 }
 
@@ -2058,48 +2072,88 @@ function TabGroupView({ node, probe, scope }: {
    * 宽度收不回来（activity 分支同样处理，见上面的 `flex: collapsed ? undefined : 1`）。
    */
   if ((node.visibility || "expanded") === "collapsed") {
-    // tabs 风格 = 横排标签条 → 收成**横条**（面板在垂直方向折叠，高度缩到 35px）。
+    /**
+     * 折叠 = **只收起内容区，标签栏保持原样**。
+     *
+     * 用户原话「横排后，展开和收缩后标签栏样式还不一样」：早先折叠后换成
+     * `IconOverflowBar`（activity 图标条：只有图标、35px、无文字），展开时却是
+     * 带文字的 28px 标签条 —— 同一条栏来回换外观。折叠的语义只是「把内容收起来
+     * 给兄弟让空间」，栏本身不该变样。
+     *
+     * 所以这里复用与展开态**同一套** `TAB_BAR` + `TAB_ITEM_BASE` 样式，
+     * 只是不渲染内容区，并且点标签 = 展开并切过去。
+     */
     const horizontal = true;
-    const barStyle: React.CSSProperties = horizontal
-      ? {
-          width: "100%", height: 35, flexDirection: "row",
-          borderBottom: "1px solid var(--border-medium)",
-          borderRight: "none",
-        }
-      : {
-          width: 48, flexDirection: "column",
-          borderRight: "1px solid var(--border-medium)",
-        };
-    const indicator: React.CSSProperties = horizontal
-      ? { top: 0, left: 6, right: 6, height: 2 }
-      : { left: 0, top: 6, bottom: 6, width: 2 };
 
     return (
       <div
         ref={containerRef}
         data-group-id={node.id}
-        data-collapsed-strip={horizontal ? "horizontal" : "vertical"}
+        data-collapsed-strip="horizontal"
         className="lm-block"
         style={{
           ...GROUP_DEFAULT,
           flex: undefined,
           // SplitView 给 collapsed 子节点套的容器是 `display:flex`（默认 row），
-          // 组在里面会 shrink-to-fit：横条只占图标那点宽度（实测 44px）。
-          // 交叉轴必须显式撑满，条才会横贯整行 / 竖贯整列。
-          ...(horizontal ? { width: "100%" } : { height: "100%" }),
+          // 组在里面会 shrink-to-fit：条只占标签那点宽度（实测 44px）。
+          width: "100%",
           ...hintBorder("left"), ...hintBorder("right"),
           ...hintBorder("top"), ...hintBorder("bottom"),
         }}
       >
-        <IconOverflowBar
-          node={node}
-          barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...barStyle } as React.CSSProperties}
-          indicator={indicator}
-          isActivityBottom={horizontal}
-          dropIsReorder={false}
-          scope={scope}
-          collapsed
-        />
+        <div data-tab-strip="true" style={{ ...TAB_BAR, backgroundColor: "var(--bg-hover)" }}>
+          {node.tabs.map((tab) => {
+            const isActive = tab.id === node.activeTabId;
+            return (
+              <div
+                key={tab.id}
+                title={tab.title}
+                onMouseDown={(e) => { ensureGlobalDragListeners(); prepareDrag(node.id, tab, e.clientX, e.clientY); }}
+                onClick={() => {
+                  if (dragDidStart) return;
+                  // 折叠态点标签 = 展开并切过去（只切不展开的话用户看不到任何变化）
+                  setActiveTab(node.id, tab.id);
+                  toggleGroupCollapse(node.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  showCtxMenu(e.clientX, e.clientY,
+                    tab.children?.length ? buildCompoundGroupMenu(node.id, tab) : buildTabMenu(node.id, tab));
+                }}
+                style={{
+                  ...TAB_ITEM_BASE,
+                  color: isActive ? "var(--fg-primary)" : "var(--fg-secondary)",
+                  backgroundColor: isActive ? "var(--bg-root)" : "transparent",
+                  borderBottom: isActive ? "2px solid var(--accent)" : "none",
+                }}
+              >
+                <span style={{ position: "relative", display: "inline-flex" }}>
+                  {iconFor(tab.icon)}
+                  {tabHasInnerLayout(tab) && <TabLayoutBadge />}
+                </span>
+                <span>{tab.title}</span>
+              </div>
+            );
+          })}
+          {hasParentSplit && (
+            <button
+              type="button"
+              data-od-id="lm-collapse-group"
+              title={t("layout.expandGroup")}
+              aria-label={t("layout.expandGroup")}
+              onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(node.id); }}
+              style={{
+                marginLeft: "auto", flexShrink: 0, width: 22, height: 22,
+                display: "grid", placeItems: "center",
+                border: "none", background: "transparent", borderRadius: 4,
+                color: "var(--fg-muted)", cursor: "pointer", padding: 0,
+              }}
+            >
+              <ChevronsUpDown size={12} />
+            </button>
+          )}
+        </div>
         {/*
           折叠态**不渲染**布局操作胶囊：胶囊有 5 个按钮（约 120px 宽），锚在右上角，
           在 48px 的竖条里会整个盖住图标 —— 实测点图标展开时命中的是胶囊的「更多」。

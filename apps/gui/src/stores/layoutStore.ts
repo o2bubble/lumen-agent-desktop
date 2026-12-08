@@ -1597,10 +1597,16 @@ export function setGroupAlwaysShowTabBar(groupId: string, on: boolean) {
   }));
 }
 
-/** 该组的标签栏当前是不是竖排（activity 系的任意变体）。 */
+/**
+ * 该组的标签栏当前是不是竖排。
+ *
+ * 只有 `activity`（左侧竖栏）与 `activity-right`（右侧竖栏）是竖的；
+ * **`activity-bottom` 是横排**（底部横条）。把它算成竖排会让菜单文案反掉 ——
+ * 用户看到一个横条，菜单却提示「改为横排」（实测）。
+ */
 export function isGroupBarVertical(groupId: string): boolean {
   const style = findGroup(tree, groupId)?.tabStyle;
-  return style === "activity" || style === "activity-right" || style === "activity-bottom";
+  return style === "activity" || style === "activity-right";
 }
 
 /** 调整复合子 tab 在父 tab 内的顺序 */

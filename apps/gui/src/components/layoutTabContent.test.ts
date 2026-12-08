@@ -428,10 +428,16 @@ describe("标签栏方向切换（setGroupTabStyle）", () => {
     expect("tabStyle" in findGroup(getTree(), "sw")!).toBe(false);
   });
 
-  it("activity-bottom 也算竖排系（菜单据此显示正确的切换文案）", () => {
+  it("activity-bottom **是横排**，不该算进竖排系（否则菜单文案反掉）", () => {
     const g: TabGroup = { type: "group", id: "ab", tabStyle: "activity-bottom", tabs: [tab("sk-a", "a")], activeTabId: "a" };
     setTree({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
-    expect(isGroupBarVertical("ab")).toBe(true);
+    expect(isGroupBarVertical("ab")).toBe(false);
+  });
+
+  it("activity-right 是竖排", () => {
+    const g: TabGroup = { type: "group", id: "ar", tabStyle: "activity-right", tabs: [tab("sk-a", "a")], activeTabId: "a" };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100], children: [g] });
+    expect(isGroupBarVertical("ar")).toBe(true);
   });
 
   it("切到竖排后渲染出图标栏（两个标签才会显示 —— 单个标签在非布局模式下省空间）", () => {
@@ -663,6 +669,42 @@ describe("包装列折叠时不能是空白条（旧版用户看到「折叠的�
     // 应当渲染图标（title=面板标题），而不是一条什么都没有的空 div
     expect(html).toContain('title="sk-a"');
     expect(html).toContain('title="sk-b"');
+  });
+});
+
+describe("折叠后标签栏样式与展开态一致（用户实测：样式不该变）", () => {
+  const g: TabGroup = {
+    type: "group", id: "cg", activeTabId: "t1",
+    tabs: [tab("sk-a", "t1"), tab("sk-b", "t2")],
+  };
+  const wrap = (grp: TabGroup): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+       children: [grp, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
+
+  it("折叠后仍然渲染标签条（data-tab-strip），不是换成图标条", () => {
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    const html = render();
+    expect(html).toContain('data-group-id="cg"');
+    expect(html).toContain('data-tab-strip="true"');
+  });
+
+  it("折叠后标签仍带文字标题（与展开态同一套 TAB_ITEM）", () => {
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    const html = render();
+    // 标签标题 "sk-a" 应作为标签文字出现（而不是只剩图标）
+    expect(html).toContain("<span>sk-a</span>");
+    expect(html).toContain("<span>sk-b</span>");
+  });
+
+  it("折叠后不渲染内容区", () => {
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    const html = render();
+    expect(html).not.toContain("CONTENT_SK-A");
+  });
+
+  it("折叠态是横条（data-collapsed-strip=horizontal）", () => {
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    expect(render()).toContain('data-collapsed-strip="horizontal"');
   });
 });
 
