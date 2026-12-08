@@ -130,3 +130,42 @@ describe("buildTabMenu — 在标签内新建布局", () => {
     expect(findItem(menu, "关闭标签")!.disabled).toBeFalsy();
   });
 });
+
+// ── 更换图标：带内部布局的标签也必须有入口 ──
+//
+// 2026-12-08 用户实测报「内部包含布局的这个标签我现在怎么更换图标呢」——
+// 图标选择只加在了「复合标签」菜单和胶囊的「更多」里，漏了普通标签这条主路径
+// （带内部布局的标签走的正是 buildTabMenu）。
+
+describe("buildTabMenu — 更换图标", () => {
+  it("普通标签：菜单里有「更换图标」，且带子菜单", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "更换图标");
+    expect(item).toBeDefined();
+    expect(item!.children?.length).toBeGreaterThan(20);
+  });
+
+  it("带内部布局的标签：同样有「更换图标」，且包含内层面板快捷项", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    createTabLayout(GID, "t1", "files");
+    const withLayout = tabById("t1");
+    expect(withLayout.layout).toBeDefined();
+
+    const item = findItem(buildTabMenu(GID, withLayout), "更换图标");
+    expect(item).toBeDefined();
+    const labels = (item!.children ?? []).filter((c) => !c.separator).map((c) => c.label ?? "");
+    // 第一项是「跟随自动」
+    expect(labels[0]).toContain("跟随自动");
+    // 内层面板的标题也在（快捷项）
+    expect(labels.some((l) => l.includes("文件") || l.includes("会话"))).toBe(true);
+  });
+
+  it("选择某项后写进 iconOverride，且镜像不再覆盖它", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const item = findItem(buildTabMenu(GID, tabById("t1")), "更换图标")!;
+    const dbItem = (item.children ?? []).find((c) => !c.separator && (c.label ?? "").includes("database"))!;
+    expect(dbItem).toBeDefined();
+    dbItem.action?.();
+    expect(tabById("t1").iconOverride).toBe("database");
+  });
+});

@@ -1330,6 +1330,12 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
     ...floatInsideItem,
     ...collapseItem,
     ...tabStyleItem,
+    // 更换图标 —— 带内部布局的标签也能改（图标默认镜像活动内层面板，
+    // 这里就是覆盖入口；先前列了复合标签与胶囊菜单，漏了这条主路径）
+    {
+      label: t("layout.changeIcon"),
+      children: buildIconPickerItems(groupId, tab),
+    },
     {
       label: t("layout.floatTab"),
       action: () => {

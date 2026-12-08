@@ -468,6 +468,26 @@ describe("图标覆盖（iconOverride）", () => {
     expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("database");
   });
 
+  it("设置覆盖后**立即**更新渲染用的 icon（不用等标题刷新）", () => {
+    // 用户实测：菜单里已显示 ✓，但标签图标不变 —— 因为只写了 iconOverride，
+    // 而标签条渲染的是 tab.icon（由镜像在标题刷新时维护）。
+    const { tree } = outerTree([hostWithLayout()], "host-i");
+    setTree(tree);
+    refreshAllTitles();
+    setTabIconOverride("outer-g", "host-i", "database");
+    expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("database");
+  });
+
+  it("清除覆盖时，带布局的标签立即回到镜像图标", () => {
+    const { tree } = outerTree([hostWithLayout({ iconOverride: "database", icon: "database" })], "host-i");
+    setTree(tree);
+    setTabIconOverride("outer-g", "host-i", undefined);
+    const t = findGroup(getTree(), "outer-g")!.tabs[0];
+    expect("iconOverride" in t).toBe(false);
+    // 镜像取内层活动面板的图标（测试夹具里内层面板 icon 是 default）
+    expect(t.icon).toBe("default");
+  });
+
   it("清除覆盖后回到自动", () => {
     const { tree } = outerTree([hostWithLayout({ iconOverride: "database" })], "host-i");
     setTree(tree);

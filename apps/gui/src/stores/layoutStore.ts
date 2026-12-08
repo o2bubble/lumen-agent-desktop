@@ -1571,7 +1571,19 @@ export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpe
       if (t.id !== tabId) return t;
       const { iconOverride: _drop, ...rest } = t;
       void _drop;
-      return icon ? { ...rest, iconOverride: icon } : rest;
+      const next: TabInstance = icon ? { ...rest, iconOverride: icon } : rest;
+      /**
+       * **同时更新实际渲染用的 `icon`**。
+       *
+       * 标签条渲染的是 `iconFor(tab.icon)`，而 `icon` 平时由镜像
+       * （`mirrorInnerMeta`，只在标题刷新 / 内层切换时跑）维护。只写
+       * `iconOverride` 而不动 `icon`，用户点完图标后**界面上不会变**，
+       * 要等下一次标题刷新才生效（实测：菜单已显示 ✓、标签还是旧图标）。
+       */
+      if (icon) return { ...next, icon };
+      // 清除覆盖 → 回到镜像：带内部布局的标签重新取内层活动面板的图标
+      const mirrored = t.layout && !t.children?.length ? mirrorInnerMeta({ ...t, iconOverride: undefined }) : null;
+      return mirrored ? { ...next, icon: mirrored.icon } : next;
     }),
   })));
 }
