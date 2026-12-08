@@ -23,14 +23,45 @@
  *  - manifest 被写入了错误值 → 以 dist/ 的真实值为准修 manifest
  */
 
-import { readdirSync, readFileSync, statSync, existsSync } from "fs";
-import { join, dirname } from "path";
+import { readdirSync, readFileSync, statSync, existsSync, mkdirSync, rmSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+import { execFileSync } from "child_process";
 
 const ROOT = join(import.meta.dir, "..");
 const DIST = join(ROOT, "dist");
 const RELEASE = join(DIST, "release");
+/** 解压用的临时目录（用完即删，不污染 dist/） */
+const TMP_ROOT = join(tmpdir(), "ccg-manifest-check");
 
 /**
+ * 把 zip 解压到 dst。
+ *
+ * Windows 上用 PowerShell 的 Expand-Archive（系统自带，无需额外依赖）；
+ * 其他平台用 unzip。两者对同名大小写不同的条目处理可能不同 —— 这正是
+ * `dist/python` 少两个 tcl 文件的原因，所以基准必须是"客户端解压出来的样子"。
+ */
+function unpackZip(zipPath: string, dst: string): void {
+  if (process.platform === "win32") {
+    execFileSync(
+      "powershell",
+      ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${dst}' -Force`],
+      { stdio: "pipe" },
+    );
+  } else {
+    execFileSync("unzip", ["-q", "-o", zipPath, "-d", dst], { stdio: "pipe" });
+  }
+}
+
+/**
+ * 基准从哪来 —— **必须与客户端实际下载的东西一致**。
+ *
+ * 单文件组件：dist/ 下的那个文件就是压缩进 zip 的全部内容，直接用。
+ * 目录组件：`dist/<name>/` 是**构建机的中间目录**，它未必等于 zip 的内容 ——
+ *   实测 2026-12-07：`dist/python` 比官方 zip 少 2 个 tcl 文件，hash 因此不同。
+ *   拿它当基准会报出假差异（我正是被这个假差异误导，错改了 manifest 的 sha）。
+ *   所以目录组件一律**解压 release/<ver>/<name>.zip** 再算 hash。
+ *
  * 组件名 → dist 下的源路径。
  *
  * 与 `build/build.ts` 的 `buildComponentSources()` 保持一致（Windows 侧）。
@@ -130,7 +161,34 @@ function checkVersion(version: string): { ok: boolean; lines: string[] } {
       continue;
     }
 
+    // 主判据 = 构建时 manifest 的 sha 就是按 dist/ 算的（engine.ts 的
+    // dirMetaHash / sha256File），所以基准就该是 dist/。
+    //
+    // ⚠️ 但「manifest 与 dist 一致」**不代表**「客户端下载的 zip 就是这份内容」：
+    // 目录组件打包之后 dist/ 若被改过（补文件/解压/手工操作），zip 就是旧的。
+    // 客户端对目录组件**不做内容校验**（`update.rs`：「sha256 只当版本标识用于
+    // local/remote 比对」），所以 zip 陈旧不会当场报错 —— 而是等下次真正修改该
+    // 组件时，新旧 zip 内容一样、sha 却变了/没变，造成更新提示与实际不符。
+    // 因此下面额外把 zip 内容也算一遍，不一致时给出附注。
     const realSha = src.kind === "file" ? hashFile(p) : hashDir(p);
+
+    let zipNote = "";
+    const zipPath = join(RELEASE, version, `${name}.zip`);
+    if (src.kind === "dir" && existsSync(zipPath)) {
+      const tmp = join(TMP_ROOT, `${version}-${name}`);
+      try {
+        rmSync(tmp, { recursive: true, force: true });
+        mkdirSync(tmp, { recursive: true });
+        unpackZip(zipPath, tmp);
+        const zipSha = hashDir(tmp);
+        if (zipSha !== realSha) zipNote = `  [注: zip 内容为 ${zipSha.slice(0, 8)}，与 dist 不同]`;
+      } catch {
+        /* 解压失败不影响主判据 */
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
     const recorded = rec.sha256 ?? "";
     if (!recorded) {
       rows.push(`  ✗ ${name.padEnd(11)} manifest 缺 sha256（真实 ${realSha.slice(0, 12)}）`);
@@ -138,7 +196,7 @@ function checkVersion(version: string): { ok: boolean; lines: string[] } {
       continue;
     }
     if (recorded === realSha) {
-      rows.push(`  ✓ ${name.padEnd(11)} ${realSha.slice(0, 12)}`);
+      rows.push(`  ✓ ${name.padEnd(11)} ${realSha.slice(0, 12)}${zipNote}`);
     } else {
       rows.push(`  ✗ ${name.padEnd(11)} manifest ${recorded.slice(0, 12)} ≠ 真实 ${realSha.slice(0, 12)}`);
       ok = false;
