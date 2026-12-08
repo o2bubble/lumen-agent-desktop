@@ -546,6 +546,7 @@ const en: Locale = {
     splitBottom: "Split Bottom",
     emptyGroup: "Drag a tab here",
     changeIcon: "Change Icon",
+    iconFollowAuto: "Follow automatic (current panel)",
     newTabLayout: "New Layout in Tab",
     dissolveTabLayout: "Merge to Single Panel",
     lastInnerTabBlocked: "Can't close the last tab of an inner layout",

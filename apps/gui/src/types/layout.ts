@@ -200,6 +200,14 @@ export interface TabInstance {
   children?: TabInstance[];
   activeChildId?: string | null;
   /**
+   * 用户手动指定的图标（覆盖自动推导）。
+   *
+   * 带内部布局的标签，图标默认**镜像当前活动的内层面板**；复合标签默认取首个
+   * 子面板的图标。设了这个字段就以它为准 —— 用户可能想让这个标签一眼认出来，
+   * 而不是跟着内层切换而变。
+   */
+  iconOverride?: IconSpec;
+  /**
    * 标签自带的**浮动面板**（Tab-scoped floats）。
    *
    * 与全局浮窗（`floatingPanels`）的区别：坐标相对**本标签的内容区**而不是视口，

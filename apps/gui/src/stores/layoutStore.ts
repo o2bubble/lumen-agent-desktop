@@ -106,6 +106,7 @@ function serializeTab(tab: TabInstance): any {
   if (icon) out.icon = icon;
   if (tab.viewId) out.viewId = tab.viewId;
   if (tab.activeChildId) out.activeChildId = tab.activeChildId;
+  if (tab.iconOverride) out.iconOverride = tab.iconOverride;
   if (tab.children) out.children = tab.children.map(serializeTab);
   // 标签自带布局（与 children 互斥，见 deserializeTab）
   if (tab.layout && !tab.children?.length) out.layout = serializeNode(tab.layout);
@@ -314,6 +315,9 @@ function deserializeTab(data: any): TabInstance {
     id: data.id,
     panelId: data.panelId,
     ...(data.viewId ? { viewId: data.viewId } : {}),
+    // 与上面的 icon 同一条规则：只认字符串（内置键或 `svg:`），
+    // 非法值丢弃 —— 让镜像回到自动跟随，而不是卡在一个渲染不出来的图标上
+    ...(typeof data.iconOverride === "string" ? { iconOverride: data.iconOverride as IconSpec } : {}),
     title: data.title,
     ...(iconKey ? { icon: iconKey } : {}),
     ...(children ? { children } : {}),
@@ -502,7 +506,8 @@ function mirrorInnerMeta(tab: TabInstance): { title: string; icon?: IconSpec } {
   const active = tab.layout ? guessActiveInnerTab(tab.layout) : null;
   if (!active) return { title: tab.title, icon: tab.icon };
   const m = panelMetaOf(active);
-  return { title: m.title, icon: m.icon };
+  // 用户手动指定过图标就以它为准 —— 镜像只负责「没指定时跟随内层活动面板」
+  return { title: m.title, icon: tab.iconOverride ?? m.icon };
 }
 
 /** Walk the layout tree and restore titles from panel registry (persisted titles are stale after i18n/code updates) */
@@ -1551,6 +1556,24 @@ export function setGroupTabStyle(groupId: string, style: "activity" | undefined)
     void _drop;
     return style ? { ...rest, tabStyle: style } : rest;
   }));
+}
+
+/**
+ * 设置/清除用户指定的图标覆盖。
+ *
+ * 传 undefined = 恢复自动（带内部布局的标签回到「跟随活动内层面板」，
+ * 复合标签回到第一个子面板的图标）。
+ */
+export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpec | undefined) {
+  setTree(mapGroup(tree, groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      const { iconOverride: _drop, ...rest } = t;
+      void _drop;
+      return icon ? { ...rest, iconOverride: icon } : rest;
+    }),
+  })));
 }
 
 /** 切换「单标签也显示标签栏」。false 时把字段删掉（与从未设过等价）。 */

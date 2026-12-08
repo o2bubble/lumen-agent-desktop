@@ -10,8 +10,8 @@
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
-import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, serializeLayout, deserializeLayout } from "../stores/layoutStore";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, buildIconPickerItems } from "./LayoutRenderer";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -433,6 +433,73 @@ describe("标签栏方向切换（setGroupTabStyle）", () => {
   });
 });
 
+describe("图标覆盖（iconOverride）", () => {
+  const hostWithLayout = (extra: Record<string, unknown> = {}): TabInstance => ({
+    id: "host-i", panelId: "sk-host", title: "host", ...extra,
+    layout: { type: "split", id: "inner", direction: "horizontal", sizes: [50, 50], children: [
+      { type: "group", id: "ia", tabs: [tab("sk-a", "ia1")], activeTabId: "ia1" },
+      { type: "group", id: "ib", tabs: [tab("sk-b", "ib1")], activeTabId: "ib1" },
+    ] },
+  });
+
+  it("默认：图标镜像当前活动的内层面板", () => {
+    const { tree } = outerTree([hostWithLayout()], "host-i");
+    setTree(tree);
+    refreshAllTitles();
+    expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("default");
+  });
+
+  it("设了 iconOverride：镜像不再覆盖它", () => {
+    const { tree } = outerTree([hostWithLayout({ iconOverride: "database" })], "host-i");
+    setTree(tree);
+    refreshAllTitles();
+    expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("database");
+    // 切内层活动面板也不该把它改掉
+    setActiveTab("ib", "ib1");
+    expect(findGroup(getTree(), "outer-g")!.tabs[0].icon).toBe("database");
+  });
+
+  it("清除覆盖后回到自动", () => {
+    const { tree } = outerTree([hostWithLayout({ iconOverride: "database" })], "host-i");
+    setTree(tree);
+    setTabIconOverride("outer-g", "host-i", undefined);
+    expect("iconOverride" in findGroup(getTree(), "outer-g")!.tabs[0]).toBe(false);
+  });
+
+  it("序列化保留覆盖；内部布局里的标签也保留", () => {
+    const innerTab: TabInstance = { ...tab("sk-b", "ib1"), iconOverride: "combine" };
+    const host: TabInstance = {
+      ...tab("sk-a", "host-j"), iconOverride: "gitBranch",
+      layout: { type: "group", id: "ig", tabs: [innerTab], activeTabId: "ib1" },
+    };
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100],
+      children: [{ type: "group", id: "g", tabs: [host], activeTabId: "host-j" }] });
+    const saved: any = serializeLayout();
+    const savedHost = saved.tree.children[0].tabs[0];
+    expect(savedHost.iconOverride).toBe("gitBranch");
+    expect(savedHost.layout.tabs[0].iconOverride).toBe("combine");
+
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    const backHost = (back.tree as any).children[0].tabs[0];
+    expect(backHost.iconOverride).toBe("gitBranch");
+    expect(backHost.layout.tabs[0].iconOverride).toBe("combine");
+  });
+
+  it("非字符串的覆盖值被丢弃（旧数据/垃圾）", () => {
+    const bad = {
+      version: 2,
+      tree: { type: "group", id: "g", activeTabId: "a", tabs: [
+        { id: "a", panelId: "sk-a", title: "a", iconOverride: { foo: 1 } },
+        { id: "b", panelId: "sk-b", title: "b", iconOverride: 42 },
+      ] },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    expect("iconOverride" in (back.tree as any).tabs[0]).toBe(false);
+    expect("iconOverride" in (back.tree as any).tabs[1]).toBe(false);
+  });
+});
+
 describe("单标签是否显示标签栏（用户可控）", () => {
   const single = (extra: Record<string, unknown> = {}): TabGroup => ({
     type: "group", id: "one", tabs: [tab("sk-a", "a")], activeTabId: "a", ...extra,
@@ -577,5 +644,47 @@ describe("布局模式下单标签组的标签栏", () => {
     setTree(tree);
     layoutMode.set(false);
     expect(render()).toContain('data-tab-strip="true"');
+  });
+});
+
+describe("图标选择菜单（buildIconPickerItems）", () => {
+  // 两个内层面板用**不同图标** —— 同图标会按图标去重（这是刻意行为：
+  // 同图标没必要列两条），用默认图标测不出「内层面板快捷项」这一档
+  const host: TabInstance = {
+    id: "h", panelId: "sk-host", title: "host",
+    layout: { type: "split", id: "i", direction: "horizontal", sizes: [50, 50], children: [
+      { type: "group", id: "a", tabs: [{ id: "a1", panelId: "sk-a", title: "面板甲", icon: "files" }], activeTabId: "a1" },
+      { type: "group", id: "b", tabs: [{ id: "b1", panelId: "sk-b", title: "面板乙", icon: "terminal" }], activeTabId: "b1" },
+    ] },
+  };
+
+  it("第一项是「跟随自动」，且列出全部内置图标", () => {
+    setTree({ type: "split", id: "root", direction: "vertical", sizes: [100],
+      children: [{ type: "group", id: "g", tabs: [host], activeTabId: "h" }] });
+    const items = buildIconPickerItems("g", host);
+    expect(items[0].label).toContain("跟随自动");
+    // 内置图标数 = Icons 的键数（减去被内层面板段吸收的）+ 分隔符 + 跟随项
+    const labels = items.filter((i) => !i.separator).map((i) => i.label!);
+    expect(labels.length).toBeGreaterThan(20);
+    expect(labels.some((l) => l.includes("database"))).toBe(true);
+    expect(labels.some((l) => l.includes("gitBranch"))).toBe(true);
+  });
+
+  it("带内部布局时，顶部给出内层面板快捷项（按面板标题）", () => {
+    const items = buildIconPickerItems("g", host);
+    const labels = items.filter((i) => !i.separator).map((i) => i.label!);
+    expect(labels.some((l) => l.includes("面板甲"))).toBe(true);
+    expect(labels.some((l) => l.includes("面板乙"))).toBe(true);
+    // 已在内层面板段用过的图标键，不再在后面的内置列表里重复出现
+    // （内层项显示的是面板标题「面板甲」，所以裸键名 "files" 应该一条都没有）
+    expect(labels.filter((l) => l.replace("✓ ", "") === "files")).toHaveLength(0);
+    expect(labels.filter((l) => l.replace("✓ ", "") === "terminal")).toHaveLength(0);
+  });
+
+  it("已设置的覆盖值带勾选标记", () => {
+    const withOvr: TabInstance = { ...host, iconOverride: "database" };
+    const items = buildIconPickerItems("g", withOvr);
+    const db = items.find((i) => !i.separator && i.label!.includes("database"));
+    expect(db?.label).toContain("✓");
   });
 });

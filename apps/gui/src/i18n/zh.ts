@@ -545,6 +545,7 @@ const zh = {
     splitBottom: "向下分割",
     emptyGroup: "拖拽标签页到此处",
     changeIcon: "更换图标",
+    iconFollowAuto: "跟随自动（当前面板）",
     newTabLayout: "在标签内新建布局",
     dissolveTabLayout: "合并为单面板",
     lastInnerTabBlocked: "不能关闭内部布局的最后一个标签",

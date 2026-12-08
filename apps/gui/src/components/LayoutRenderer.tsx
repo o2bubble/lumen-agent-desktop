@@ -6,12 +6,13 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, setTabIcon, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
-import { GROUP_ICON_POOL, iconFor, isSvgIconSpec } from "../utils/icons";
+import { Icons, iconFor } from "../utils/icons";
+import type { IconKey, IconSpec } from "../types/layout";
 import { layoutMode } from "../stores/layoutMode";
 import { FloatingPanelView } from "./FloatingRenderer";
 import { shouldAcceptTarget, pickInnermostGroup, resolveSourceScope, tabScope, ROOT_SCOPE, type DragScope } from "../stores/dragScope";
@@ -1169,6 +1170,65 @@ function TabLayoutBadge() {
 
 // ── 右键菜单构建 ──
 
+/**
+ * 「更换图标」子菜单 —— 列出**所有内置图标**给用户挑，而不是逐个循环。
+ *
+ * 对带内部布局 / 复合子标签的标签，额外在顶部给出「内部面板的图标」快捷项：
+ * 用户想要的往往是「用内层某个面板的图标」，从一长串内置键里找太费劲。
+ *
+ * 两项特殊动作：
+ *  - 「跟随自动」：清掉覆盖，回到默认（内部布局跟随活动面板 / 复合取首个子面板）
+ *  - 每个内置键一项，勾选当前生效的那个
+ */
+export function buildIconPickerItems(groupId: string, tab: TabInstance): ContextMenuItem[] {
+  // 内部面板（带布局 → 布局里的标签；复合 → children）
+  const innerPanels: TabInstance[] = [];
+  if (tab.layout) {
+    const walk = (n: LayoutNode) => {
+      if (n.type === "group") { innerPanels.push(...n.tabs); return; }
+      n.children.forEach(walk);
+    };
+    walk(tab.layout);
+  }
+  if (tab.children?.length) innerPanels.push(...tab.children);
+
+  const pickIcon = (icon: IconSpec | undefined) => () => setTabIconOverride(groupId, tab.id, icon);
+  const current = tab.iconOverride;
+
+  const items: ContextMenuItem[] = [];
+  items.push({
+    label: current ? "↺ " + t("layout.iconFollowAuto") : "✓ " + t("layout.iconFollowAuto"),
+    action: pickIcon(undefined),
+  });
+
+  // 内部面板各一档（去重：同图标只留一条，标签用面板标题）
+  if (innerPanels.length > 0) {
+    items.push({ separator: true });
+    const seen = new Set<string>();
+    for (const p of innerPanels) {
+      const icon = (typeof p.icon === "string" ? p.icon : undefined) ?? getPanel(p.panelId)?.icon;
+      const key = String(icon);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        label: (current === icon ? "✓ " : "") + p.title,
+        action: pickIcon(icon),
+      });
+    }
+  }
+
+  items.push({ separator: true });
+  for (const key of Object.keys(Icons) as IconKey[]) {
+    // 内部面板那一段已经列过的键不重复
+    if (innerPanels.some((p) => (p.icon ?? getPanel(p.panelId)?.icon) === key)) continue;
+    items.push({
+      label: (current === key ? "✓ " : "") + key,
+      action: pickIcon(key),
+    });
+  }
+  return items;
+}
+
 /** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
 export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
   const group = findGroup(getTree(), groupId);
@@ -1319,14 +1379,9 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
       disabled: (tab.children?.length ?? 0) < 2,
     },
     {
+      // 换成子菜单：列出内层面板图标 + 全部内置图标，比逐个循环好用得多
       label: t("layout.changeIcon"),
-      action: () => {
-        // 非候选池图标(undefined/"default"/面板键/svg:)→ idx -1 → 回到池首
-        const cur = tab.icon && !isSvgIconSpec(tab.icon) ? tab.icon : "default";
-        const currentIdx = GROUP_ICON_POOL.indexOf(cur);
-        const next = GROUP_ICON_POOL[(currentIdx + 1) % GROUP_ICON_POOL.length];
-        setTabIcon(groupId, tab.id, next);
-      },
+      children: buildIconPickerItems(groupId, tab),
     },
     {
       label: t("layout.closeTab"),
@@ -1538,12 +1593,8 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
   const moreItems: ContextMenuItem[] = [
     {
       label: t("layout.changeIcon"),
-      action: () => {
-        if (!dragTab) return;
-        const cur = dragTab.icon && !isSvgIconSpec(dragTab.icon) ? dragTab.icon : "default";
-        const currentIdx = GROUP_ICON_POOL.indexOf(cur);
-        setTabIcon(groupId, dragTab.id, GROUP_ICON_POOL[(currentIdx + 1) % GROUP_ICON_POOL.length]);
-      },
+      disabled: !dragTab,
+      children: dragTab ? buildIconPickerItems(groupId, dragTab) : [],
     },
     {
       label: t("layout.openInNewWindow"),
