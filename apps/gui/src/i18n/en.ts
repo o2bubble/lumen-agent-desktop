@@ -526,6 +526,8 @@ const en: Locale = {
     copyLink: "Copy Link",
   },
   layout: {
+    movedToRegion: "Moved \"{panel}\" to {region}",
+    region: { left: "left sidebar", right: "chat area", top: "editor area", bottom: "bottom panel" },
     primaryPanel: "Tab's main panel",
     primaryActive: "Follow active inner panel",
     iconInnerSection: "Inner panels",

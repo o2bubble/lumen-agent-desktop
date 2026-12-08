@@ -525,6 +525,8 @@ const zh = {
     copyLink: "复制链接",
   },
   layout: {
+    movedToRegion: "已把「{panel}」移入{region}",
+    region: { left: "左侧边栏", right: "聊天区", top: "编辑器区", bottom: "底部面板" },
     primaryPanel: "标签主面板",
     primaryActive: "跟随当前内层面板",
     iconInnerSection: "内层面板",

@@ -14,6 +14,7 @@ import type { TabInstance } from "../types/layout";
 import { iconFor } from "../utils/icons";
 import type { IconSpec } from "../types/layout";
 import { layoutMode } from "../stores/layoutMode";
+import { addStatusMessage } from "../stores/statusMsgStore";
 import { FloatingPanelView } from "./FloatingRenderer";
 import IconPicker, { openIconPicker } from "./IconPicker";
 import { canOverrideIcon } from "./iconChoices";
@@ -674,6 +675,35 @@ export function getScopeRejected(): boolean {
 let targetListeners: (() => void)[] = [];
 let layoutRef: { current: HTMLDivElement | null } = { current: null };
 
+// ── 边界拖放后的目标组高亮 ──
+//
+// 「拖到左边界 = 移进左侧边栏」是对的语义（用户确认），但结果太隐蔽：
+// 面板从原处消失、只变成侧边栏里一个 36px 图标，看着像什么都没发生。
+// 这里让目标组在一次拖放后**短暂高亮**，配合状态栏提示，明确「东西去哪了」。
+
+let flashGroupId: string | null = null;
+let flashTimer: ReturnType<typeof setTimeout> | null = null;
+let flashListeners: (() => void)[] = [];
+
+export function getFlashGroupId(): string | null {
+  return flashGroupId;
+}
+
+function subscribeFlash(fn: () => void) {
+  flashListeners.push(fn);
+  return () => { flashListeners = flashListeners.filter((l) => l !== fn); };
+}
+
+function flashGroup(id: string) {
+  flashGroupId = id;
+  flashListeners.forEach((fn) => fn());
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => {
+    flashGroupId = null;
+    flashListeners.forEach((fn) => fn());
+  }, 1400);
+}
+
 function subscribeTarget(fn: () => void) {
   targetListeners.push(fn);
   return () => { targetListeners = targetListeners.filter(l => l !== fn); };
@@ -941,6 +971,16 @@ function executeDrop(explicitTarget?: DropTarget) {
     addTab(gid, newTab());
     cleanSource();
     dragState.tab = null;
+    // 语义是「移进那片区域」，但目标常是图标栏 —— 不提示的话看着像什么都没发生
+    flashGroup(gid);
+    // 必须用 success（info 级别只进历史日志、不弹 Toast，用户看不到）
+    addStatusMessage(
+      t("layout.movedToRegion", {
+        panel: tab.title,
+        region: t(`layout.region.${target.side}`),
+      }),
+      "success",
+    );
     return;
   }
 
@@ -1929,6 +1969,8 @@ function TabGroupView({ node, probe, scope }: {
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
         style={{
           display: "flex",
+          // 拖进侧边栏时，新面板只变成一个 36px 图标 —— 高亮目标组才看得出来
+          ...(getFlashGroupId() === node.id ? { outline: "2px solid var(--accent)", outlineOffset: -2 } : null),
           flexDirection: stripHorizontal ? "column" : "row",
           flex: collapsed ? undefined : 1,
           ...(collapsed
@@ -2129,6 +2171,7 @@ function TabGroupView({ node, probe, scope }: {
   const showTabBar = node.tabs.length > 1 || dragState.active
     || layoutMode.enabled || node.alwaysShowTabBar === true;
 
+  const flash = getFlashGroupId() === node.id;
   return (
     <div
       ref={containerRef}
@@ -2136,6 +2179,8 @@ function TabGroupView({ node, probe, scope }: {
       className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
       style={{
         ...GROUP_DEFAULT,
+        // 刚被拖入的目标组短暂描边（配合状态栏提示，回答「东西去哪了」）
+        ...(flash ? { outline: "2px solid var(--accent)", outlineOffset: -2 } : null),
         ...hintBorder("left"), ...hintBorder("right"),
         ...hintBorder("top"), ...hintBorder("bottom"),
       }}
@@ -2323,6 +2368,8 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
 
   // 作用域被拒的实时反馈（拖拽期间悬停在禁投区域）
   useEffect(() => subscribeScopeRejected(() => setVersion((v) => v + 1)), []);
+  // 边界拖放后的目标组高亮
+  useEffect(() => subscribeFlash(() => setVersion((v) => v + 1)), []);
   useEventHandler<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED, () => setVersion((v) => v + 1));
 
   useEffect(() => {
