@@ -38,7 +38,10 @@ export function PermissionPrompt({ onAllow, onAllowAlways, onDeny }: {
   if (!req) return null;
 
   return (
-    <div style={{
+    <div
+      // 布局侧据此阻止「数据更新自动展开」的 5 秒收回（审批期间必须一直可见可答）
+      data-permission-prompt=""
+      style={{
       position: "absolute", bottom: 0, left: 16, right: 16,
       backgroundColor: "var(--bg-root)", border: "1px solid var(--accent)", borderRadius: 8,
       boxShadow: "0 4px 16px rgba(0,0,0,0.15)", padding: 12, zIndex: 100,

@@ -914,9 +914,13 @@ export function setHoverFocusGroup(id: string | null) {
   hoverFocusGroupId = id;
   hoverOpenListeners.forEach((fn) => fn());
 }
-/** 这个组此刻是否被 hold（钉住或焦点在内）→ 应按展开态渲染 */
+/** 这个组此刻是否被 hold（钉住、或焦点保持着悬停预览）→ 应按展开态渲染 */
 export function isGroupHeldOpen(id: string): boolean {
-  return hoverPinnedGroupId === id || hoverFocusGroupId === id;
+  if (hoverPinnedGroupId === id) return true;
+  // 焦点保持**只对悬停展开生效** —— 它防的是「鼠标移开时把正在输入的面板收走」。
+  // 数据更新引起的自动展开由 5 秒定时器负责收回，不能被焦点冻住
+  //（用户实测：插入文字 → 输入框获得焦点 → 面板再也不收，Toast 承诺的 5 秒落空）。
+  return hoverFocusGroupId === id && getHoverOpenGroupId() === id;
 }
 
 const lastMousePos = { x: 0, y: 0 };

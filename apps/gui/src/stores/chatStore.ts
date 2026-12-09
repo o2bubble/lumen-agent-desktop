@@ -3,6 +3,7 @@
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { emptyChatState } from "../chat/chatReduce";
+import { resumePendingAutoCollapse } from "./layoutStore";
 
 /** 程序消息的成因 —— 决定消息列表里显示的徽标文案。
  *
@@ -193,9 +194,26 @@ export function isChatReady(s?: ChatState): boolean {
   return !!(st.connected && st.sessionsLoaded);
 }
 
+/**
+ * 审批弹层出现/消失的副作用（用户要求）：
+ *  · 出现 = 聊天输入区的一次**数据更新** —— 发 PANEL_UPDATED。输入区折叠着时
+ *    审批弹层是看不见的（内容 display:none），不开自动展开的话 AI 就像卡死了；
+ *  · 消失 = 「自动收回」的阻塞解除，被推迟的收回重新计时。
+ */
+function reactToPendingControlRequest(prev: ControlRequest | null, next: ControlRequest | null) {
+  // 新请求（含「上一个没清就换成新请求」的替换）都是新数据，发一次
+  if (next && (!prev || prev.request_id !== next.request_id)) {
+    windowBus.emit(Events.PANEL_UPDATED, { panelId: "chat-input" });
+  } else if (prev && !next) {
+    resumePendingAutoCollapse();
+  }
+}
+
 export function updateChatState(partial: Partial<ChatState>) {
+  const prevReq = state.pendingControlRequest;
   state = { ...state, ...partial };
   windowBus.emit(Events.CHAT_STATE_CHANGED, { state: { ...state } }, { sticky: true });
+  reactToPendingControlRequest(prevReq, state.pendingControlRequest);
 }
 
 export function addMessage(msg: ChatMessage) {
@@ -219,8 +237,12 @@ export function setMessages(msgs: ChatMessage[]) {
 /** Replace the entire chat state in one emit — used by the chatReduce runner
  *  to apply a fold result (single emit per wire message). */
 export function replaceState(next: ChatState) {
+  const prevReq = state.pendingControlRequest;
   state = { ...next };
   windowBus.emit(Events.CHAT_STATE_CHANGED, { state: { ...state } }, { sticky: true });
+  // control_request 走 reducer → 这里；清除走 updateChatState / chatSession 路径。
+  // 两条入口都要检查，审批出现/消失的副作用才不会漏。
+  reactToPendingControlRequest(prevReq, state.pendingControlRequest);
 }
 
 export function updateLastAssistant(fn: (m: ChatMessage) => ChatMessage) {

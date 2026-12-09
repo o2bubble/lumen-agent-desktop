@@ -6,6 +6,7 @@ import type { ChatInsertTextPayload, ChatAddReferencePayload, SettingsChangedPay
 import { formatReference } from "../../utils/referenceParser";
 import { saveClipboardItem, resolvePaste, collectPaste, isRealFilePath, defaultReadDir, defaultReadClipboardFiles, ensurePlainPasteTracking, isPlainPasteHeld } from "../../services/clipboardService";
 import { getChatState, isChatReady } from "../../stores/chatStore";
+import { resumePendingAutoCollapse } from "../../stores/layoutStore";
 import { getSettings } from "../../stores/settingsStore";
 import { createComposerUndo, type ComposerSnapshot, type SnapshotKind } from "../../services/composerUndo";
 import type { SlashCommand } from "../../stores/chatStore";
@@ -261,6 +262,14 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
   const updateHasText = useCallback(() => {
     if (divRef.current) setHasText(hasContent(divRef.current));
   }, []);
+
+  // 输入框清空 → 解除「阻止自动收回」：被数据更新自动展开的组重新开始 5 秒计时。
+  // 有内容期间布局侧不收（见 layoutStore.autoCollapseBlocked 读的 data 标记）。
+  const prevHasTextRef = useRef(false);
+  useEffect(() => {
+    if (prevHasTextRef.current && !hasText) resumePendingAutoCollapse();
+    prevHasTextRef.current = hasText;
+  }, [hasText]);
 
   /**
    * 把编辑器当前状态记进撤销栈。
@@ -670,6 +679,8 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
           contentEditable
           suppressContentEditableWarning
           data-placeholder={t("chat.placeholder")}
+          // 布局侧据此判断「输入框有内容 → 阻止数据更新自动展开的收回」
+          data-chat-input-has-content={hasText ? "1" : "0"}
           onClick={handleComposerClick}
           onInput={handleInput}
           onPaste={handlePaste}

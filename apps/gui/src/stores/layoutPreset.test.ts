@@ -160,6 +160,8 @@ describe("layout presets", () => {
     expect(bottom.id).toBe("bottom-panel");
     expect(bottom.visibility).toBe("collapsed");
     expect(bottom.hoverExpand).toBe(true);
+    // 用户要求写进预设：输入区数据更新时自动展开（预览 5 秒）
+    expect(bottom.autoExpandOnUpdate).toBe(true);
     expect(bottom.tabs.map((t: any) => t.panelId)).toEqual(["chat-input"]);
 
     // 右列：聊天标签带内部布局（上部消息 + 下部折叠的计划/子代理/快捷提示）

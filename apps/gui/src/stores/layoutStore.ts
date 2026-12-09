@@ -2092,8 +2092,68 @@ export const AUTO_COLLAPSE_DELAY_MS = 5000;
 
 const autoCollapseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+/** 定时器到点但被「内容阻塞」推迟收回的组（解除后由 resumePendingAutoCollapse 重新计时）。 */
+const pendingAutoCollapse = new Set<string>();
+
+/**
+ * 自动收回前检查：组内是否还有**不该收走**的东西。
+ *
+ * 用户要求（聊天面板特殊）：输入框有内容时不收，清空后恢复收回；审批弹层
+ * （AI 发起的权限确认）展示期间也不收 —— 收走了用户就看不到/答不了。
+ *
+ * 判定走渲染层提供的 DOM 标记（与焦点检查同一模式，store 不反向依赖组件模块）：
+ *  · `[data-chat-input-has-content="1"]` — InputArea 在输入框有内容时打的标记
+ *  · `[data-permission-prompt]`         — PermissionPrompt 的根节点存在即阻塞
+ */
+function autoCollapseBlocked(groupId: string): boolean {
+  if (typeof document === "undefined") return false;
+  const el = document.querySelector(`[data-group-id="${groupId}"]`);
+  if (!el) return false;
+  return !!el.querySelector('[data-chat-input-has-content="1"], [data-permission-prompt]');
+}
+
+/** 给某组安排（或重排）一次自动收回。被阻塞时推迟并轮询重查。 */
+function scheduleAutoCollapse(groupId: string) {
+  cancelAutoCollapse(groupId);
+  autoCollapseTimers.set(groupId, setTimeout(() => {
+    autoCollapseTimers.delete(groupId);
+    // 到点先看阻塞：输入框还有字 / 审批弹层还开着 → 不收，下一轮再查。
+    // ⚠️ add 必须放在 schedule **之后** —— schedule 内部的 cancelAutoCollapse
+    // 会清 pending（它要覆盖「用户手动操作」的取消语义），顺序反了标记就丢了。
+    if (autoCollapseBlocked(groupId)) {
+      scheduleAutoCollapse(groupId);
+      pendingAutoCollapse.add(groupId);
+      return;
+    }
+    pendingAutoCollapse.delete(groupId);
+    // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
+    const g = findGroup(tree, groupId);
+    if (g && (g.visibility || "expanded") === "expanded") {
+      setGroupCollapsed(groupId);
+    }
+  }, AUTO_COLLAPSE_DELAY_MS));
+}
+
+/**
+ * 阻塞条件解除（输入框清空 / 审批处理完毕）时由持有方调用：
+ * 被推迟的收回**重新开始 5 秒计时**（恢复原来的自动收回逻辑）。
+ */
+export function resumePendingAutoCollapse() {
+  for (const groupId of [...pendingAutoCollapse]) {
+    const g = findGroup(tree, groupId);
+    if (!g || (g.visibility || "expanded") !== "expanded") {
+      pendingAutoCollapse.delete(groupId);
+      continue;
+    }
+    if (autoCollapseBlocked(groupId)) continue; // 还没解除（例如审批后输入框里又有字）
+    pendingAutoCollapse.delete(groupId);
+    scheduleAutoCollapse(groupId);
+  }
+}
+
 /** 取消某个组待执行的自动收回（用户手动操作 / 重新触发时调用）。 */
 export function cancelAutoCollapse(groupId: string) {
+  pendingAutoCollapse.delete(groupId);
   const t = autoCollapseTimers.get(groupId);
   if (t !== undefined) {
     clearTimeout(t);
@@ -2129,22 +2189,11 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     const title = group.tabs.find((t) => t.id === located.tabId)?.title ?? group.id;
     addStatusMessage(t("layout.autoExpandedForUpdate", { panel: title }), "success");
 
-    cancelAutoCollapse(group.id);
-    autoCollapseTimers.set(group.id, setTimeout(() => {
-      autoCollapseTimers.delete(group.id);
-      // 借 DOM 判断「用户此刻正在这个组里」：焦点在组内（打字/输入法组合）就不收回，
-      // 否则会出现「我还在输入呢它自己收缩了」（用户实测）。store 不能反向依赖
-      // 渲染层 —— data-group-id 是渲染层的公共标记，这里只是读它。
-      const el = typeof document !== "undefined"
-        ? document.querySelector(`[data-group-id="${group.id}"]`)
-        : null;
-      if (el && el.contains(document.activeElement)) return;
-      // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
-      const g = findGroup(tree, group.id);
-      if (g && (g.visibility || "expanded") === "expanded") {
-        setGroupCollapsed(group.id);
-      }
-    }, AUTO_COLLAPSE_DELAY_MS));
+    // 5 秒后收回。两道守卫都刻意**不**在这里做：
+    //  · 焦点守卫已删（插入文字会程序化聚焦，焦点一进来就永不收，承诺落空）；
+    //  · 「输入框有内容 / 审批弹层开着」的阻塞放在 scheduleAutoCollapse 里按
+    //    DOM 标记判定 —— 阻塞期间推迟并轮询，解除后由 resumePendingAutoCollapse 重排。
+    scheduleAutoCollapse(group.id);
     return true;
   }
   return false;
@@ -3322,6 +3371,9 @@ function buildDenseLayout(): LayoutNode {
             tabStyle: "activity-bottom",
             visibility: "collapsed",
             hoverExpand: true,
+            // 用户要求写进预设：输入区收到数据更新（插入文字/引用等）时自动展开，
+            // 预览 5 秒后收回（Toast 会提示）。
+            autoExpandOnUpdate: true,
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
             ],
