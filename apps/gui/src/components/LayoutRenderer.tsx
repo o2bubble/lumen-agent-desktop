@@ -462,6 +462,17 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
         const isLast = i === node.children.length - 1;
         const vis = getVis(child);
         const collapsed = vis === "collapsed";
+        /**
+         * 这个 collapsed 子节点此刻是否被**悬停展开**。
+         *
+         * 悬停展开必须连外层 wrapper 的尺寸一起还给它 —— 否则 wrapper 仍是
+         * `flex: 0 0 auto`（折叠列尺寸），内部 `flex: 1` 会把内容撑满整块
+         * （用户实测：「展开占了整个子面板的所有高度」）。
+         *
+         * 尺寸取**布局里分配给它的比例**（normPct）＝「正常非收缩态的大小」。
+         * 只命中组；包装 split 的悬停展开暂不支持（它的条在 CollapsedColumnBar 里）。
+         */
+        const hoverOpened = collapsed && child.type === "group" && getHoverOpenGroupId() === child.id;
 
         if (vis === "hidden") return null;
 
@@ -476,12 +487,14 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
           <React.Fragment key={child.type === "group" ? child.id : (child as SplitNode).id}>
             <div
               ref={(el) => { childRefs.current[i] = el; }}
-              style={collapsed
+              style={collapsed && !hoverOpened
                 ? { flex: "0 0 auto", overflow: "hidden", display: "flex" }
                 : (size <= 0
                     ? { display: "none" }
                     : {
-                        // Only the center panel grows to fill freed space when collapsed
+                        // Only the center panel grows to fill freed space when collapsed.
+                        // （centerIdx 的判定要求「非 collapsed」，所以悬停展开的列
+                        //   天然不会当选 —— 它只需 wrapper 层拿回比例，见上。）
                         flex: anyCollapsed && i === centerIdx
                           ? `1 1 ${normPct.toFixed(1)}%`
                           : `0 1 ${normPct.toFixed(1)}%`,
@@ -663,6 +676,33 @@ type DropTarget =
 
 /** 折叠条悬停展开的延时 —— 防抖动（鼠标划过不该触发展开）。 */
 export const HOVER_EXPAND_DELAY_MS = 300;
+
+/**
+ * 当前正被「悬停展开」的组 id（同一时刻至多一个）。
+ *
+ * 必须是**模块级**而不是 TabGroupView 的局部 state：悬停展开时，除了组内部
+ * 要渲染成展开态，**外层 SplitView 的 wrapper 也要把尺寸还给它** ——
+ * 否则 wrapper 仍是 `flex: 0 0 auto`（折叠列的尺寸），而组内部 `flex: 1`
+ * 去撑，结果内容撑满整块（用户实测：「展开占了整个子面板的所有高度」）。
+ */
+let hoverOpenGroupId: string | null = null;
+let hoverOpenListeners: (() => void)[] = [];
+
+export function getHoverOpenGroupId(): string | null {
+  return hoverOpenGroupId;
+}
+
+export function subscribeHoverOpen(fn: () => void) {
+  hoverOpenListeners.push(fn);
+  return () => { hoverOpenListeners = hoverOpenListeners.filter((l) => l !== fn); };
+}
+
+/** 设置悬停展开的组（null = 全部收起）。测试导出以便直接驱动。 */
+export function setHoverOpenGroup(id: string | null) {
+  if (hoverOpenGroupId === id) return;
+  hoverOpenGroupId = id;
+  hoverOpenListeners.forEach((fn) => fn());
+}
 
 const lastMousePos = { x: 0, y: 0 };
 let currentTarget: DropTarget = null;
@@ -1892,7 +1932,7 @@ function TabGroupView({ node, probe, scope }: {
    * 「折叠条悬停临时展开」—— 只影响渲染，不写 store。
    * 移开鼠标立即收回；关闭该选项时不监听。
    */
-  const [hoverOpen, setHoverOpen] = useState(false);
+  // 悬停展开状态在模块级（见 setHoverOpenGroup 的注释）；重渲染由根组件的订阅驱动
   /**
    * 悬停展开要**延时 300ms** 再触发 —— 鼠标划过、抖动、来回移动都会命中
    * onMouseEnter，立即展开会让布局神经质地闪。
@@ -1906,12 +1946,12 @@ function TabGroupView({ node, probe, scope }: {
     cancelHoverTimer();
     hoverTimerRef.current = setTimeout(() => {
       hoverTimerRef.current = null;
-      setHoverOpen(true);
+      setHoverOpenGroup(node.id);
     }, HOVER_EXPAND_DELAY_MS);
   }, [cancelHoverTimer]);
   const onHoverLeave = useCallback(() => {
     cancelHoverTimer();
-    setHoverOpen(false);
+    setHoverOpenGroup(null);
   }, [cancelHoverTimer]);
   useEffect(() => cancelHoverTimer, [cancelHoverTimer]);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
@@ -1927,7 +1967,7 @@ function TabGroupView({ node, probe, scope }: {
   const effectiveCollapsed = resolveCollapsedView({
     visibility: node.visibility,
     hoverExpand: node.hoverExpand,
-    hoverOpen,
+    hoverOpen: getHoverOpenGroupId() === node.id,
   });
 
   // 解析要渲染的内容：单 panel / 复合组 / 自带布局
@@ -2490,6 +2530,8 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
   useEffect(() => subscribeScopeRejected(() => setVersion((v) => v + 1)), []);
   // 边界拖放后的目标组高亮
   useEffect(() => subscribeFlash(() => setVersion((v) => v + 1)), []);
+  // 悬停展开状态变化（模块级；SplitView 与 TabGroupView 都要重渲染）
+  useEffect(() => subscribeHoverOpen(() => setVersion((v) => v + 1)), []);
   useEventHandler<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED, () => setVersion((v) => v + 1));
   /**
    * 面板数据更新 → 「更新时自动展开」。

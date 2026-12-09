@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, beforeAll, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollapsedView, buildTabMenu } from "./LayoutRenderer";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollapsedView, buildTabMenu, setHoverOpenGroup } from "./LayoutRenderer";
 import { collectIconChoices, canOverrideIcon } from "./iconChoices";
 import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setGroupHoverExpand, setTabIconOverride, handlePanelDataUpdate, cancelAutoCollapse, setGroupAutoExpandOnUpdate, AUTO_COLLAPSE_DELAY_MS, hideGroup, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
@@ -1087,5 +1087,65 @@ describe("autoExpandOnUpdate —— 面板更新时自动展开、5 秒后收回
     item.action?.();
     const after = buildTabMenu("ag", findGroup(getTree(), "ag")!.tabs[0]);
     expect(after.find((i) => (i.label ?? "").includes("面板更新时自动展开"))!.label!.startsWith("✓ ")).toBe(true);
+  });
+});
+
+describe("悬停展开要还原「正常分配尺寸」而不是撑满", () => {
+  const collapsedInVertical = (): LayoutNode => ({
+    type: "split", id: "root-hv", direction: "vertical", sizes: [40, 60],
+    children: [
+      {
+        type: "group", id: "hv", visibility: "collapsed", hoverExpand: true, activeTabId: "a",
+        tabs: [tab("sk-a", "a"), tab("sk-b", "b")],
+      },
+      { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+    ],
+  });
+
+  const wrapperStyleOf = (gid: string): string => {
+    const html = render();
+    const m = html.match(new RegExp(`data-group-id="${gid}"`));
+    if (!m || m.index === undefined) return "";
+    // 往左找最近的父 div 的 style（wrapper 在组外层）
+    const before = html.slice(0, m.index);
+    const lastDiv = before.lastIndexOf("<div style=\"");
+    return html.slice(lastDiv, m.index);
+  };
+
+  it("未悬停：外层 wrapper 是 flex:0 0 auto（折叠列尺寸），组渲染成条", () => {
+    vi.stubGlobal("window", globalThis);
+    setTree(collapsedInVertical());
+    setHoverOpenGroup(null);
+    const html = render();
+    expect(html).toContain('data-collapsed-strip="horizontal"');
+    expect(html).not.toContain("CONTENT_SK-A");
+  });
+
+  it("悬停：wrapper 拿回该列的比例（0 1 40%），组渲染出内容", () => {
+    vi.stubGlobal("window", globalThis);
+    setTree(collapsedInVertical());
+    setHoverOpenGroup("hv");
+    try {
+      const html = render();
+      expect(html).not.toContain('data-collapsed-strip="horizontal"');
+      expect(html).toContain("CONTENT_SK-A");
+      // wrapper 的 flex 应为按比例的 0 1 40%
+      expect(html).toMatch(/flex:0 1 40\.0%/);
+    } finally {
+      setHoverOpenGroup(null);
+    }
+  });
+
+  it("悬停的组不参与 centerIdx 的放大（它只要自己的比例）", () => {
+    vi.stubGlobal("window", globalThis);
+    setTree(collapsedInVertical());
+    setHoverOpenGroup("hv");
+    try {
+      const html = render();
+      // 兄弟（索引 1，最大）是 centerIdx → 仍为 1 1 60%
+      expect(html).toMatch(/flex:1 1 60\.0%/);
+    } finally {
+      setHoverOpenGroup(null);
+    }
   });
 });
