@@ -196,12 +196,74 @@ describe("buildChipMoreMenu — 只放组级/容器级动作", () => {
     expect(items.some((i) => (i.label ?? "").includes("更换图标"))).toBe(false);
   });
 
-  it("保留新窗口打开 / 关闭标签，并在无标签时禁用", () => {
+  it("标签级动作（新窗口 / 关闭标签）在分隔线之后，无标签时禁用", () => {
     const withTab = buildChipMoreMenu({ groupId: GID, dragTab: tab("t1", "sessions"), isPinned: false });
-    expect(withTab).toHaveLength(2);
-    expect(withTab.every((i) => i.disabled === false)).toBe(true);
+    const sep = withTab.findIndex((i) => i.separator);
+    expect(sep).toBeGreaterThan(-1);
+    const tabActions = withTab.slice(sep + 1);
+    expect(tabActions).toHaveLength(2);
+    expect(tabActions.every((i) => i.disabled === false)).toBe(true);
 
     const empty = buildChipMoreMenu({ groupId: GID, dragTab: undefined, isPinned: false });
-    expect(empty.every((i) => i.disabled === true)).toBe(true);
+    expect(empty.slice(sep + 1).every((i) => i.disabled === true)).toBe(true);
+  });
+});
+
+// ── 组级设置住胶囊，不住标签菜单 ──
+//
+// 用户实测：「这三个选项应该都在布局胶囊工具栏里添加吧，因为一个布局块内部
+// 只有一个 bar（除非是内部的子布局），那么在这里设置很合理」。
+
+describe("组级设置放胶囊、不放标签菜单", () => {
+  const labelsOf = (items: ReturnType<typeof buildChipMoreMenu>) => items.filter((i) => !i.separator).map((i) => i.label ?? "");
+
+  /** 让 GID 处在一个**有父 split** 的树里 —— 折叠项才会出现。 */
+  function makeTreeWithParent(): void {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const g = findGroup(getTree(), GID)!;
+    setTree({ type: "split", id: "root-x", direction: "horizontal", sizes: [50, 50],
+      children: [g, { type: "group", id: "sib-x", tabs: [tab("s-x", "files")], activeTabId: "s-x" }] });
+  }
+
+  it("胶囊「更多」包含：折叠 / 标签栏横竖 / 单标签常显", () => {
+    makeTreeWithParent();
+    const labels = labelsOf(buildChipMoreMenu({ groupId: GID, dragTab: tabById("t1"), isPinned: false }));
+    expect(labels.some((l) => l.includes("折叠这一组"))).toBe(true);
+    expect(labels.some((l) => l.includes("标签栏改为"))).toBe(true);
+    expect(labels.some((l) => l.includes("单标签时也显示"))).toBe(true);
+  });
+
+  it("胶囊里这三项排在最前（组级设置优先于标签动作）", () => {
+    makeTreeWithParent();
+    const items = buildChipMoreMenu({ groupId: GID, dragTab: tabById("t1"), isPinned: false });
+    const firstSep = items.findIndex((i) => i.separator);
+    const before = items.slice(0, firstSep).map((i) => i.label ?? "");
+    expect(before.length).toBeGreaterThanOrEqual(2);
+    expect(before[0]).toContain("折叠这一组");
+  });
+
+  it("标签右键菜单里**没有**这三项", () => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const labels = buildTabMenu(GID, tabById("t1")).map((i) => i.label ?? "");
+    expect(labels.some((l) => l.includes("折叠这一组"))).toBe(false);
+    expect(labels.some((l) => l.includes("标签栏改为"))).toBe(false);
+    expect(labels.some((l) => l.includes("单标签时也显示"))).toBe(false);
+  });
+
+  it("根组（无父 split）不提供折叠（胶囊里也不给）", () => {
+    // makeTree 把组设成树根 —— 没有父 split
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const labels = labelsOf(buildChipMoreMenu({ groupId: GID, dragTab: tabById("t1"), isPinned: false }));
+    expect(labels.some((l) => l.includes("折叠这一组"))).toBe(false);
+  });
+
+  it("点击胶囊里的折叠项真的会收起该组", () => {
+    const group: TabGroup = { type: "group", id: "cg2", tabs: [tab("g-a", "a"), tab("g-b", "b")], activeTabId: "a" };
+    setTree({ type: "split", id: "root", direction: "horizontal", sizes: [50, 50],
+      children: [group, { type: "group", id: "sib", tabs: [tab("g-c", "c")], activeTabId: "c" }] });
+    const items = buildChipMoreMenu({ groupId: "cg2", dragTab: undefined, isPinned: false, singleTab: tab("g-c", "c") });
+    const collapse = items.find((i) => (i.label ?? "").includes("折叠这一组"))!;
+    collapse.action?.();
+    expect(findGroup(getTree(), "cg2")!.visibility).toBe("collapsed");
   });
 });

@@ -1315,49 +1315,10 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       }]
     : [];
 
-  // 标签栏方向：竖排（activity 图标栏）↔ 横排（传统标签条）。
-  // 不写死方向 —— 同一组放在不同位置合适的形态不一样，交给用户选。
-  const barVertical = isGroupBarVertical(groupId);
-  const barOnRight = group?.tabStyle === "activity-right";
-  const atRightEdge = isRightmostColumn(getTree(), groupId);
-  const alwaysBar = group?.alwaysShowTabBar === true;
-  const tabStyleItem: ContextMenuItem[] = [
-    {
-      label: barVertical ? t("layout.barHorizontal") : t("layout.barVertical"),
-      // 切竖排时按位置选边：窗口最右列 → 条靠右（贴窗口外沿），其余靠左
-      action: () => setGroupTabStyle(
-        groupId,
-        barVertical ? undefined : (atRightEdge ? "activity-right" : "activity"),
-      ),
-    },
-    // 竖排时给「靠左 / 靠右」的显式开关 —— 位置只是默认值，用户可能想反过来
-    ...(barVertical ? [{
-      label: barOnRight ? t("layout.barToLeft") : t("layout.barToRight"),
-      action: () => setGroupTabStyle(groupId, barOnRight ? "activity" : "activity-right"),
-    }] : []),
-    {
-      // 默认行为是「单标签省空间、藏起标签栏」；这里让用户按组覆盖它。
-      label: alwaysBar ? t("layout.tabBarAuto") : t("layout.tabBarAlways"),
-      action: () => setGroupAlwaysShowTabBar(groupId, !alwaysBar),
-    },
-  ];
-
-  // 折叠/展开：与标签条上的按钮同一个动作。只对有父 split 的组提供 —— 根组折叠
-  // 没有兄弟可让空间（见标签条按钮处的注释）。
-  const parentSplit = findParentSplit(getTree(), groupId);
-  const collapseItem: ContextMenuItem[] = parentSplit
-    ? [{
-        label: group?.visibility === "collapsed" ? t("layout.expandGroup") : t("layout.collapseGroup"),
-        action: () => toggleGroupCollapse(groupId),
-      }]
-    : [];
-
   return [
     ...layoutMenuItems,
     ...primaryPanelItems,
     ...floatInsideItem,
-    ...collapseItem,
-    ...tabStyleItem,
     // 更换图标 —— **只对图标是自动推导的标签出现**（带内部布局 / 复合子面板）。
     // 单面板标签的图标来自面板定义本身，改它没有意义（用户反馈）。
     ...(canOverrideIcon(tab)
@@ -1409,13 +1370,54 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
  *  · 空组时它根本没有作用对象（用户实测直接问「布局还需要图标么？」）。
  * 换图标的入口在标签自己的右键菜单（buildTabMenu / buildCompoundGroupMenu）。
  */
+/**
+ * 布局胶囊的「更多」菜单。
+ *
+ * 分两段：
+ *  · **组级设置** —— 折叠 / 标签栏横竖 / 单标签常显。
+ *    一个布局块内部只有一条 bar（除非是内部子布局），这些设置天然属于「块」，
+ *    放在胶囊里最合理（用户实测反馈：散在标签右键菜单里找不到、也没道理）。
+ *  · 标签级动作 —— 新窗口打开 / 关闭标签（作用于当前活动标签）。
+ */
 export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
   groupId: string;
   dragTab: TabInstance | undefined;
   isPinned: boolean;
   singleTab?: TabInstance;
 }): ContextMenuItem[] {
+  const group = findGroup(getTree(), groupId);
+  const hasParentSplit = findParentSplit(getTree(), groupId) !== null;
+  const collapsed = group?.visibility === "collapsed";
+  const barVertical = isGroupBarVertical(groupId);
+  const barOnRight = group?.tabStyle === "activity-right";
+  const atRightEdge = isRightmostColumn(getTree(), groupId);
+  const alwaysBar = group?.alwaysShowTabBar === true;
+
   return [
+    // ── 组级设置 ──
+    ...(hasParentSplit
+      ? [{
+          label: collapsed ? t("layout.expandGroup") : t("layout.collapseGroup"),
+          action: () => toggleGroupCollapse(groupId),
+        }]
+      : []),
+    {
+      label: barVertical ? t("layout.barHorizontal") : t("layout.barVertical"),
+      action: () => setGroupTabStyle(
+        groupId,
+        barVertical ? undefined : (atRightEdge ? "activity-right" : "activity"),
+      ),
+    },
+    ...(barVertical ? [{
+      label: barOnRight ? t("layout.barToLeft") : t("layout.barToRight"),
+      action: () => setGroupTabStyle(groupId, barOnRight ? "activity" : "activity-right"),
+    }] : []),
+    {
+      label: alwaysBar ? t("layout.tabBarAuto") : t("layout.tabBarAlways"),
+      action: () => setGroupAlwaysShowTabBar(groupId, !alwaysBar),
+    },
+    { separator: true },
+    // ── 标签级动作 ──
     {
       label: t("layout.openInNewWindow"),
       action: () => { if (dragTab) { removeTab(groupId, dragTab.id); createTauriWindowFromTab(dragTab); } },
