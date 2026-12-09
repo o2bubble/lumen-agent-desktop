@@ -139,21 +139,39 @@ describe("输入中不收回（焦点 hold）", () => {
 });
 
 describe("点击 = 暂时钉住", () => {
-  it("悬停预览中点图标 → 钉住；移开鼠标仍显示；再点活动项 → 收回", () => {
+  it("折叠条（单标签）上点图标 → 钉住；移开鼠标仍显示；再点活动项 → 收回", () => {
     act(() => setTree(inputGroupTree()));
     render();
-    hoverIn(groupEl()!);
-    advance(HOVER_EXPAND_DELAY_MS);
+    // 单标签组只在折叠条/钉住态有 bar —— 直接点条上的图标（无需先悬停）
     const item = container.querySelector('[data-group-id="g"] [title="t-hold-input"]') as HTMLElement;
+    expect(item).not.toBeNull();
     click(item);
     expect(findGroup(getTree(), "g")!.visibility).toBe("collapsed"); // 不翻持久态
     expect(contentVisible()).toBe(true);
+
+    // 钉住期间 bar 保留（解除钉住的唯一入口）
+    expect(container.querySelector('[data-group-id="g"] [data-tab-strip="true"]')).not.toBeNull();
 
     hoverOut(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS * 2);
     expect(contentVisible()).toBe(true); // 钉住不收回
 
     click(item);
+    expect(contentVisible()).toBe(false);
+    // 回到折叠条 —— bar 重新是条本身
+    expect(container.querySelector('[data-group-id="g"] [data-tab-strip="true"]')).not.toBeNull();
+  });
+
+  it("单标签组悬停预览中不显示 bar（纯窥视，无钉住可解除）", () => {
+    // 不勾「单标签常显」—— 否则 bar 本来就会显示
+    act(() => setTree(inputGroupTree({ alwaysShowTabBar: false } as any)));
+    render();
+    hoverIn(groupEl()!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    expect(contentVisible()).toBe(true);
+    expect(container.querySelector('[data-group-id="g"] [data-tab-strip="true"]')).toBeNull();
+
+    hoverOut(groupEl()!);
     expect(contentVisible()).toBe(false);
   });
 });

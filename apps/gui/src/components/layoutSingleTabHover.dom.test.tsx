@@ -109,37 +109,57 @@ describe("单标签 + hoverExpand：展开态也必须保留可点的 bar", () =
     expect(contentVisible()).toBe(false);
   });
 
-  it("悬停展开后条仍在（否则没有收起入口）", () => {
+  it("持久展开 + 残留 hoverExpand（用户现场）：单标签展开态不显示 bar", () => {
+    const t = soloTree();
+    (t as any).children[0].visibility = undefined; // 持久展开，但 hoverExpand 仍在
+    act(() => setTree(t));
+    render();
+    expect(contentVisible()).toBe(true);
+    expect(barEl()).toBeNull();     // 用户实测抱怨：这里冒出了 bar
+    expect(tabItem()).toBeNull();
+  });
+
+  it("悬停预览是纯窥视：单标签预览中不显示 bar，移开自动收回（不再有死局）", () => {
     act(() => setTree(soloTree()));
     render();
     hoverIn(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS);
     expect(contentVisible()).toBe(true);
-    expect(barEl()).not.toBeNull();   // 当前实现会消失 → 死局
-    expect(tabItem()).not.toBeNull();
+    expect(barEl()).toBeNull();     // 预览中无 bar（没有钉住，无需解除入口）
+
+    hoverOut(groupEl()!);
+    expect(contentVisible()).toBe(false);   // 移开即收回 → 不可能锁死
+    expect(barEl()).not.toBeNull();         // 条回来了
   });
 
-  it("折叠条上点标签 = 钉住；再点同一项 = 收起（不依赖鼠标移开）", () => {
+  it("折叠条上点标签 = 钉住；钉住期间 bar 保留（解除入口）；再点同一项 = 收起", () => {
     act(() => setTree(soloTree()));
     render();
     click(tabItem()!);
     expect(contentVisible()).toBe(true);        // 钉住展开
+    expect(barEl()).not.toBeNull();             // 钉住态必须有解除入口
     hoverOut(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS * 2);
     expect(contentVisible()).toBe(true);        // 移开不回
 
     click(tabItem()!);                          // 再点同一项 → 收起
     expect(contentVisible()).toBe(false);
+    expect(barEl()).not.toBeNull();             // 回到条
   });
 
-  it("activity-bottom 单标签 + hoverExpand 同样保留图标栏", () => {
+  it("activity-bottom 单标签 + hoverExpand：预览无 bar，钉住后 bar 保留", () => {
     act(() => setTree(soloTree("activity-bottom")));
     render();
     hoverIn(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS);
     expect(contentVisible()).toBe(true);
-    expect(barEl()).not.toBeNull();
-    expect(tabItem()).not.toBeNull();
+    expect(barEl()).toBeNull();      // 预览无 bar
+
+    hoverOut(groupEl()!);
+    expect(contentVisible()).toBe(false);
+    click(tabItem()!);               // 折叠条上点击 = 钉住
+    expect(contentVisible()).toBe(true);
+    expect(barEl()).not.toBeNull();  // 钉住态 bar 保留
   });
 
   it("没开 hoverExpand 的单标签组：展开态仍按原规则隐藏标签条（不误伤）", () => {

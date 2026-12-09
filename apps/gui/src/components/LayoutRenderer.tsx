@@ -2254,11 +2254,12 @@ function TabGroupView({ node, probe, scope }: {
   // 「打开面板」等路径不经过鼠标离开事件），它就失去意义，必须清掉 —— 否则下次
   // 折叠时悬停预览会被上次的残留标志挡住，表现为「第一次悬停没反应」。
   useEffect(() => {
-    if (!persistentlyCollapsed) {
+    // 恢复持久展开、或用户关掉了悬停展开 → 钉住/抑制都失去意义
+    if (!persistentlyCollapsed || node.hoverExpand !== true) {
       clearHoverSuppression(node.id);
       if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
     }
-  }, [persistentlyCollapsed, node.id]);
+  }, [persistentlyCollapsed, node.hoverExpand, node.id]);
   const hoverExpandable = node.hoverExpand === true && persistentlyCollapsed;
   const heldOpen = isGroupHeldOpen(node.id);
   const effectiveCollapsed = resolveCollapsedView({
@@ -2441,9 +2442,11 @@ function TabGroupView({ node, probe, scope }: {
     const collapsed = effectiveCollapsed;
     // 布局模式下即使是单标签也露出图标栏 —— 否则没有标签可右键，
     // 「在标签内新建布局」等操作就没有入口（用户实测反馈）。
-    // 同 tabs 分支：hoverExpand 的组任何状态都保留图标栏（唯一的悬停/点击入口）
+    // 悬停展开组只在**被钉住**时保留图标栏（解除钉住的唯一入口）；
+    // 纯悬停预览 / 焦点保持是瞬态的、会自动收回，不额外显示（单标签默认无 bar）。
+    const hoverPinned = getHoverPinnedGroupId() === node.id;
     const showIconBar = collapsed || node.tabs.length > 1 || dragState.active
-      || layoutMode.enabled || node.alwaysShowTabBar === true || node.hoverExpand === true;
+      || layoutMode.enabled || node.alwaysShowTabBar === true || hoverPinned;
 
     /**
      * 折叠成条时沿哪个轴收 —— **跟标签栏自身的朝向**。
@@ -2602,10 +2605,12 @@ function TabGroupView({ node, probe, scope }: {
    */
   const collapsed = effectiveCollapsed;
   // 折叠时标签条是唯一可见物，必须显示；展开时单标签且没开布局模式才收起标签条。
-  // 开了悬停展开的组**任何状态都要显示**：条是悬停目标，也是「点击钉住/解除」的
-  // 唯一入口 —— 单标签组展开后若条消失，钉住态既点不了也移不开，会锁死在展开态。
+  // 悬停展开组：**被钉住**时必须显示（解除钉住的唯一入口，否则锁死在展开态）；
+  // 纯悬停预览 / 焦点保持是瞬态的、会自动收回，不额外显示 —— 单标签组在预览中
+  // 冒出 bar 反而困惑（用户实测「我没勾选常显怎么还有 bar」）。
+  const hoverPinned = getHoverPinnedGroupId() === node.id;
   const showTabBar = collapsed || node.tabs.length > 1 || dragState.active
-    || layoutMode.enabled || node.alwaysShowTabBar === true || node.hoverExpand === true;
+    || layoutMode.enabled || node.alwaysShowTabBar === true || hoverPinned;
   const flash = getFlashGroupId() === node.id;
   return (
     <div
