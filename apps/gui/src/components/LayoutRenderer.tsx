@@ -348,7 +348,11 @@ function useCollapseAnimation(
   const sig = visibilitySignature(node.children.map((c) => ({
     id: c.id,
     visibility: c.visibility,
-    hoverOpened: c.type === "group" && getHoverOpenGroupId() === c.id,
+    // 包装列也可以被悬停展开（activity 折叠时连带收起外层列）——
+    // 用列的 hoverExpandTargetId 判断，与 SplitView 的渲染同源。
+    hoverOpened: c.type === "group"
+      ? getHoverOpenGroupId() === c.id
+      : (() => { const t = hoverExpandTargetId(c); return t !== null && getHoverOpenGroupId() === t; })(),
   })));
 
   const measure = () => {
@@ -438,6 +442,28 @@ function findFirstGroupWithTabs(node: LayoutNode): TabGroupType | null {
   return null;
 }
 
+/**
+ * 折叠的包装列里，悬停展开要还原的组 id —— 纯函数，供单测。
+ *
+ * 为什么需要：activity 侧边栏折叠时会连带收起外层包装列（`toggleGroupCollapse`），
+ * 之后这条列由 `CollapsedColumnBar` 渲染、组本身藏在 display:none 的子树里。
+ * 悬停事件只能挂在**包装列**上，而展开态又要靠组的 id 驱动（TabGroupView 的
+ * resolveCollapsedView、SplitView 的 wrapper 尺寸）。
+ *
+ * 目标必须与 `CollapsedColumnBar` 用的是**同一个组**（列里第一个 activity 组，
+ * 退而求其次第一个有标签的组）—— 不能深搜整棵子树：
+ *  - 深搜会命中标签**内部布局**里的折叠悬停组（如聊天标签里的「计划 | 子代理」），
+ *    结果鼠标悬停在整块中心区域上 300ms 就会把那个内层组展开；
+ *  - `findActivityGroup` / `findFirstGroupWithTabs` 不进入 tab.layout，
+ *    正好只覆盖「这条折叠条代表的那一层」。
+ */
+export function hoverExpandTargetId(node: LayoutNode): string | null {
+  const g = findActivityGroup(node) ?? findFirstGroupWithTabs(node);
+  return g && g.hoverExpand === true && (g.visibility || "expanded") === "collapsed"
+    ? g.id
+    : null;
+}
+
 function CollapsedColumnBar({ split, scope, parentDir }: {
   split: SplitNode; scope: DragScope;
   /** 父 split 的方向 —— 折叠成条时沿哪个轴收（同普通组/activity 组） */
@@ -488,10 +514,17 @@ function getVis(child: LayoutNode): Visibility {
 function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope; hidden?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
+  /** 折叠包装列的悬停计时器（每个子列一个）—— 与组内的 hoverTimer 同一套 300ms 语义 */
+  const colHoverTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useCollapseAnimation(node, childRefs);
   const isHoriz = node.direction === "horizontal";
 
   childRefs.current = node.children.map((_, i) => childRefs.current[i] ?? null);
+
+  useEffect(() => {
+    const timers = colHoverTimers.current;
+    return () => { timers.forEach(clearTimeout); timers.clear(); };
+  }, []);
 
   return (
     <div
@@ -530,9 +563,18 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
          * （用户实测：「展开占了整个子面板的所有高度」）。
          *
          * 尺寸取**布局里分配给它的比例**（normPct）＝「正常非收缩态的大小」。
-         * 只命中组；包装 split 的悬停展开暂不支持（它的条在 CollapsedColumnBar 里）。
+         *
+         * 两种被展开的对象：
+         *  · 组本身（tabs 组、直接挂在 split 下的 activity 组）
+         *  · **折叠的包装列**——activity 侧边栏折叠时会连带收起外层列，此时悬停
+         *    命中的是列上的 CollapsedColumnBar，组藏在 display:none 里。列上挂
+         *    监听、用组 id 驱动（hoverExpandTargetId）。
          */
-        const hoverOpened = collapsed && child.type === "group" && getHoverOpenGroupId() === child.id;
+        const hoverTargetId = collapsed && child.type === "split" ? hoverExpandTargetId(child) : null;
+        const hoverOpened = collapsed && (
+          (child.type === "group" && getHoverOpenGroupId() === child.id)
+          || (!!hoverTargetId && getHoverOpenGroupId() === hoverTargetId)
+        );
 
         if (vis === "hidden") return null;
 
@@ -543,10 +585,32 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
         const showDivider = !isLast && size > 0 && nextSize > 0;
         const normPct = visibleTotal > 0 ? (size / visibleTotal * 100) : size;
 
+        /** 折叠包装列的悬停监听：条上 300ms 触发、移开立即收回（同组内语义） */
+        const colHoverHandlers = hoverTargetId
+          ? {
+              onMouseEnter: () => {
+                const timers = colHoverTimers.current;
+                const prev = timers.get((child as SplitNode).id);
+                if (prev) clearTimeout(prev);
+                timers.set((child as SplitNode).id, setTimeout(() => {
+                  timers.delete((child as SplitNode).id);
+                  setHoverOpenGroup(hoverTargetId);
+                }, HOVER_EXPAND_DELAY_MS));
+              },
+              onMouseLeave: () => {
+                const timers = colHoverTimers.current;
+                const prev = timers.get((child as SplitNode).id);
+                if (prev) { clearTimeout(prev); timers.delete((child as SplitNode).id); }
+                setHoverOpenGroup(null);
+              },
+            }
+          : {};
+
         return (
           <React.Fragment key={child.type === "group" ? child.id : (child as SplitNode).id}>
             <div
               ref={(el) => { childRefs.current[i] = el; }}
+              {...colHoverHandlers}
               style={collapsed && !hoverOpened
                 ? { flex: "0 0 auto", overflow: "hidden", display: "flex" }
                 : (size <= 0
@@ -568,12 +632,13 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
               {/* 折叠的包装列(内部切割产生): 整列收成 activity 图标条 —— 不能
                   落到 LayoutNodeView 的可见分支(它会按正常 split 铺开, 宽度收不回来)。
                   但子树**照样挂载**（display:none）：展开时同一批 DOM/组件直接回来，
-                  插件面板不重载。图标条只是盖在它上面的替身。 */}
-              {collapsed && child.type === "split" && (
+                  插件面板不重载。图标条只是盖在它上面的替身。
+                  悬停展开时不渲染替身，直接露出子树。 */}
+              {collapsed && child.type === "split" && !hoverOpened && (
                 <CollapsedColumnBar split={child} scope={scope} parentDir={node.direction} />
               )}
               <LayoutNodeView node={child} probe={probe} scope={scope}
-                hidden={collapsed && child.type === "split"} />
+                hidden={collapsed && child.type === "split" && !hoverOpened} />
             </div>
             {showDivider && (
               <ResizeDivider
