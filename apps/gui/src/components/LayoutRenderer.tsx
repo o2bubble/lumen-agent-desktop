@@ -401,9 +401,13 @@ export function resolveCollapsedView(opts: {
   visibility: string | undefined;
   hoverExpand: boolean | undefined;
   hoverOpen: boolean;
+  /** 被 hold（点击钉住 / 焦点在组内）—— 即使没有悬停也保持展开 */
+  hold?: boolean;
 }): boolean {
   const persistent = (opts.visibility || "expanded") === "collapsed";
   if (!persistent) return false;
+  // hold 只对开了悬停展开的组有意义（click-to-pin / 焦点保持）
+  if (opts.hold && opts.hoverExpand === true) return false;
   return !(opts.hoverExpand === true && opts.hoverOpen);
 }
 
@@ -466,7 +470,26 @@ export function hoverExpandTargetId(node: LayoutNode): string | null {
  */
 function isChildHoverOpened(child: LayoutNode): boolean {
   const target = child.type === "group" ? child.id : hoverExpandTargetId(child);
-  return target !== null && getHoverOpenGroupId() === target;
+  // hold（钉住 / 焦点在内）在 SplitView 眼里与「悬停展开」同义：wrapper 都要把尺寸还给它
+  return target !== null && (getHoverOpenGroupId() === target || isGroupHeldOpen(target));
+}
+
+/**
+ * 一个 split 是否「只剩折叠条」：所有可见子节点都是折叠条（或嵌套的 strip-only）。
+ *
+ * 用途：布局调整后折叠某个底/侧面板，若它被包进了一层 split、而 split 里没有
+ * 其它展开的兄弟，split 自身仍占着分配比例 → 只剩一条标签条 + 一大片空白
+ * （用户实测「收缩后高度没有回收」）。这种 split 应在父级按内容尺寸收缩
+ * （flex: 0 0 auto），而不是维持比例。
+ */
+export function isStripOnly(node: LayoutNode): boolean {
+  if (node.type === "group") {
+    return (node.visibility || "expanded") === "collapsed" && !isChildHoverOpened(node);
+  }
+  if ((node.visibility || "expanded") === "collapsed") return true; // 折叠的包装列本身就是条
+  const visible = node.children.filter((c) => !isSubtreeHidden(c));
+  if (visible.length === 0) return false;
+  return visible.every(isStripOnly);
 }
 
 function CollapsedColumnBar({ split, scope, parentDir }: {
@@ -591,6 +614,8 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
         // 隐藏(display:none)由上方 vis==="hidden" return null 处理。
         const showDivider = !isLast && size > 0 && nextSize > 0;
         const normPct = visibleTotal > 0 ? (size / visibleTotal * 100) : size;
+        // 只剩折叠条的 split（布局调整后常见）→ 按内容收缩，回收它占着的高度/宽度
+        const stripOnly = !collapsed && child.type === "split" && isStripOnly(child);
 
         /** 折叠包装列的悬停监听：条上 300ms 触发、移开立即收回（同组内语义） */
         const colHoverHandlers = hoverTargetId
@@ -620,11 +645,11 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
             <div
               ref={(el) => { childRefs.current[i] = el; }}
               {...colHoverHandlers}
-              style={collapsed && !hoverOpened
+              style={size <= 0 && !(collapsed && !hoverOpened) && !stripOnly
+                ? { display: "none" }
+                : (collapsed && !hoverOpened) || stripOnly
                 ? { flex: "0 0 auto", overflow: "hidden", display: "flex" }
-                : (size <= 0
-                    ? { display: "none" }
-                    : {
+                : ({
                         // Only the center panel grows to fill freed space when collapsed.
                         // （centerIdx 的判定要求「非 collapsed」，所以悬停展开的列
                         //   天然不会当选 —— 它只需 wrapper 层拿回比例，见上。）
@@ -857,6 +882,41 @@ export function suppressHoverExpand(id: string) {
 }
 export function clearHoverSuppression(id: string) {
   if (hoverSuppressedGroupId === id) hoverSuppressedGroupId = null;
+}
+
+/**
+ * 「hold」——开了悬停展开的组，被用户**钉住**或**焦点在组内**时，鼠标移开也不收回。
+ *
+ * 两个来源：
+ *  · 点击钉住（用户要求）：悬停预览中或折叠条上点图标 = 暂时钉住；再点活动图标取消。
+ *  · 焦点在组内：正在输入框里打字（含输入法组合中）时绝不收回 —— 否则
+ *    「我还在输入呢就自己收缩了」。
+ *
+ * 与 hoverOpen 分开：hoverOpen 是瞬时预览（移开即清），hold 必须由显式动作解除。
+ * 变化要通知渲染方（SplitView 的 wrapper 尺寸也依赖它）。
+ */
+let hoverPinnedGroupId: string | null = null;
+let hoverFocusGroupId: string | null = null;
+
+export function getHoverPinnedGroupId(): string | null {
+  return hoverPinnedGroupId;
+}
+export function setHoverPinnedGroup(id: string | null) {
+  if (hoverPinnedGroupId === id) return;
+  hoverPinnedGroupId = id;
+  hoverOpenListeners.forEach((fn) => fn());
+}
+export function getHoverFocusGroupId(): string | null {
+  return hoverFocusGroupId;
+}
+export function setHoverFocusGroup(id: string | null) {
+  if (hoverFocusGroupId === id) return;
+  hoverFocusGroupId = id;
+  hoverOpenListeners.forEach((fn) => fn());
+}
+/** 这个组此刻是否被 hold（钉住或焦点在内）→ 应按展开态渲染 */
+export function isGroupHeldOpen(id: string): boolean {
+  return hoverPinnedGroupId === id || hoverFocusGroupId === id;
 }
 
 const lastMousePos = { x: 0, y: 0 };
@@ -2139,8 +2199,10 @@ function TabGroupView({ node, probe, scope }: {
   const cancelHoverTimer = useCallback(() => {
     if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
   }, []);
+  const pointerInsideRef = useRef(false);
   const onHoverEnter = useCallback(() => {
     cancelHoverTimer();
+    pointerInsideRef.current = true;
     // 刚点了「收起」→ 鼠标还压在条上时不再预览，等真正离开后重新生效
     if (isHoverExpandSuppressed(node.id)) return;
     hoverTimerRef.current = setTimeout(() => {
@@ -2150,13 +2212,35 @@ function TabGroupView({ node, probe, scope }: {
   }, [cancelHoverTimer, node.id]);
   const onHoverLeave = useCallback(() => {
     cancelHoverTimer();
+    pointerInsideRef.current = false;
     clearHoverSuppression(node.id);
+    // hold（钉住 / 正在组内输入）→ 移开也保持展开。用户要求：开了悬停展开时
+    // 点击图标 = 暂时钉住；输入法组合/打字时也不许自己收缩。
+    if (isGroupHeldOpen(node.id) || containerRef.current?.contains(document.activeElement)) return;
     if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
   }, [cancelHoverTimer, node.id]);
   useEffect(() => cancelHoverTimer, [cancelHoverTimer]);
-  // 组件卸载时清掉悬停抑制 —— 否则组被移出树/重建后，同 id 的组会永远无法悬停预览
-  //（抑制只在「鼠标还压在条上」的这段窗口里有意义，卸载意味着这个窗口结束了）
-  useEffect(() => () => clearHoverSuppression(node.id), [node.id]);
+  // 组件卸载时清掉悬停抑制/焦点 hold —— 否则组被移出树/重建后，同 id 的组会
+  // 永远无法悬停预览，或永远被 hold 住
+  useEffect(() => () => {
+    clearHoverSuppression(node.id);
+    if (getHoverFocusGroupId() === node.id) setHoverFocusGroup(null);
+    if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
+  }, [node.id]);
+
+  // 焦点在组内 = hold：输入框获得焦点（打字、输入法组合）期间鼠标怎么动都不收
+  const onFocusCapture = useCallback(() => { setHoverFocusGroup(node.id); }, [node.id]);
+  const onBlurCapture = useCallback((e: React.FocusEvent) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return; // 焦点仍在组内（子元素间移动）
+    if (getHoverFocusGroupId() === node.id) setHoverFocusGroup(null);
+    // 焦点离开后：「仅靠焦点保持」的展开若无悬停也应收起
+    if (!pointerInsideRef.current && getHoverOpenGroupId() === node.id
+      && getHoverPinnedGroupId() !== node.id) {
+      setHoverOpenGroup(null);
+    }
+  }, [node.id]);
+
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
 
   /**
@@ -2170,24 +2254,31 @@ function TabGroupView({ node, probe, scope }: {
   // 「打开面板」等路径不经过鼠标离开事件），它就失去意义，必须清掉 —— 否则下次
   // 折叠时悬停预览会被上次的残留标志挡住，表现为「第一次悬停没反应」。
   useEffect(() => {
-    if (!persistentlyCollapsed) clearHoverSuppression(node.id);
+    if (!persistentlyCollapsed) {
+      clearHoverSuppression(node.id);
+      if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
+    }
   }, [persistentlyCollapsed, node.id]);
   const hoverExpandable = node.hoverExpand === true && persistentlyCollapsed;
+  const heldOpen = isGroupHeldOpen(node.id);
   const effectiveCollapsed = resolveCollapsedView({
     visibility: node.visibility,
     hoverExpand: node.hoverExpand,
     hoverOpen: getHoverOpenGroupId() === node.id,
+    hold: heldOpen,
   });
 
   /**
-   * 让这一组「收起」——不管当前显示靠的是持久展开还是悬停预览。
+   * 让这一组「收起」——不管当前显示靠的是持久展开、悬停预览还是 hold。
    *
-   * 悬停预览时持久态本来就是折叠的，**不能**再调 toggleGroupCollapse（那会把
-   * 组翻成持久展开 —— 用户实测「点图标不收回」）。只清预览 + 抑制悬停即可。
+   * 悬停预览/钉住时持久态本来就是折叠的，**不能**再调 toggleGroupCollapse（那会把
+   * 组翻成持久展开 —— 用户实测「点图标不收回」）。清掉预览 + hold + 抑制悬停即可。
    */
   const collapseFromShown = () => {
     cancelHoverTimer();
     if (persistentlyCollapsed) {
+      if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
+      if (getHoverFocusGroupId() === node.id) setHoverFocusGroup(null);
       suppressHoverExpand(node.id);
       // 外层包装列若也为悬停而临时展开，一并收回（列条的 hover 目标是本组）
       if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
@@ -2202,9 +2293,28 @@ function TabGroupView({ node, probe, scope }: {
    *   · 内容已显示、点非活动项 → 只切换
    *   · 内容已显示、点**活动项** → 收起
    * 三种形态（展开的 tab 条、展开的图标栏、折叠成条）行为一致，只有外观不同。
+   *
+   * 开了**悬停展开**的组另有约定（用户要求）：点击 = 暂时 hold 住面板，
+   * 即便移开鼠标也不收回 —— 与「悬停预览」不再互相踩踏。
+   *   · 折叠条上点任意图标 → 展开 + 钉住
+   *   · 悬停预览中点任意图标 → 保持显示 + 钉住
+   *   · 已钉住时再点**活动项** → 收起（解除钉住）
+   *   · 已钉住时点其它项 → 切换，保持钉住
    */
   const onItemClick = (tabId: string) => {
     if (dragDidStart) return;
+    if (hoverExpandable) {
+      if (getHoverPinnedGroupId() === node.id) {
+        if (tabId !== node.activeTabId) { setActiveTab(node.id, tabId); return; }
+        collapseFromShown();
+        return;
+      }
+      // 折叠条 / 悬停预览：激活并钉住（hold）。不用等 300ms 悬停延时。
+      setActiveTab(node.id, tabId);
+      setHoverPinnedGroup(node.id);
+      setHoverOpenGroup(node.id);
+      return;
+    }
     if (effectiveCollapsed) {
       setActiveTab(node.id, tabId);
       toggleGroupCollapse(node.id);
@@ -2331,8 +2441,9 @@ function TabGroupView({ node, probe, scope }: {
     const collapsed = effectiveCollapsed;
     // 布局模式下即使是单标签也露出图标栏 —— 否则没有标签可右键，
     // 「在标签内新建布局」等操作就没有入口（用户实测反馈）。
+    // 同 tabs 分支：hoverExpand 的组任何状态都保留图标栏（唯一的悬停/点击入口）
     const showIconBar = collapsed || node.tabs.length > 1 || dragState.active
-      || layoutMode.enabled || node.alwaysShowTabBar === true;
+      || layoutMode.enabled || node.alwaysShowTabBar === true || node.hoverExpand === true;
 
     /**
      * 折叠成条时沿哪个轴收 —— **跟标签栏自身的朝向**。
@@ -2367,7 +2478,11 @@ function TabGroupView({ node, probe, scope }: {
         // 早先只挂在 collapsed 分支上，展开后 onMouseLeave 丢了，**移开也不收回**
         //（用户实测「有时自己隐藏有时又不隐藏」）。
         {...(hoverExpandable
-          ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
+          ? {
+              onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave,
+              // 焦点在组内（输入中）= hold，鼠标移开也不收
+              onFocusCapture, onBlurCapture,
+            }
           : {})}
         style={{
           display: "flex",
@@ -2487,8 +2602,10 @@ function TabGroupView({ node, probe, scope }: {
    */
   const collapsed = effectiveCollapsed;
   // 折叠时标签条是唯一可见物，必须显示；展开时单标签且没开布局模式才收起标签条。
+  // 开了悬停展开的组**任何状态都要显示**：条是悬停目标，也是「点击钉住/解除」的
+  // 唯一入口 —— 单标签组展开后若条消失，钉住态既点不了也移不开，会锁死在展开态。
   const showTabBar = collapsed || node.tabs.length > 1 || dragState.active
-    || layoutMode.enabled || node.alwaysShowTabBar === true;
+    || layoutMode.enabled || node.alwaysShowTabBar === true || node.hoverExpand === true;
   const flash = getFlashGroupId() === node.id;
   return (
     <div
@@ -2497,9 +2614,12 @@ function TabGroupView({ node, probe, scope }: {
       {...(collapsed ? { "data-collapsed-strip": "horizontal" } : {})}
       className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
       // 悬停展开时渲染的也是**这棵**树（只是 collapsed=false），监听两侧都要挂：
-      // 折叠→悬停展开→移开 的整个闭环都靠它。
+      // 折叠→悬停展开→移开 的整个闭环都靠它。焦点在组内 = hold（输入中不收）。
       {...(hoverExpandable
-        ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
+        ? {
+            onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave,
+            onFocusCapture, onBlurCapture,
+          }
         : {})}
       style={{
         ...GROUP_DEFAULT,

@@ -19,7 +19,10 @@ import { describe, it, expect, beforeEach, beforeAll, afterEach, vi } from "vite
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import LayoutRenderer, { HOVER_EXPAND_DELAY_MS, setHoverOpenGroup, clearHoverSuppression } from "./LayoutRenderer";
+import LayoutRenderer, {
+  HOVER_EXPAND_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
+  setHoverPinnedGroup, setHoverFocusGroup,
+} from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
 import { setTree, resetLayout, findGroup, getTree, toggleGroupCollapse } from "../stores/layoutStore";
 import type { LayoutNode, TabGroup, TabInstance } from "../types/layout";
@@ -81,6 +84,8 @@ afterEach(() => {
   container.remove();
   setHoverOpenGroup(null);
   clearHoverSuppression("g");
+  setHoverPinnedGroup(null);
+  setHoverFocusGroup(null);
   vi.useRealTimers();
 });
 
@@ -149,30 +154,41 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     expect(contentVisible()).toBe(true);
   });
 
-  it("悬停预览态点活动图标 → 保持折叠（不能翻成持久展开），且悬停被抑制到移开", () => {
+  it("悬停预览态点活动图标 → 钉住（不收回、也不翻成持久展开），移开仍显示；再点才收起", () => {
     act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
     render();
     hoverIn(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS);
     expect(contentVisible()).toBe(true);       // 预览中
 
-    click(tabItem("t-bp-a")!);                 // 点活动图标
-    expect(groupOf("g").visibility).toBe("collapsed"); // 关键：不能变成 expanded
-    expect(contentVisible()).toBe(false);
+    click(tabItem("t-bp-a")!);                 // 点活动图标 = 暂时 hold
+    expect(groupOf("g").visibility).toBe("collapsed"); // 仍是持久折叠，只是被钉住
+    expect(contentVisible()).toBe(true);       // 面板保持显示
 
-    // 鼠标还压在条上（未 leave）→ 再触发 enter 也不应重新预览
-    hoverIn(groupEl()!);
-    advance(HOVER_EXPAND_DELAY_MS * 2);
-    expect(contentVisible()).toBe(false);
-
-    // 真正移开后，悬停展开恢复可用
+    // 移开鼠标 → 钉住生效，不收回
     hoverOut(groupEl()!);
-    hoverIn(groupEl()!);
-    advance(HOVER_EXPAND_DELAY_MS);
+    advance(HOVER_EXPAND_DELAY_MS * 2);
     expect(contentVisible()).toBe(true);
+
+    // 再点活动图标 → 解除钉住并收起
+    click(tabItem("t-bp-a")!);
+    expect(contentVisible()).toBe(false);
   });
 
-  it("折叠条上点图标 → 展开并激活该标签", () => {
+  it("折叠条上点图标 → 展开并钉住（移开不回）；未悬停过的条同样适用", () => {
+    act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
+    render();
+    click(tabItem("t-bp-b")!);
+    expect(groupOf("g").activeTabId).toBe("t-bp-b");
+    expect(groupOf("g").visibility).toBe("collapsed"); // 不写持久态
+    expect(contentVisible()).toBe(true);               // 但立即显示
+
+    hoverOut(groupEl()!);                              // 移开
+    advance(HOVER_EXPAND_DELAY_MS * 2);
+    expect(contentVisible()).toBe(true);               // 钉住 → 不收回
+  });
+
+  it("未开悬停展开的折叠组：点图标仍是「持久展开并激活」", () => {
     act(() => setTree(treeWith(activityGroup({ collapsed: true }))));
     render();
     click(tabItem("t-bp-b")!);
@@ -191,12 +207,12 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     act(() => setTree(treeWith(bottom)));
     render();
 
-    // 持久展开 → 点活动图标收起
+    // 持久展开 → 点活动图标收起（没有悬停展开 → 原语义）
     click(tabItem("t-bp-a")!);
     expect(groupOf("g").visibility).toBe("collapsed");
     expect(isCollapsedStrip()).toBe(true);
 
-    // 折叠条 + 悬停预览 → 再点收回预览，不翻成持久展开
+    // 折叠条 + 悬停预览 → 点活动图标 = 钉住；移开不回；再点才收回
     act(() => setTree(treeWith({ ...bottom, visibility: "collapsed", hoverExpand: true })));
     render();
     hoverIn(groupEl()!);
@@ -204,19 +220,26 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     expect(contentVisible()).toBe(true);
     click(tabItem("t-bp-a")!);
     expect(groupOf("g").visibility).toBe("collapsed");
+    expect(contentVisible()).toBe(true);
+    hoverOut(groupEl()!);
+    expect(contentVisible()).toBe(true);
+    click(tabItem("t-bp-a")!);
     expect(contentVisible()).toBe(false);
   });
 });
 
 describe("悬停抑制的生命周期", () => {
   it("收起→经持久展开→再折叠：悬停预览恢复可用（不依赖 mouseleave 清标志）", () => {
-    act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
+    // 用 tabs 组：折叠按钮（lm-collapse-group）只在标签条分支渲染
+    act(() => setTree(treeWith(tabsGroup({ collapsed: true, hover: true }))));
     render();
 
-    // 预览中点击活动图标 → 收起 + 抑制
+    // 预览中用折叠按钮收起 → 收起 + 抑制悬停
     hoverIn(groupEl()!);
     advance(HOVER_EXPAND_DELAY_MS);
-    click(tabItem("t-bp-a")!);
+    const btn = container.querySelector('[data-od-id="lm-collapse-group"]') as HTMLElement;
+    expect(btn).not.toBeNull();
+    click(btn);
     expect(contentVisible()).toBe(false);
 
     // 不经过 mouseleave：直接持久展开（模拟点图标 / “打开面板” / ensureGroupVisible）

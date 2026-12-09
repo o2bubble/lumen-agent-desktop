@@ -30,6 +30,34 @@ function estimateHeight(m?: ChatMessage): number {
   return Math.max(MIN_ESTIMATE, Math.min(MAX_ESTIMATE, size));
 }
 
+/** 判定「在底部」的容差（scrollTop 取整误差）。 */
+const BOTTOM_TOLERANCE_PX = 2;
+
+/**
+ * 一次 scroll 事件之后 follow（是否跟随底部）的新状态 —— 纯函数，供单测。
+ *
+ * 规则：
+ *  · 落点在（真正的）底部 → 恢复跟随；
+ *  · scrollTop 减小、内容高度未缩、且**不在底部** → 用户上滚，停止跟随；
+ *  · 其它（内容收缩、视口变化导致浏览器 clamp）→ 保持原状态。
+ *
+ * 第三条是布局变化带来的：下方面板（计划/子代理）展开或收起会改变消息列表的
+ * clientHeight，浏览器把 scrollTop 夹到新的 max —— 用户没动滚轮，但 scrollTop
+ * 变小了。早先只看「scrollTop 减小」就叫停跟随，结果面板一收，自动滚动被悄悄
+ * 解除（用户实测）。
+ */
+export function nextFollowAfterScroll(
+  follow: boolean,
+  prev: { top: number; height: number },
+  cur: { top: number; height: number; viewport: number },
+): boolean {
+  const atBottom = cur.height - cur.top - cur.viewport < BOTTOM_TOLERANCE_PX;
+  const contentShrank = cur.height < prev.height;
+  if (!contentShrank && cur.top < prev.top - 0.5 && !atBottom) return false;
+  if (atBottom) return true;
+  return follow;
+}
+
 /**
  * 全量虚拟滚动的消息列表。
  * - 所有消息都在内存,初始滚到底部显示最新;向上滚自然看到更早(无分页)。
@@ -69,22 +97,14 @@ export function MessageList({ messages, scrollTarget }: MessageListProps) {
   const handleScroll = useCallback(() => {
     const el = parentRef.current;
     if (!el) return;
-    const prevTop = prevScrollTopRef.current;
-    const prevHeight = prevScrollHeightRef.current;
-    const curTop = el.scrollTop;
-    prevScrollTopRef.current = curTop;
-    prevScrollHeightRef.current = el.scrollHeight;
-    // 内容收缩(如流式结束时工具输出折叠)会让浏览器 clamp scrollTop 减小,
-    // 那不是用户上滚,不停止跟随。只有 scrollHeight 未缩小时 scrollTop 减小
-    // 才意味着用户手动上滚 → 立即停止跟随,自由回看历史。
-    const contentShrank = el.scrollHeight < prevHeight;
-    if (!contentShrank && curTop < prevTop - 0.5) {
-      followRef.current = false;
-    } else if (el.scrollHeight - curTop - el.clientHeight < 2) {
-      // 回到真正的底部才恢复跟随(2px 容差吸收 scrollTop 取整误差)
-      followRef.current = true;
-    }
-    const nearBottom = el.scrollHeight - curTop - el.clientHeight < 100;
+    const prev = { top: prevScrollTopRef.current, height: prevScrollHeightRef.current };
+    const cur = { top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight };
+    prevScrollTopRef.current = cur.top;
+    prevScrollHeightRef.current = cur.height;
+    // 判定规则集中见 nextFollowAfterScroll 的注释：布局变化（下方面板展开/收起）
+    // 让浏览器 clamp scrollTop 时不算「用户上滚」—— 落点仍在底部就继续跟随。
+    followRef.current = nextFollowAfterScroll(followRef.current, prev, cur);
+    const nearBottom = cur.height - cur.top - cur.viewport < 100;
     setShowJumpToBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
   }, []);
 

@@ -2005,6 +2005,13 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     cancelAutoCollapse(group.id);
     autoCollapseTimers.set(group.id, setTimeout(() => {
       autoCollapseTimers.delete(group.id);
+      // 借 DOM 判断「用户此刻正在这个组里」：焦点在组内（打字/输入法组合）就不收回，
+      // 否则会出现「我还在输入呢它自己收缩了」（用户实测）。store 不能反向依赖
+      // 渲染层 —— data-group-id 是渲染层的公共标记，这里只是读它。
+      const el = typeof document !== "undefined"
+        ? document.querySelector(`[data-group-id="${group.id}"]`)
+        : null;
+      if (el && el.contains(document.activeElement)) return;
       // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
       const g = findGroup(tree, group.id);
       if (g && (g.visibility || "expanded") === "expanded") {
