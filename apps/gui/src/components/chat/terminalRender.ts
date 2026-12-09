@@ -116,3 +116,52 @@ export function formatOutputLines(output: string): string[] {
   if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
   return raw.map((l) => l.replace(TRAILING_WS, ""));
 }
+
+// ── 增量渲染计划 ──
+//
+// 问题（用户实测）：流式输出期间每个进度事件都 `term.reset()` + 全文重写，
+// 文字上没有任何区别，但 **xterm 的选区在 reset 时被清掉** —— 用户正在选中
+// 文字准备复制，下一次重绘一到选区就没了，根本复制不了。
+//
+// 解法：同一标签、同一命令、输出只是**纯追加**时，只 `writeln` 新增的行，
+// 不 reset。xterm 追加新行不会破坏已有选区（终端本来就是这个行为）。
+// 其它情况（切标签、命令变化、输出被整体替换、历史行被改写）仍走全量重绘。
+//
+// 判定抽成纯函数便于单测（项目里没有 jsdom/xterm 可断言真实渲染）。
+
+export interface TerminalRenderSnapshot {
+  entryId: string;
+  command: string;
+  output: string;
+  exitCode: number | null;
+}
+
+export type TerminalRenderPlan =
+  /** 全量重绘：reset + 按 renderEntry 重画 */
+  | { mode: "full" }
+  /** 增量：只追加 lines；若 exit 非空再补 [exit] 行与空行 */
+  | { mode: "incremental"; lines: string[]; exit: number | null };
+
+export function planTerminalRender(
+  prev: TerminalRenderSnapshot | null,
+  entry: TerminalRenderSnapshot,
+): TerminalRenderPlan {
+  if (!prev) return { mode: "full" };
+  if (prev.entryId !== entry.entryId) return { mode: "full" };
+  if (prev.command !== entry.command) return { mode: "full" };
+  // exit 只能从 null → 数字出现一次；其它变化（含重置回 null）走全量
+  if (prev.exitCode !== entry.exitCode && prev.exitCode !== null) return { mode: "full" };
+  if (!entry.output.startsWith(prev.output)) return { mode: "full" };
+
+  const prevLines = formatOutputLines(prev.output);
+  const nextLines = formatOutputLines(entry.output);
+  // 行级前缀校验：最后一行可能被补全（"abc" → "abcdef"），字符串前缀成立但
+  // 行内容不同 —— 只追加新行会漏掉补全部分，退回全量。
+  if (prevLines.length > nextLines.length) return { mode: "full" };
+  for (let i = 0; i < prevLines.length; i++) {
+    if (prevLines[i] !== nextLines[i]) return { mode: "full" };
+  }
+
+  const exit = prev.exitCode === null && entry.exitCode !== null ? entry.exitCode : null;
+  return { mode: "incremental", lines: nextLines.slice(prevLines.length), exit };
+}

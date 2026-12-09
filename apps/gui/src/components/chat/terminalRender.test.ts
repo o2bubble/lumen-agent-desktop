@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { formatCommandLines, formatOutputLines } from "./terminalRender";
+import {
+  formatCommandLines, formatOutputLines, planTerminalRender,
+  type TerminalRenderSnapshot,
+} from "./terminalRender";
 import { createRenderScheduler } from "./terminalRender";
 
 // 收集所有排入"微任务"的回调，由测试手动 flush —— 模拟 xterm 内部异步队列。
@@ -167,5 +170,73 @@ describe("formatOutputLines — 输出行", () => {
 
   it("只有空白的行变成空行（而不是留着看不见的空格）", () => {
     expect(formatOutputLines("a\n   \nb")).toEqual(["a", "", "b"]);
+  });
+});
+
+// ── 增量渲染计划：流式输出时不 reset（保住用户选区）──
+//
+// 用户实测：终端选中文字准备复制，选区总被清掉 —— 旧实现每个进度事件都
+// reset + 全文重写。纯追加时只写新增行，xterm 不会因追加而清选区。
+
+describe("planTerminalRender — 纯追加走增量，其余全量", () => {
+  const snap = (o: Partial<TerminalRenderSnapshot> = {}): TerminalRenderSnapshot => ({
+    entryId: "e1", command: "cmd", output: "", exitCode: null, ...o,
+  });
+
+  it("首次渲染（无前值）→ full", () => {
+    expect(planTerminalRender(null, snap({ output: "a" }))).toEqual({ mode: "full" });
+  });
+
+  it("切标签（entryId 不同）→ full", () => {
+    const prev = snap({ output: "a" });
+    const next = snap({ entryId: "e2", output: "b" });
+    expect(planTerminalRender(prev, next)).toEqual({ mode: "full" });
+  });
+
+  it("命令变了（updateCommand）→ full", () => {
+    const prev = snap({ output: "a" });
+    expect(planTerminalRender(prev, snap({ command: "cmd2", output: "a" }))).toEqual({ mode: "full" });
+  });
+
+  it("输出纯追加 → incremental，只含新增行", () => {
+    const prev = snap({ output: "L1\nL2" });
+    const plan = planTerminalRender(prev, snap({ output: "L1\nL2\nL3\nL4" }));
+    expect(plan).toEqual({ mode: "incremental", lines: ["L3", "L4"], exit: null });
+  });
+
+  it("窗口没动（输出完全相同）→ incremental 空行集（不 reset、不写）", () => {
+    const prev = snap({ output: "L1\nL2" });
+    expect(planTerminalRender(prev, snap({ output: "L1\nL2" })))
+      .toEqual({ mode: "incremental", lines: [], exit: null });
+  });
+
+  it("输出被整体替换（setOutput 最终结果）→ full", () => {
+    const prev = snap({ output: "partial..." });
+    expect(planTerminalRender(prev, snap({ output: "final result" }))).toEqual({ mode: "full" });
+  });
+
+  it("最后一行被补全（字符串前缀成立但行内容不同）→ full（否则增量会漏掉补全部分）", () => {
+    const prev = snap({ output: "L1\nabc" });
+    // "L1\nabc".startsWith 成立的是 "L1\nabcdef" —— 行级不同，必须 full
+    expect(planTerminalRender(prev, snap({ output: "L1\nabcdef" }))).toEqual({ mode: "full" });
+  });
+
+  it("exitCode 从 null 出现 → incremental 带 exit", () => {
+    const prev = snap({ output: "L1" });
+    const plan = planTerminalRender(prev, snap({ output: "L1\nL2", exitCode: 0 }));
+    expect(plan).toEqual({ mode: "incremental", lines: ["L2"], exit: 0 });
+  });
+
+  it("exitCode 被重置（null）→ full", () => {
+    const prev = snap({ output: "L1", exitCode: 0 });
+    expect(planTerminalRender(prev, snap({ output: "L1", exitCode: 0 })))
+      .toEqual({ mode: "incremental", lines: [], exit: null });
+    expect(planTerminalRender(prev, snap({ output: "L1", exitCode: null }))).toEqual({ mode: "full" });
+  });
+
+  it("增量新增行与 formatOutputLines 一致（行尾空白被清理）", () => {
+    const prev = snap({ output: "a" });
+    const plan = planTerminalRender(prev, snap({ output: "a\nb   \r" }));
+    expect(plan).toEqual({ mode: "incremental", lines: ["b"], exit: null });
   });
 });

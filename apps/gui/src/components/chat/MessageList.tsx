@@ -4,6 +4,7 @@ import { ArrowDown } from "lucide-react";
 import type { ChatMessage } from "../../stores/chatStore";
 import { MessageItem } from "./MessageItem";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { ChatThinkingIndicator } from "./ChatThinkingIndicator";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { t } from "../../i18n";
 
@@ -262,6 +263,9 @@ export function MessageList({ messages, scrollTarget }: MessageListProps) {
           {t("message.backToBottom")}
         </button>
       )}
+
+      {/* 浮动思考状态指示器（输入区折叠时状态条不可见 —— 这里补一个） */}
+      <ChatThinkingIndicator />
 
       <SelectionToolbar container={parentRef} />
     </div>

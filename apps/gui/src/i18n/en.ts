@@ -421,6 +421,7 @@ const en: Locale = {
     connected: "Connected",
     disconnected: "Disconnected",
     streaming: "Thinking...",
+    awaitingFirstChunk: "Waiting for model...",
     ready: "Ready",
     compacting: "Compacting...",
     streamStalled: "No response for {secs}s",

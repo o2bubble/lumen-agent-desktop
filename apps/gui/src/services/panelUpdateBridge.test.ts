@@ -43,6 +43,18 @@ describe("panelUpdateBridge", () => {
     expect(seen).toContain("super-desktop");
   });
 
+  it("插入文字到聊天输入区 → 转发 panelId=chat-input（对输入区是数据更新）", () => {
+    windowBus.emit(Events.CHAT_INSERT_TEXT, { text: "hello", appendEnd: true });
+    expect(seen).toEqual(["chat-input"]);
+  });
+
+  it("添加引用到聊天输入区 → 转发 panelId=chat-input", () => {
+    windowBus.emit(Events.CHAT_ADD_REFERENCE, {
+      reference: { type: "file", path: "/tmp/x.ts", label: "x.ts" },
+    });
+    expect(seen).toEqual(["chat-input"]);
+  });
+
   it("未映射的事件不转发（终端/编辑器刻意排除：频率高或用户正在操作）", () => {
     windowBus.emit(Events.TERMINAL_CHANGED, {});
     windowBus.emit(Events.EDITOR_CHANGED, {});

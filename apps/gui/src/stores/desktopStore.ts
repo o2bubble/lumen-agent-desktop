@@ -258,37 +258,45 @@ let _loadPromise: Promise<void> | null = null;
 let _refetching = false;
 
 /** Load the bound workspace's desktops once. Resolves only AFTER the persisted
- *  list has been fetched (waits for BACKEND_PORT_READY — the workspace may not
- *  be bound yet, and before bind the Rust DB still points at the global workDir).
- *  Callers wait on this before deciding to create a fresh desktop, so a panel
- *  mounting pre-bind can't create duplicate "Desktop 1"s. BACKEND_PORT_READY is
- *  sticky, so a mount after the bind resolves immediately.
+ *  list has been fetched. Waits for **工作区绑定** —— 不能等 BACKEND_PORT_READY：
+ *  · BACKEND_PORT_READY 要等 claude 后端起完（实测 31s+），而桌面数据在 GUI
+ *    自己的 DB（Rust/SQLite + gui-server）里，跟 claude 后端毫无关系；
+ *  · WORKSPACE_BOUND 在 bind_workspace 返回时立刻发（DB 已指向新工作区），
+ *    是「可以安全读该工作区」的准确信号。
+ *  两个都粘性；先到的那个生效（BACKEND_PORT_READY 兜底老路径/测试）。
  *
- *  Always resolves (never rejects): if BACKEND_PORT_READY never fires or the DB
- *  call hangs, a timeout forces a final fetch attempt and settles the promise, so
- *  a loading spinner can never spin forever. Failures surface via
+ *  ⚠️ 粘性回放是**同步**的（windowBus.on 里直接调用 handler）。旧实现回调里
+ *  调用 `off()` —— 此时 const off 还在 TDZ，抛 ReferenceError 被 EventBus 的
+ *  try/catch 吞掉，`fetchDesktops()` 永远不执行 → 只能等 8 秒兜底定时器。
+ *  这就是「超级桌面 loading 很久」的真凶：后端已就绪时打开面板必中。
+ *  这里用 started 标志 + 订阅列表，回放同步触发也安全。
+ *
+ *  Callers wait on this before deciding to create a fresh desktop, so a panel
+ *  mounting pre-bind can't create duplicate "Desktop 1"s.
+ *
+ *  Always resolves (never rejects): if neither event fires, a timeout forces a
+ *  final fetch attempt and settles the promise. Failures surface via
  *  getDesktopLoadError(). */
 export function loadDesktops(): Promise<void> {
   if (_loadPromise) return _loadPromise;
   _loadPromise = new Promise<void>((resolve) => {
-    let finished = false;
+    let started = false;
+    const subs: (() => void)[] = [];
     let timer: ReturnType<typeof setTimeout>;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
+    const startFetch = () => {
+      if (started) return; // 另一个事件 / 超时已触发过
+      started = true;
       clearTimeout(timer);
-      resolve();
+      for (const off of subs) off();
+      void fetchDesktops().finally(resolve);
     };
-    const off = windowBus.on(Events.BACKEND_PORT_READY, () => {
-      off();
-      clearTimeout(timer); // 事件已到，取消兜底定时器，避免并发二次 fetch
-      void fetchDesktops().finally(finish);
-    });
-    // 兜底超时：事件不来不能永久 pending —— 强制拉一次（失败走 catch 空态）再结束
-    timer = setTimeout(() => {
-      off();
-      void fetchDesktops().finally(finish);
-    }, LOAD_TIMEOUT_MS);
+    // 兜底超时：两个事件都不来不能永久 pending —— 强制拉一次（失败走 catch 空态）。
+    // **必须在订阅之前赋值**：粘性回放是同步的，startFetch 会立刻 clearTimeout。
+    timer = setTimeout(startFetch, LOAD_TIMEOUT_MS);
+    // 同步粘性回放期间 started 会变 true —— 此时把刚注册的订阅立刻注销
+    const track = (off: () => void) => { if (started) off(); else subs.push(off); };
+    track(windowBus.on(Events.WORKSPACE_BOUND, startFetch));
+    track(windowBus.on(Events.BACKEND_PORT_READY, startFetch));
   });
   return _loadPromise;
 }

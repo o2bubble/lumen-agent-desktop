@@ -421,6 +421,7 @@ const zh = {
     connected: "已连接",
     disconnected: "未连接",
     streaming: "思考中...",
+    awaitingFirstChunk: "等待模型中...",
     ready: "就绪",
     compacting: "压缩上下文中...",
     streamStalled: "已 {secs}s 无响应",

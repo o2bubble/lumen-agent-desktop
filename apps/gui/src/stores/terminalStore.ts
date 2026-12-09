@@ -142,27 +142,31 @@ export function appendOutput(toolUseId: string, text: string) {
   // 宁可按原行为写到最近条目，也不要静默丢输出。
   const entry = (toolUseId ? toolToEntry.get(toolUseId) : undefined) ?? lastEntry;
   if (!entry) return;
-  entry.output = mergeTailWindow(entry.output, text);
+  const next = mergeTailWindow(entry.output, text);
+  // 滚动窗口没动（后端定期 poll、窗口未滑动）→ 数据没变，不通知。
+  // 旧实现无条件 notify：每次 poll 都触发终端面板重绘 → 用户选中文字后选区被清。
+  if (next === entry.output) return;
+  entry.output = next;
   notify();
 }
 
 export function setOutput(toolUseId: string, text: string) {
   const entry = toolToEntry.get(toolUseId);
-  if (!entry) return;
+  if (!entry || entry.output === text) return;
   entry.output = text;
   notify();
 }
 
 export function updateCommand(toolUseId: string, command: string) {
   const entry = toolToEntry.get(toolUseId);
-  if (!entry) return;
+  if (!entry || entry.command === command) return;
   entry.command = command;
   notify();
 }
 
 export function finishCommand(toolUseId: string, exitCode: number) {
   const entry = toolToEntry.get(toolUseId);
-  if (!entry) return;
+  if (!entry || entry.exitCode === exitCode) return;
   entry.exitCode = exitCode;
   if (lastEntry === entry) lastEntry = null;
   notify();

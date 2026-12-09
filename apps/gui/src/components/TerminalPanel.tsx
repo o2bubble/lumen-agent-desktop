@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, useState } from "react";
 import { shouldScrollTabBar } from "./terminalTabBar";
-import { createRenderScheduler, formatCommandLines, formatOutputLines } from "./chat/terminalRender";
+import {
+  createRenderScheduler, formatCommandLines, formatOutputLines,
+  planTerminalRender, type TerminalRenderSnapshot,
+} from "./chat/terminalRender";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Trash2, X } from "lucide-react";
@@ -94,15 +97,41 @@ export default function TerminalPanel() {
   const tabBarRef = useRef<HTMLDivElement>(null);
   const [, setTick] = useState(0);
 
+  /** 上一次画到 xterm 上的快照（增量渲染的判定基准） */
+  const renderedRef = useRef<TerminalRenderSnapshot | null>(null);
+
   const renderActive = useCallback(() => {
     const term = termRef.current;
     if (!term) return;
-    term.reset();
     const activeId = getActiveEntryId();
-    if (!activeId) return;
-    const entry = getEntries().find((e) => e.id === activeId);
-    if (!entry) return;
+    const entry = activeId ? getEntries().find((e) => e.id === activeId) : undefined;
+    if (!entry) {
+      term.reset();
+      renderedRef.current = null;
+      return;
+    }
+
+    // 增量：同一标签、同一命令、输出纯追加 → 只写新增行，不 reset。
+    // reset 会清掉用户的选区（流式输出时无法选中复制——用户实测）。
+    const snapshot: TerminalRenderSnapshot = {
+      entryId: entry.id, command: entry.command, output: entry.output, exitCode: entry.exitCode,
+    };
+    const plan = planTerminalRender(renderedRef.current, snapshot);
+    if (plan.mode === "incremental") {
+      for (const line of plan.lines) term.writeln(`  ${line}`);
+      if (plan.exit !== null) {
+        const color = plan.exit === 0 ? "\x1b[32m" : "\x1b[31m";
+        term.writeln(`${color}[exit: ${plan.exit}]\x1b[0m`);
+        term.writeln("");
+      }
+      renderedRef.current = snapshot;
+      return;
+    }
+
+    // 全量（切标签 / 命令变化 / 输出被替换 / 历史行改写）
+    term.reset();
     renderEntry(term, entry);
+    renderedRef.current = snapshot;
     try { term.scrollToBottom(); } catch {}
   }, []);
 
@@ -160,6 +189,7 @@ export default function TerminalPanel() {
   const handleClear = () => {
     const term = termRef.current;
     if (term) term.reset();
+    renderedRef.current = null;
     clear();
     setTick((t) => t + 1);
   };

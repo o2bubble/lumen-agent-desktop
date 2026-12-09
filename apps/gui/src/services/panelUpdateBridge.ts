@@ -32,6 +32,11 @@ const BRIDGE: { event: (typeof Events)[keyof typeof Events]; panelId: string }[]
   { event: Events.FILE_CHANGED, panelId: "files" },
   { event: Events.NOTES_CHANGED, panelId: "notes" },
   { event: Events.DESKTOP_CHANGED, panelId: "super-desktop" },
+  // 「插入到输入框」的各条通路（快捷提示 / 命令面板 / 划词发送 / 文件引用 / MCP）。
+  // 对输入区面板来说这就是数据更新 —— 组折叠着时应展开让用户看到插入了什么。
+  // 只在**程序化插入**时发（不是每敲一个字），频率与用户操作同级。
+  { event: Events.CHAT_INSERT_TEXT, panelId: "chat-input" },
+  { event: Events.CHAT_ADD_REFERENCE, panelId: "chat-input" },
 ];
 
 let installed = false;

@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
-  startCommand, appendOutput, setOutput,
+  startCommand, appendOutput, setOutput, updateCommand,
   getEntries, finishCommand, _reset,
 } from "./terminalStore";
+import { windowBus } from "../services/windowBus";
+import { Events } from "../services/events";
 
 // ── 滚动尾部窗口去重 ──
 //
@@ -110,5 +112,61 @@ describe("terminalStore — 滚动尾部窗口去重", () => {
 
     expect(getEntries()[0].output).toBe(OUT);
     expect(getEntries()[0].output.split("\n")).toHaveLength(2);
+  });
+});
+
+// ── 数据没变就不发通知 ──
+//
+// 用户实测：终端里选中文字准备复制，选区总是被清掉。上游是后端定期 poll，
+// 窗口没滑动时旧实现也无条件 notify → 终端面板重绘（reset + 全文）。
+// 「只有写入新数据后才应该刷新」—— store 层就得守住这条。
+
+describe("terminalStore — 只在数据真的变化时通知", () => {
+  let seen: number;
+  let off: (() => void) | null = null;
+
+  beforeEach(() => {
+    _reset();
+    seen = 0;
+    off = windowBus.on(Events.TERMINAL_CHANGED, () => { seen++; });
+  });
+
+  afterEach(() => off?.());
+
+  it("appendOutput：滚动窗口没动 → 不发事件", () => {
+    startCommand("t1", "cmd");
+    const before = seen;
+    appendOutput("t1", "L1\nL2");
+    expect(seen).toBe(before + 1);   // 真实变化发一次
+    appendOutput("t1", "L1\nL2");    // 窗口原样重推
+    appendOutput("t1", "L1\nL2");
+    expect(seen).toBe(before + 1);   // 不再发
+  });
+
+  it("setOutput：内容相同 → 不发事件；不同 → 发", () => {
+    startCommand("t1", "cmd");
+    setOutput("t1", "final");
+    const before = seen;
+    setOutput("t1", "final");
+    expect(seen).toBe(before);
+    setOutput("t1", "final v2");
+    expect(seen).toBe(before + 1);
+  });
+
+  it("updateCommand：相同 → 不发事件", () => {
+    startCommand("t1", "cmd");
+    const before = seen;
+    updateCommand("t1", "cmd");
+    expect(seen).toBe(before);
+    updateCommand("t1", "cmd --verbose");
+    expect(seen).toBe(before + 1);
+  });
+
+  it("finishCommand：同一 exitCode 重复上报 → 不发事件", () => {
+    startCommand("t1", "cmd");
+    finishCommand("t1", 0);
+    const before = seen;
+    finishCommand("t1", 0);
+    expect(seen).toBe(before);
   });
 });
