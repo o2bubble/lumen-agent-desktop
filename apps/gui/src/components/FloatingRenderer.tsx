@@ -5,7 +5,7 @@ import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
 import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, ROOT_EDGE_GROUPS } from "./LayoutRenderer";
-import { showCtxMenu } from "./ContextMenu";
+import { showCtxMenu, ctxMenuSeq } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
 import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
 import { clampTabFloatToArea, updateFloatingPanel } from "../stores/layoutStore";
@@ -215,6 +215,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   onTogglePin?: (pinned: boolean) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  /** 右键 capture 阶段记下的菜单版本号 —— 面板自己开了菜单就不再顶替（见根节点 onContextMenu） */
+  const ctxSeqAtCapture = useRef(0);
   const dragRef = useRef<{
     type: "move" | "resize"; dir?: string;
     sx: number; sy: number;
@@ -419,11 +421,18 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         const target = e.target as Element | null;
         if (target?.closest?.("[data-float-drag]")) onDragStart(e);
       }}
+      // capture 阶段先记下菜单版本号（子元素还没处理）—— bubble 阶段对比用。
+      onContextMenuCapture={() => { ctxSeqAtCapture.current = ctxMenuSeq(); }}
       onContextMenu={(e) => {
         // 无标题栏时没有关闭/最小化入口 —— 右键兜底，避免注册方未自绘
-        // 这些按钮时浮窗既关不掉也收不起来。注册方自行处理右键即不触发。
-        // 贴边收缩态更是如此：条上没有按钮，**取消贴边**只能从这里进。
+        // 这些按钮时浮窗既关不掉也收不起来。贴边收缩态更是如此：条上没有按钮，
+        // **取消贴边**只能从这里进。
         if (chrome.titleBar && !panel.edge) return;
+        // **面板自己的右键优先**：面板内容区有它自己的上下文菜单（快捷提示项的
+        // 发送/编辑、会话项的重命名…），不能被浮窗管理菜单顶掉。
+        // 命中面板（它 preventDefault，或这一下已经调用过 showCtxMenu）→ 让位；
+        // 没命中（点在空白处）→ 落到下面的管理菜单。
+        if (e.defaultPrevented || ctxMenuSeq() !== ctxSeqAtCapture.current) return;
         e.preventDefault();
         const unsnap = () => {
           if (onEdgeChange) onEdgeChange(undefined);

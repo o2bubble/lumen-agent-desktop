@@ -58,10 +58,32 @@ export interface ContextMenuItem {
 let _ctx: { x: number; y: number; items: ContextMenuItem[] } | null = null;
 const _listeners: (() => void)[] = [];
 
+/**
+ * 菜单版本号 —— 每次 showCtxMenu 自增。
+ *
+ * 用途：容器层（如浮窗根）要在「面板自己已经开了菜单」时让位。子元素的事件
+ * 处理器先于容器执行，容器在 **capture 阶段**记下版本号、在 **bubble 阶段**
+ * 与当前值比对：变了 = 这一下右键已被面板消费，容器不再覆盖。
+ *
+ * 不能只看 `defaultPrevented`：面板自绘菜单不一定调 preventDefault
+ * （本项目就有 QuickPromptPanel / FileBrowserPanel 这种只 preventDefault、
+ * 不 stopPropagation 的，也有的两者都没写、只调 showCtxMenu）。
+ */
+let _ctxSeq = 0;
+export function ctxMenuSeq() {
+  return _ctxSeq;
+}
+
 export function showCtxMenu(x: number, y: number, items: ContextMenuItem[]) {
   if (items.length === 0) return;
   _ctx = { x, y, items };
+  _ctxSeq += 1;
   _listeners.forEach((fn) => fn());
+}
+
+/** 当前菜单的快照（只读用途：测试 / 调试）。没有菜单时返回 null。 */
+export function peekCtxMenu(): { x: number; y: number; items: ContextMenuItem[] } | null {
+  return _ctx ? { ..._ctx } : null;
 }
 
 export function hideCtxMenu() {
