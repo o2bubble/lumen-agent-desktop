@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { PanelLeft, PanelRight, PanelBottom, Settings, Grid3x3, Shield, Layers, Terminal, FolderOpen, LayoutTemplate, RefreshCw, User, Sun, Moon, Bug, Download, HelpCircle, Search, Stethoscope, Copy, Brain, Gauge, GripHorizontal, PictureInPicture2, Trash2, Megaphone } from "lucide-react";
 import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
-import { getTree, findParentSplit, toggleGroupHidden, toggleLeftColumn, toggleRightPanel, addFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, applyLayoutPreset, LAYOUT_PRESETS, togglePanelInTree, isPanelOpenInTree } from "../stores/layoutStore";
+import { getTree, findParentSplit, toggleGroupHidden, toggleLeftColumn, toggleRightPanel, addFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, applyLayoutPreset, LAYOUT_PRESETS, togglePanelInTree, isPanelOpenInTree, findAllPanelLocations, panelLocationLabel, activatePanelLocation, closePanelLocation, closeAllPanelInstances, mountPanelAtDefault } from "../stores/layoutStore";
 import { iconFor } from "../utils/icons";
 import { getRecent, sortByRecent } from "../utils/recentUsage";
 import { getChatState } from "../stores/chatStore";
@@ -761,13 +761,23 @@ function TerminalDropdown() {
 
 // ── Panel visibility dropdown ──
 
-function PanelDropdown() {
+/**
+ * 工具栏「面板」下拉。
+ *
+ * 面板**允许挂载在多处**（唯一性只约束 tab.id）。菜单按挂载处数分三档：
+ *  · 0 处 → 点一下按面板默认位置挂载（`mountPanelAtDefault`）
+ *  · 1 处 → 点一下开/关（沿用原语义）
+ *  · N 处 → 二级菜单逐处列出（定位 / 关闭这一处），外加「再打开一份」「全部关闭」
+ */
+export function PanelDropdown() {
   const panelPayload = useEvent<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED);
   const allPanels = (panelPayload?.panels ?? []).filter((p) => p.userManaged !== false);
   const [open, setOpen] = useState(false);
+  /** 当前展开二级菜单的面板 id（同一时刻至多一个） */
+  const [subFor, setSubFor] = useState<string | null>(null);
   const [, setTick] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
-  useClickOutside(ref, open, () => setOpen(false));
+  useClickOutside(ref, open, () => { setOpen(false); setSubFor(null); });
 
   useEventHandler(Events.LAYOUT_TREE_CHANGED, () => setTick((t) => t + 1));
 
@@ -807,32 +817,98 @@ function PanelDropdown() {
               allPanels.filter((p) => !isPanelOpen(p.id)),
               getRecent("panel").map((r) => r.replace("panel-", "")),
             );
-            const renderItem = (p: (typeof allPanels)[number], isOpen: boolean) => (
-              <div
-                key={p.id}
-                onClick={() => togglePanel(p.id)}
-                style={{
-                  ...DROPDOWN_ITEM_BASE,
-                  display: "flex", alignItems: "center", gap: 8,
-                  color: isOpen ? "var(--fg-primary)" : "var(--fg-muted)",
-                }}
-              >
-                <span style={{ display: "flex", alignItems: "center", width: 18, height: 18 }}>
-                  {iconFor(p.icon)}
-                </span>
-                <span style={{ flex: 1 }}>{p.title}</span>
-                {isOpen && (
-                  <span style={{ color: "var(--accent)", fontSize: 12, fontWeight: 600 } as const}>✓</span>
-                )}
-              </div>
-            );
+            const renderItem = (p: (typeof allPanels)[number]) => {
+              const locs = findAllPanelLocations(p.id);
+              const isOpen = locs.some((l) => !l.hidden);
+              const multi = locs.length > 1;
+              return (
+                <div
+                  key={p.id}
+                  data-panel-menu-id={p.id}
+                  style={{ position: "relative" }}
+                  onMouseEnter={() => setSubFor(multi ? p.id : null)}
+                >
+                  <div
+                    data-panel-menu-row={p.id}
+                    onClick={() => {
+                      if (multi) { setSubFor(p.id); return; }
+                      togglePanel(p.id);
+                    }}
+                    style={{
+                      ...DROPDOWN_ITEM_BASE,
+                      display: "flex", alignItems: "center", gap: 8,
+                      color: isOpen ? "var(--fg-primary)" : "var(--fg-muted)",
+                    }}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", width: 18, height: 18 }}>
+                      {iconFor(p.icon)}
+                    </span>
+                    <span style={{ flex: 1 }}>{p.title}</span>
+                    {multi && (
+                      <span style={{ fontSize: 10, color: "var(--fg-muted)" }}>
+                        {t("toolbar.panelInstanceCount", { count: locs.length })}
+                      </span>
+                    )}
+                    {multi
+                      ? <span style={{ color: "var(--fg-muted)", fontSize: 10 }}>‹</span>
+                      : isOpen
+                        ? <span style={{ color: "var(--accent)", fontSize: 12, fontWeight: 600 } as const}>✓</span>
+                        : null}
+                  </div>
+                  {multi && subFor === p.id && (
+                    <div
+                      {...{ "data-tauri-drag-region": "false" }}
+                      style={{
+                        ...DROPDOWN_MENU_BASE,
+                        right: "100%", left: "auto", top: -5, marginTop: 0, marginRight: 2,
+                        minWidth: 190,
+                      }}
+                    >
+                      {locs.map((loc, i) => (
+                        <div
+                          key={`${p.id}-${i}`}
+                          data-panel-menu-loc={p.id}
+                          onClick={() => { activatePanelLocation(loc); setOpen(false); setSubFor(null); }}
+                          style={{ ...DROPDOWN_ITEM_BASE, display: "flex", alignItems: "center", gap: 8 }}
+                          title={t("toolbar.panelGotoInstance")}
+                        >
+                          <span style={{ flex: 1 }}>{panelLocationLabel(loc)}</span>
+                          <span
+                            role="button"
+                            aria-label={t("toolbar.panelCloseInstance")}
+                            title={t("toolbar.panelCloseInstance")}
+                            onClick={(e) => { e.stopPropagation(); closePanelLocation(loc); }}
+                            style={{ color: "var(--fg-muted)", padding: "0 2px", cursor: "pointer" }}
+                          >
+                            ×
+                          </span>
+                        </div>
+                      ))}
+                      <div style={{ height: 1, background: "var(--border-light)", margin: "4px 8px" }} />
+                      <div
+                        onClick={() => { mountPanelAtDefault(p.id); setOpen(false); setSubFor(null); }}
+                        style={{ ...DROPDOWN_ITEM_BASE, color: "var(--fg-primary)" }}
+                      >
+                        {t("toolbar.panelOpenAnother")}
+                      </div>
+                      <div
+                        onClick={() => { closeAllPanelInstances(p.id); setOpen(false); setSubFor(null); }}
+                        style={{ ...DROPDOWN_ITEM_BASE, color: "var(--fg-primary)" }}
+                      >
+                        {t("toolbar.panelCloseAllInstances")}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            };
             return (
               <>
-                {openPanels.map((p) => renderItem(p, true))}
+                {openPanels.map(renderItem)}
                 {openPanels.length > 0 && otherPanels.length > 0 && (
                   <div style={{ height: 1, background: "var(--border-light)", margin: "4px 8px" }} />
                 )}
-                {otherPanels.map((p) => renderItem(p, false))}
+                {otherPanels.map(renderItem)}
               </>
             );
           })()}

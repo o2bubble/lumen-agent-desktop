@@ -1030,72 +1030,130 @@ type LocatedTab =
   | { groupId: string; tabId: string; childTabId?: string; outerTabId: string; outerGroupId: string };
 
 /**
- * 在树里定位某个面板：外层优先（前序，与 findTabByPanelId 一致）—— 外层标签自己的
- * `panelId` 先比对，否则下钻它的 `layout`。命中内部时报出外层标签/外层组。
+ * 收集树里**所有**命中：外层标签、复合子标签、标签内部布局 —— 同一面板可以被
+ * 多处挂载（本系统允许非唯一），面板管理菜单要能逐处列出。
  *
- * 必须是前序：镜像（标题/序列化）会让外层 `panelId` 等于内部活动面板，此时先命中外层，
- * 内层那一份由「切到外层标签后内层仍可见」兜住。
+ * 前序：外层标签自己的 `panelId` 先比对，再下钻它的 `layout`；命中内部时报出
+ * 外层标签/外层组。
  */
-function locateTabInTree(root: LayoutNode, panelId: string): LocatedTab | null {
-  const visit = (
-    node: LayoutNode,
-    ancestors: { outerTabId: string; outerGroupId: string } | null,
-  ): LocatedTab | null => {
-    if (node.type === "split") {
-      for (const c of node.children) {
-        const f = visit(c, ancestors);
-        if (f) return f;
-      }
-      return null;
+function* locateAllTabsInTree(
+  root: LayoutNode,
+  panelId: string,
+  ancestors: { outerTabId: string; outerGroupId: string } | null = null,
+): Generator<LocatedTab> {
+  if (root.type === "split") {
+    for (const c of root.children) yield* locateAllTabsInTree(c, panelId, ancestors);
+    return;
+  }
+  for (const t of root.tabs) {
+    if (t.panelId === panelId) {
+      yield ancestors
+        ? { groupId: root.id, tabId: t.id, ...ancestors }
+        : { groupId: root.id, tabId: t.id };
     }
-    for (const t of node.tabs) {
-      if (t.panelId === panelId) {
-        return ancestors
-          ? { groupId: node.id, tabId: t.id, ...ancestors }
-          : { groupId: node.id, tabId: t.id };
+    for (const c of t.children ?? []) {
+      if (c.panelId === panelId) {
+        yield ancestors
+          ? { groupId: root.id, tabId: t.id, childTabId: c.id, ...ancestors }
+          : { groupId: root.id, tabId: t.id, childTabId: c.id };
       }
-      for (const c of t.children ?? []) {
-        if (c.panelId === panelId) {
-          return ancestors
-            ? { groupId: node.id, tabId: t.id, childTabId: c.id, ...ancestors }
-            : { groupId: node.id, tabId: t.id, childTabId: c.id };
+    }
+    if (t.layout) {
+      // 进入内部：外层标签/组 = 眼前这个标签所在的那一层
+      yield* locateAllTabsInTree(t.layout, panelId, { outerTabId: t.id, outerGroupId: root.id });
+    }
+  }
+}
+
+/** 树内命中 → 对外位置（算 hidden、挂 onReveal）。 */
+function toTreeLocation(inTree: LocatedTab): PanelLocation {
+  const g = findGroup(tree, inTree.groupId);
+  // 隐藏判据 = **命中所在的组**是否 hidden，与外层标签此刻是否激活无关。
+  // 外层组也隐藏时当然算隐藏。内部布局根是 split（整列收起）或更深的祖先 split
+  // 不在此判 —— activateLocation 会经 ensureGroupVisible（连带包装列）展开。
+  const outerG = "outerGroupId" in inTree ? findGroup(tree, inTree.outerGroupId) : null;
+  const hidden = (g ? g.visibility === "hidden" : false) || (outerG ? outerG.visibility === "hidden" : false);
+  return {
+    where: "tree",
+    groupId: inTree.groupId,
+    tabId: inTree.tabId,
+    childTabId: inTree.childTabId,
+    hidden,
+    ...("outerTabId" in inTree
+      ? {
+          outerTabId: inTree.outerTabId,
+          outerGroupId: inTree.outerGroupId,
+          onReveal: () => revealTreeLocation(inTree),
         }
-      }
-      if (t.layout) {
-        // 进入内部：外层标签/组 = 眼前这个标签所在的那一层
-        const f = visit(t.layout, { outerTabId: t.id, outerGroupId: node.id });
-        if (f) return f;
-      }
-    }
-    return null;
+      : {}),
   };
-  return visit(root, null);
+}
+
+/** 窗口组里的所有命中（浮窗 / 原生窗口共用）。 */
+function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<{ tabId: string; childTabId?: string }> {
+  if (group.type === "split") {
+    for (const c of group.children) yield* findAllTabHitsInGroup(c, panelId);
+    return;
+  }
+  for (const t of group.tabs) {
+    if (t.panelId === panelId) yield { tabId: t.id };
+    for (const c of t.children ?? []) {
+      if (c.panelId === panelId) yield { tabId: t.id, childTabId: c.id };
+    }
+    if (t.layout) yield* findAllTabHitsInGroup(t.layout, panelId);
+  }
+}
+
+/**
+ * 面板的**全部**挂载位置（树内多处 / 浮窗 / 原生窗口）。
+ *
+ * 面板唯一性只约束 `tab.id` —— 同一面板可以同时挂在多个地方（用户明确要求）。
+ * 「打开/关闭这个面板」这类**单数**语义仍走 `findPanelLocation`（第一处）；
+ * 需要区分多处的 UI（工具栏面板下拉）用本函数。
+ */
+export function findAllPanelLocations(panelId: string): PanelLocation[] {
+  const out: PanelLocation[] = [];
+  for (const hit of locateAllTabsInTree(tree, panelId)) out.push(toTreeLocation(hit));
+  for (const fp of floatingPanels) {
+    for (const f of findAllTabHitsInGroup(fp.group, panelId)) {
+      // 窗口没有「隐藏」态（见 types/layout.ts 的 WindowTabGroup 注释）
+      out.push({ where: "floating", floatingId: fp.id, tabId: f.tabId, childTabId: f.childTabId, hidden: false });
+    }
+  }
+  for (const tw of tauriWindows) {
+    for (const f of findAllTabHitsInGroup(tw.group, panelId)) {
+      out.push({ where: "tauri", label: tw.label, tabId: f.tabId, childTabId: f.childTabId, hidden: false });
+    }
+  }
+  return out;
+}
+
+/** 某一处位置的**人话标签**（面板管理二级菜单用）。 */
+export function panelLocationLabel(loc: PanelLocation): string {
+  if (loc.where === "floating") {
+    const fp = floatingPanels.find((f) => f.id === loc.floatingId);
+    const title = fp?.group.tabs.find((t) => t.id === loc.tabId)?.title ?? "";
+    return title ? `${t("toolbar.panelLocationFloating")} · ${title}` : t("toolbar.panelLocationFloating");
+  }
+  if (loc.where === "tauri") {
+    const tw = tauriWindows.find((w) => w.label === loc.label);
+    const title = tw?.group.tabs.find((t) => t.id === loc.tabId)?.title ?? "";
+    return title ? `${t("toolbar.panelLocationWindow")} · ${title}` : t("toolbar.panelLocationWindow");
+  }
+  // 树内：内部布局命中优先显示「外层标签 › 内层标签」，否则就显示标签自己的标题
+  const ownGroup = findGroup(tree, loc.groupId);
+  const ownTitle = ownGroup?.tabs.find((t) => t.id === loc.tabId)?.title ?? loc.tabId;
+  let label = ownTitle;
+  if (loc.outerGroupId && loc.outerTabId) {
+    const outer = findGroup(tree, loc.outerGroupId);
+    const outerTitle = outer?.tabs.find((t) => t.id === loc.outerTabId)?.title;
+    if (outerTitle) label = `${outerTitle} › ${ownTitle}`;
+  }
+  return loc.hidden ? `${label}${t("toolbar.panelLocationHidden")}` : label;
 }
 
 export function findPanelLocation(panelId: string): PanelLocation | null {
-  const inTree = locateTabInTree(tree, panelId);
-  if (inTree) {
-    const g = findGroup(tree, inTree.groupId);
-    // 隐藏判据 = **命中所在的组**是否 hidden，与外层标签此刻是否激活无关。
-    // 外层组也隐藏时当然算隐藏。内部布局根是 split（整列收起）或更深的祖先 split
-    // 不在此判 —— activateLocation 会经 ensureGroupVisible（连带包装列）展开。
-    const outerG = "outerGroupId" in inTree ? findGroup(tree, inTree.outerGroupId) : null;
-    const hidden = (g ? g.visibility === "hidden" : false) || (outerG ? outerG.visibility === "hidden" : false);
-    return {
-      where: "tree",
-      groupId: inTree.groupId,
-      tabId: inTree.tabId,
-      childTabId: inTree.childTabId,
-      hidden,
-      ...("outerTabId" in inTree
-        ? {
-            outerTabId: inTree.outerTabId,
-            outerGroupId: inTree.outerGroupId,
-            onReveal: () => revealTreeLocation(inTree),
-          }
-        : {}),
-    };
-  }
+  for (const hit of locateAllTabsInTree(tree, panelId)) return toTreeLocation(hit);
   for (const fp of floatingPanels) {
     const f = findTabByPanelId(fp.group, panelId);
     if (f) {
@@ -1175,6 +1233,51 @@ function activateLocation(loc: PanelLocation): void {
   notifyTauriWindowsChange();
 }
 
+/** 定位到**某一处**挂载（面板可多处挂载时的二级菜单入口）。 */
+export function activatePanelLocation(loc: PanelLocation): void {
+  activateLocation(loc);
+}
+
+/** 关闭**某一处**挂载；其它位置的同一面板不受影响。 */
+export function closePanelLocation(loc: PanelLocation): void {
+  if (loc.where === "tree") {
+    // 复合子标签只摘掉子项，不连父标签一起关
+    if (loc.childTabId) removeChildFromCompound(loc.groupId, loc.tabId, loc.childTabId);
+    else removeTab(loc.groupId, loc.tabId);
+    return;
+  }
+  if (loc.where === "floating") {
+    if (loc.childTabId) removeChildFromFloatingTab(loc.floatingId, loc.tabId, loc.childTabId);
+    else removeFloatingPanel(loc.floatingId);
+    return;
+  }
+  // 原生窗口：摘子项或整窗关闭
+  if (loc.childTabId) {
+    const tw = tauriWindows.find((w) => w.label === loc.label);
+    const parent = tw?.group.tabs.find((t) => t.id === loc.tabId);
+    if (parent?.children) {
+      const remain = parent.children.filter((c) => c.id !== loc.childTabId);
+      if (remain.length <= 1) {
+        parent.children = undefined;
+        parent.activeChildId = undefined;
+      } else {
+        parent.children = remain;
+        if (parent.activeChildId === loc.childTabId) parent.activeChildId = remain[0]?.id ?? null;
+      }
+      notifyTauriWindowsChange();
+    }
+    return;
+  }
+  removeTauriWindow(loc.label);
+}
+
+/** 关闭某个面板的**全部**挂载。返回关闭了几处。 */
+export function closeAllPanelInstances(panelId: string): number {
+  const locs = findAllPanelLocations(panelId);
+  for (const loc of locs) closePanelLocation(loc);
+  return locs.length;
+}
+
 /** Ensure a panel is visible and focused in the layout tree. If hidden/collapsed, expand it. If in a floating panel or Tauri window, activate its tab. */
 export function activatePanel(panelId: string): boolean {
   // 树 / 浮窗 / 原生窗口 —— 统一查找
@@ -1234,8 +1337,9 @@ const AREA_TO_GROUP: Record<Exclude<PanelArea, "floating">, string> = {
  *  ⚠️ 早先只查布局树 —— 浮动形态的面板在工具栏下拉里永远显示「未打开」，
  *  点一下会**再开一个**。插件能声明默认浮动之后这个洞就会常被踩到。 */
 export function isPanelOpenInTree(panelId: string): boolean {
-  const loc = findPanelLocation(panelId);
-  return loc ? !loc.hidden : false;
+  // 任何一处可见即算打开 —— 面板可多处挂载，只看第一处会把
+  // 「第一处隐藏、第二处可见」误报成未打开。
+  return findAllPanelLocations(panelId).some((l) => !l.hidden);
 }
 
 /** 切换面板开关（Toolbar 面板下拉 & 命令面板共用）：
@@ -1278,6 +1382,18 @@ export function openPanelInTree(panelId: string): boolean {
     activateLocation(loc);
     return true;
   }
+  return mountPanelAtDefault(panelId);
+}
+
+/**
+ * 在**默认位置**挂载一个**新实例**（不看已有挂载）。
+ *
+ * 「面板没挂载过 → 打开它」与「已挂载但用户要多开一份」共用这条路径。
+ * 注意：多处挂载的入口应该是面板管理的二级菜单 —— 唯一性只约束 tab.id。
+ */
+export function mountPanelAtDefault(panelId: string): boolean {
+  const panel = getPanel(panelId as string);
+  if (!panel) return false;
 
   // 落点优先级：面板自己声明 > 宿主内置硬编码表 > 侧边栏。
   // 插件面板声明 `defaultArea: "center"` 就是靠这一步离开侧边栏的。
@@ -1876,26 +1992,28 @@ export function cancelAutoCollapse(groupId: string) {
  *  - 收回前若用户手动折叠/展开过，`cancelAutoCollapse` 会取消（见 toggleGroupCollapse）。
  */
 export function handlePanelDataUpdate(panelId: string): boolean {
-  const located = locateTabInTree(tree, panelId);
-  if (!located) return false;
-  const group = findGroup(tree, located.groupId);
-  if (!group || group.autoExpandOnUpdate !== true) return false;
-  if ((group.visibility || "expanded") !== "collapsed") return false;
+  // 面板可多处挂载：逐处找「开了自动展开且正折叠着」的组，第一处符合条件的生效
+  for (const located of locateAllTabsInTree(tree, panelId)) {
+    const group = findGroup(tree, located.groupId);
+    if (!group || group.autoExpandOnUpdate !== true) continue;
+    if ((group.visibility || "expanded") !== "collapsed") continue;
 
-  // 展开 + 激活（与「点图标展开」同一语义）
-  ensureGroupVisible(group.id);
-  setActiveTab(group.id, located.tabId);
+    // 展开 + 激活（与「点图标展开」同一语义）
+    ensureGroupVisible(group.id);
+    setActiveTab(group.id, located.tabId);
 
-  cancelAutoCollapse(group.id);
-  autoCollapseTimers.set(group.id, setTimeout(() => {
-    autoCollapseTimers.delete(group.id);
-    // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
-    const g = findGroup(tree, group.id);
-    if (g && (g.visibility || "expanded") === "expanded") {
-      setGroupCollapsed(group.id);
-    }
-  }, AUTO_COLLAPSE_DELAY_MS));
-  return true;
+    cancelAutoCollapse(group.id);
+    autoCollapseTimers.set(group.id, setTimeout(() => {
+      autoCollapseTimers.delete(group.id);
+      // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
+      const g = findGroup(tree, group.id);
+      if (g && (g.visibility || "expanded") === "expanded") {
+        setGroupCollapsed(group.id);
+      }
+    }, AUTO_COLLAPSE_DELAY_MS));
+    return true;
+  }
+  return false;
 }
 
 /** 强制把组收成折叠态（含包装列连带，规则与 toggleGroupCollapse 一致）。 */
