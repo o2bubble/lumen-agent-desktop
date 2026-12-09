@@ -132,6 +132,9 @@ function serializeNode(node: LayoutNode): any {
     return {
       type: "split", id: node.id, direction: node.direction,
       children: node.children.map(serializeNode), sizes: node.sizes,
+      // split 也有 visibility（2026-09-09 整列隐藏 / activity 折叠连带收起包装列）。
+      // 早先这里只写 group 的 —— 内部布局里折叠的列重启后变展开，出现「空列」。
+      ...(node.visibility ? { visibility: node.visibility } : {}),
     };
   }
   return {
@@ -416,6 +419,9 @@ function deserializeNode(data: any): LayoutNode {
       type: "split", id: data.id, direction: data.direction === "vertical" ? "vertical" : "horizontal",
       children,
       sizes: sanitizeSizes(data.sizes, children.length),
+      // 必须与 serializeNode 对称 —— 否则 activity 侧边栏折叠（连带收起的包装列是
+      // split）重启后整列变回展开：只剩 48px 图标条 + 一大片空白（用户实测）。
+      ...(data.visibility ? { visibility: data.visibility } : {}),
     };
   }
   return {

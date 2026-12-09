@@ -135,6 +135,64 @@ describe("不变量：持久化 round-trip 不丢结构", () => {
       expect(b, `preset ${p.id}`).toEqual(a);
     }
   });
+
+  // 2026-12-09 用户实测：activity 侧边栏折叠（连带收起的包装列是 **split**）后重启，
+  // 整列变回展开 —— 只剩 48px 图标条 + 一大片空白。根因是 split 的 visibility
+  // 只存不读（deserializeNode 丢了它），内部布局里 serializeNode 也不写。
+  const collapsedColumnTree = (): any => ({
+    type: "split", id: "root", direction: "horizontal", sizes: [20, 80],
+    children: [
+      {
+        type: "split", id: "sidebar-column", direction: "vertical", sizes: [100],
+        visibility: "collapsed",
+        children: [{
+          type: "group", id: "sidebar-left", tabStyle: "activity", visibility: "collapsed",
+          tabs: [tab("sessions", "t1")], activeTabId: "t1",
+        }],
+      },
+      { type: "group", id: "center", tabs: [tab("notes", "t2")], activeTabId: "t2" },
+    ],
+  });
+
+  it("折叠的包装列（split.visibility）经 serialize → deserialize 仍是 collapsed", () => {
+    setTree(collapsedColumnTree());
+    const saved = serializeLayout() as any;
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    const col = (back.tree as any).children[0];
+    expect(col.id).toBe("sidebar-column");
+    expect(col.visibility).toBe("collapsed");
+  });
+
+  it("hidden 的整列同样往返（2026-09-09 的「整列隐藏」也走 split.visibility）", () => {
+    const tree = collapsedColumnTree();
+    tree.children[0].visibility = "hidden";
+    setTree(tree);
+    const back = deserializeLayout(JSON.parse(JSON.stringify(serializeLayout())));
+    expect((back.tree as any).children[0].visibility).toBe("hidden");
+  });
+
+  it("标签**内部布局**里的折叠列也往返（serializeNode 必须对称写 visibility）", () => {
+    const host = {
+      id: "host-tab", panelId: "sessions", title: "host",
+      layout: {
+        type: "split", id: "inner-root", direction: "vertical", sizes: [100],
+        children: [{
+          type: "split", id: "inner-col", direction: "horizontal", sizes: [100],
+          visibility: "collapsed",
+          children: [{ type: "group", id: "inner-g", tabs: [tab("notes", "i1")], activeTabId: "i1" }],
+        }],
+      },
+    };
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [{ type: "group", id: "outer", tabs: [host as any], activeTabId: "host-tab" }],
+    } as any);
+    const saved = serializeLayout() as any;
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    const backTab = (back.tree as any).children[0].tabs[0];
+    expect(backTab.layout.children[0].id).toBe("inner-col");
+    expect(backTab.layout.children[0].visibility).toBe("collapsed");
+  });
 });
 
 describe("不变量：损坏数据不让界面塌掉", () => {
