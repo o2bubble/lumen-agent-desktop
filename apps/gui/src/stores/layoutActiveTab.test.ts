@@ -23,7 +23,8 @@ describe("active tab persistence", () => {
   });
 
   it("restore keeps every group's activeTabId", () => {
-    applyLayoutPreset("dense");
+    // 用 default 预设：底部面板同时有「输入/终端」两个标签，才有「改活动标签」可测
+    applyLayoutPreset("default");
     setActiveTab("sidebar-left", "tab-skills");
     setActiveTab("editor-area", "tab-editor");
     setActiveTab("bottom-panel", "tab-terminal");
@@ -35,14 +36,14 @@ describe("active tab persistence", () => {
   });
 
   it("serialized data carries activeTabId (would go red if serialization drops it)", () => {
-    applyLayoutPreset("dense");
-    setActiveTab("sidebar-left", "tab-subagents");
+    applyLayoutPreset("default");
+    setActiveTab("sidebar-left", "tab-workers");
     const data = serializeLayout() as any;
     const sidebar = (function walk(n: any): any {
       if (n.type === "group") return n.id === "sidebar-left" ? n : null;
       for (const c of n.children || []) { const r = walk(c); if (r) return r; }
       return null;
     })(data.tree);
-    expect(sidebar.activeTabId).toBe("tab-subagents");
+    expect(sidebar.activeTabId).toBe("tab-workers");
   });
 });

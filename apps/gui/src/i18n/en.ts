@@ -111,7 +111,7 @@ const en: Locale = {
     chat: "Chat Only",
     chatDesc: "Left column collapses to an icon strip (hover to peek); chat in the center with plan/subagents/prompts collapsed below; input at the bottom",
     dense: "Max Density",
-    denseDesc: "Files/plan/skills left, editor/terminal/input center, chat right — all visible",
+    denseDesc: "Left column collapses to an icon strip (hover to peek); editor (incl. terminal) + collapsed input center; chat right with plan/subagents/prompts collapsed below",
   },
   settings: {
     title: "Settings",

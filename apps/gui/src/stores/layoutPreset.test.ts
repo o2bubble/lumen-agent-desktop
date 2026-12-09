@@ -131,14 +131,53 @@ describe("layout presets", () => {
     expect(groups).not.toContain("chat-split");
   });
 
-  it("dense preset: editor-area + bottom-panel + chat-messages all present", () => {
+  it("dense preset（2026-12-09 工作区）：左栏收起图标条、中栏编辑器/收起输入区、右栏聊天带内部布局", () => {
     applyLayoutPreset("dense");
+    const root = getTree() as any;
+    expect(root.sizes).toEqual([21, 46, 33]);
+
+    // 左列整列收起 + 图标条
+    const leftCol = root.children[0];
+    expect(leftCol.id).toBe("sidebar-column");
+    expect(leftCol.visibility).toBe("collapsed");
+    const sidebarLeft = leftCol.children[0];
+    expect(sidebarLeft.id).toBe("sidebar-left");
+    expect(sidebarLeft.visibility).toBe("collapsed");
+    expect(sidebarLeft.hoverExpand).toBe(true);
+    expect(sidebarLeft.tabs.map((t: any) => t.panelId)).toEqual(
+      ["sessions", "files", "plugin-market", "workers", "skills"],
+    );
+
+    // 中列：编辑器（含终端）+ 收起的底部输入区
+    const center = root.children[1];
+    expect(center.id).toBe("center-column");
+    expect(center.sizes).toEqual([66, 34]);
+    expect(center.children[0].id).toBe("editor-area");
+    expect(center.children[0].tabs.map((t: any) => t.panelId)).toEqual(
+      ["super-desktop", "editor", "notes", "terminal"],
+    );
+    const bottom = center.children[1];
+    expect(bottom.id).toBe("bottom-panel");
+    expect(bottom.visibility).toBe("collapsed");
+    expect(bottom.hoverExpand).toBe(true);
+    expect(bottom.tabs.map((t: any) => t.panelId)).toEqual(["chat-input"]);
+
+    // 右列：聊天标签带内部布局（上部消息 + 下部折叠的计划/子代理/快捷提示）
+    const right = root.children[2];
+    expect(right.id).toBe("chat-messages-group");
+    expect(right.tabStyle).toBe("activity-right");
+    const chatTab = right.tabs.find((t: any) => t.panelId === "chat-messages");
+    expect(chatTab?.layout).toBeTruthy();
+    const innerBottom = chatTab.layout.children[1];
+    expect(innerBottom.visibility).toBe("collapsed");
+    expect(innerBottom.hoverExpand).toBe(true);
+    expect(innerBottom.autoExpandOnUpdate).toBe(true);
+    expect(innerBottom.tabs.map((t: any) => t.panelId)).toEqual(["quick-prompts", "plan", "subagents"]);
+
+    // 当时的 sidebar-bottom 空组已清理，不进预设
     const groups = collectGroups(getTree());
-    expect(groups).toContain("editor-area");
-    expect(groups).toContain("bottom-panel");
-    expect(groups).toContain("chat-messages-group");
-    expect(groups).toContain("quick-prompts-panel");
-    expect(groups).toContain("plan-panel");
+    expect(groups).not.toContain("quick-prompts-panel");
+    expect(groups).not.toContain("plan-panel");
   });
 
   it("unknown preset id is rejected", () => {

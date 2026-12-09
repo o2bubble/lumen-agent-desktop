@@ -3254,62 +3254,56 @@ function buildChatLayout(): LayoutNode {
 }
 
 /** 信息密度最高：镜像 claude-code-haha-dev 工作区的四区布局 */
+/**
+ * 信息密度最高：镜像 2026-12-09 的工作区（用户指定该预设更新为当时的布局）。
+ *
+ * 结构（快照见 .scratch/dense-preset/current-layout-2026-12-09.json）：
+ *  · 左列整列持久折叠（sidebar-left: activity + collapsed + hoverExpand）→ 图标条；
+ *    当时的 sidebar-bottom 只有隐藏空组（历史残留），不进预设；
+ *  · 中列 [66,34]：editor-area（超级桌面/编辑器/笔记/终端）+ bottom-panel
+ *    （activity-bottom，**收起** + 悬停展开，只有输入）；
+ *  · 右列 chat-messages-group（activity-right）：聊天标签带内部布局 ——
+ *    上部消息、下部组（计划/子代理/快捷提示）collapsed + hoverExpand +
+ *    autoExpandOnUpdate，数据变动时自动展开 5 秒。
+ *
+ * sizes 全部取浮点精确值（round-trip 不漂）：[21,46,33]、[66,34]。
+ */
 function buildDenseLayout(): LayoutNode {
   return {
     type: "split",
     id: "root",
     direction: "horizontal",
+    sizes: [21, 46, 33],
     children: [
       {
         type: "split",
         id: "sidebar-column",
         direction: "vertical",
+        visibility: "collapsed",
+        sizes: [100],
         children: [
           {
             type: "group",
             id: G.sidebarLeft,
             tabStyle: "activity",
+            visibility: "collapsed",
+            hoverExpand: true,
             tabs: [
               { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
               { id: "tab-files", panelId: "files", title: pt("files"), icon: "files" },
-              { id: "tab-subagents", panelId: "subagents", title: pt("subagents"), icon: "subagents" },
-              { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
-              { id: "tab-workers", panelId: "workers", title: pt("workers"), icon: "workers" },
               { id: "tab-plugin-market", panelId: "plugin-market", title: pt("plugin-market"), icon: "package" },
+              { id: "tab-workers", panelId: "workers", title: pt("workers"), icon: "workers" },
+              { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
             ],
             activeTabId: "tab-sessions",
           },
-          {
-            type: "split",
-            id: "sidebar-bottom",
-            direction: "vertical",
-            children: [
-              {
-                type: "group",
-                id: "quick-prompts-panel",
-                tabs: [
-                  { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
-                ],
-                activeTabId: "tab-quick-prompts",
-              },
-              {
-                type: "group",
-                id: "plan-panel",
-                tabs: [
-                  { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
-                ],
-                activeTabId: "tab-plan",
-              },
-            ],
-            sizes: [50, 50],
-          },
         ],
-        sizes: [52, 48],
       },
       {
         type: "split",
         id: G.centerColumn,
         direction: "vertical",
+        sizes: [66, 34],
         children: [
           {
             type: "group",
@@ -3318,6 +3312,7 @@ function buildDenseLayout(): LayoutNode {
               { id: "tab-desktop", panelId: "super-desktop", title: pt("super-desktop"), icon: "superDesktop" },
               { id: "tab-editor", panelId: "editor", title: pt("editor"), icon: "editor" },
               { id: "tab-notes", panelId: "notes", title: pt("notes"), icon: "notes" },
+              { id: "tab-terminal", panelId: "terminal", title: pt("terminal"), icon: "terminal" },
             ],
             activeTabId: "tab-desktop",
           },
@@ -3325,25 +3320,59 @@ function buildDenseLayout(): LayoutNode {
             type: "group",
             id: G.bottomPanel,
             tabStyle: "activity-bottom",
+            visibility: "collapsed",
+            hoverExpand: true,
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
-              { id: "tab-terminal", panelId: "terminal", title: pt("terminal"), icon: "terminal" },
             ],
             activeTabId: "tab-chat-input",
           },
         ],
-        sizes: [68, 32],
       },
       {
         type: "group",
         id: G.chatMessages,
+        tabStyle: "activity-right",
         tabs: [
-          { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
+          {
+            id: "tab-chat-msgs",
+            panelId: "chat-messages",
+            title: pt("chat-messages"),
+            icon: "messages",
+            layout: {
+              type: "split",
+              id: "chat-inner",
+              direction: "vertical",
+              sizes: [66, 34],
+              children: [
+                {
+                  type: "group",
+                  id: "chat-inner-main",
+                  tabs: [
+                    { id: "tab-chat-msgs-inner", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
+                  ],
+                  activeTabId: "tab-chat-msgs-inner",
+                },
+                {
+                  type: "group",
+                  id: "chat-inner-bottom",
+                  visibility: "collapsed",
+                  hoverExpand: true,
+                  autoExpandOnUpdate: true,
+                  tabs: [
+                    { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
+                    { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
+                    { id: "tab-subagents", panelId: "subagents", title: pt("subagents"), icon: "subagents" },
+                  ],
+                  activeTabId: "tab-quick-prompts",
+                },
+              ],
+            },
+          },
         ],
         activeTabId: "tab-chat-msgs",
       },
     ],
-    sizes: [19, 43, 38],
   };
 }
 
