@@ -1,4 +1,4 @@
-import { activeChildOf, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup, type TabFloatingWindow, type EdgeSide } from "../types/layout";
+import { activeChildOf, isSubtreeHidden, type IconSpec, type LayoutNode, type SplitNode, type TabGroup, type TabInstance, type FloatingWindow, type FloatingChrome, type TauriWindow, type Visibility, type WindowTabGroup, type TabFloatingWindow, type EdgeSide } from "../types/layout";
 import { windowBus } from "../services/windowBus";
 import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
@@ -1407,18 +1407,6 @@ function isSplitInTree(root: LayoutNode, id: string): boolean {
   return found;
 }
 
-/**
- * 子树是否整体不可见 —— 与 LayoutRenderer.isSubtreeHidden 同一语义。
- *
- * store 不能反向 import 组件（会成环），所以保留这第二份实现；
- * 改语义时两边要一起改。
- */
-function isNodeHidden(n: LayoutNode): boolean {
-  if ((n.visibility || "expanded") === "hidden") return true;
-  if (n.type === "group") return false;
-  return n.children.every(isNodeHidden);
-}
-
 /** 节点（group 或 split，含标签内部布局）是否包含某个 id */
 function nodeContainsId(n: LayoutNode, id: string): boolean {
   if (n.id === id) return true;
@@ -1495,12 +1483,25 @@ function computeCollapsePath(groupId: string): string[] {
   let cur = groupId;
   for (;;) {
     const p = findParentSplit(tree, cur);
-    if (!p) return path;
+    if (!p) {
+      // 没有父 split 有两种情况：
+      //  · 外层树的根组 —— 无处可让，就地折叠
+      //  · 某个标签 `layout` 的**根**（layout 可以就是一个 group）—— 语义上等于
+      //    「父 split 属于标签内部布局」，继续上移到宿主组，否则折叠后内容区
+      //    只剩一条标签条 + 一片空白（与底边栏 split 根的情形同病）。
+      const owner = findOwnerTabOfNode(tree, cur);
+      if (owner && owner.groupId !== cur) {
+        cur = owner.groupId;
+        path.push(cur);
+        continue;
+      }
+      return path;
+    }
     // 「能接住空间」的兄弟 = 展开且有尺寸。折叠的兄弟自身也是条，接不住空间
     //（SplitView 只在有展开兄弟时才把空间给 centerIdx，全是条时剩空白）。
     const otherVisible = p.split.children.some((c, i) =>
       i !== p.index
-      && !isNodeHidden(c)
+      && !isSubtreeHidden(c)
       && (c.visibility || "expanded") === "expanded"
       && p.split.sizes[i] > 0);
     if (otherVisible) return path;

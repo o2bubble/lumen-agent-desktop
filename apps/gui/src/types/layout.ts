@@ -273,3 +273,16 @@ export function activeChildOf(tab: TabInstance): TabInstance | undefined {
   if (!tab.children?.length) return undefined;
   return tab.children.find((c) => c.id === tab.activeChildId) ?? tab.children[0];
 }
+
+/**
+ * 子树是否整体不可见 —— split 直接 hidden，或孩子全部 hidden。
+ *
+ * **单一实现**：渲染侧（LayoutRenderer 的 getVis）与 store 侧（折叠上移判定
+ * 「有没有兄弟接得住空间」）必须给出同一个答案，早先各写一份递归，
+ * 改语义时必然漂移。
+ */
+export function isSubtreeHidden(node: LayoutNode): boolean {
+  if (node.type === "group") return (node.visibility || "expanded") === "hidden";
+  if ((node.visibility || "expanded") === "hidden") return true;
+  return node.children.every((c) => isSubtreeHidden(c));
+}

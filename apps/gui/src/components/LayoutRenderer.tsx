@@ -1,6 +1,7 @@
 import React, { useRef, useCallback, useState, useEffect, useLayoutEffect } from "react";
 import { GripVertical, Split as SplitIcon, PictureInPicture2, X, MoreHorizontal, ChevronsLeftRight, ChevronsUpDown, Check } from "lucide-react";
 import type { LayoutNode, SplitNode, TabGroup as TabGroupType, FloatingWindow } from "../types/layout";
+import { isSubtreeHidden } from "../types/layout";
 import type { ContextMenuItem } from "./ContextMenu";
 import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
@@ -348,11 +349,7 @@ function useCollapseAnimation(
   const sig = visibilitySignature(node.children.map((c) => ({
     id: c.id,
     visibility: c.visibility,
-    // 包装列也可以被悬停展开（activity 折叠时连带收起外层列）——
-    // 用列的 hoverExpandTargetId 判断，与 SplitView 的渲染同源。
-    hoverOpened: c.type === "group"
-      ? getHoverOpenGroupId() === c.id
-      : (() => { const t = hoverExpandTargetId(c); return t !== null && getHoverOpenGroupId() === t; })(),
+    hoverOpened: isChildHoverOpened(c),
   })));
 
   const measure = () => {
@@ -410,12 +407,8 @@ export function resolveCollapsedView(opts: {
   return !(opts.hoverExpand === true && opts.hoverOpen);
 }
 
-export function isSubtreeHidden(node: LayoutNode): boolean {
-  if (node.type === "group") return (node.visibility || "expanded") === "hidden";
-  // split: 直接 visibility(hidden) 或 内部全 hidden → hidden
-  if ((node.visibility || "expanded") === "hidden") return true;
-  return node.children.every((c) => isSubtreeHidden(c));
-}
+// 实现搬到 types/layout.ts —— store 侧的折叠路径判定也要用它，两边不能各留一份。
+export { isSubtreeHidden } from "../types/layout";
 
 /** 找子树里第一个 activity 组（图标栏宿主）。折叠的包装列渲染它 = 整列收成图标条。 */
 export function findActivityGroup(node: LayoutNode): TabGroupType | null {
@@ -464,6 +457,18 @@ export function hoverExpandTargetId(node: LayoutNode): string | null {
     : null;
 }
 
+/**
+ * 这个 split 子节点此刻是否正被悬停展开。
+ *
+ * 组：它的 id 就是悬停目标；包装 split：目标藏在里面（hoverExpandTargetId）。
+ * **单一实现**：动画签名（useCollapseAnimation）与渲染分支（SplitView）必须
+ * 给出同一个答案，各写一份时最容易出现「动画算了、渲染没算」的漂移。
+ */
+function isChildHoverOpened(child: LayoutNode): boolean {
+  const target = child.type === "group" ? child.id : hoverExpandTargetId(child);
+  return target !== null && getHoverOpenGroupId() === target;
+}
+
 function CollapsedColumnBar({ split, scope, parentDir }: {
   split: SplitNode; scope: DragScope;
   /** 父 split 的方向 —— 折叠成条时沿哪个轴收（同普通组/activity 组） */
@@ -494,7 +499,11 @@ function CollapsedColumnBar({ split, scope, parentDir }: {
       <IconOverflowBar node={activityBar}
         barStyle={{ ...ICON_BAR_BASE, backgroundColor: "var(--bg-hover)", ...bar } as React.CSSProperties}
         indicator={indicator} isActivityBottom={horizontal}
-        collapsed
+        // 条上的图标代表整列：点任意一个 = 激活它并展开（组 + 包装列一起）
+        onItemClick={(tabId) => {
+          setActiveTab(activityBar.id, tabId);
+          ensureGroupVisible(activityBar.id);
+        }}
         dropIsReorder={false} scope={scope} />
     </div>
   );
@@ -571,10 +580,8 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
          *    监听、用组 id 驱动（hoverExpandTargetId）。
          */
         const hoverTargetId = collapsed && child.type === "split" ? hoverExpandTargetId(child) : null;
-        const hoverOpened = collapsed && (
-          (child.type === "group" && getHoverOpenGroupId() === child.id)
-          || (!!hoverTargetId && getHoverOpenGroupId() === hoverTargetId)
-        );
+        // 与 useCollapseAnimation 的签名共用同一判定（isChildHoverOpened）
+        const hoverOpened = collapsed && isChildHoverOpened(child);
 
         if (vis === "hidden") return null;
 
@@ -592,6 +599,7 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
                 const timers = colHoverTimers.current;
                 const prev = timers.get((child as SplitNode).id);
                 if (prev) clearTimeout(prev);
+                if (isHoverExpandSuppressed(hoverTargetId)) return;
                 timers.set((child as SplitNode).id, setTimeout(() => {
                   timers.delete((child as SplitNode).id);
                   setHoverOpenGroup(hoverTargetId);
@@ -601,7 +609,8 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
                 const timers = colHoverTimers.current;
                 const prev = timers.get((child as SplitNode).id);
                 if (prev) { clearTimeout(prev); timers.delete((child as SplitNode).id); }
-                setHoverOpenGroup(null);
+                clearHoverSuppression(hoverTargetId);
+                if (getHoverOpenGroupId() === hoverTargetId) setHoverOpenGroup(null);
               },
             }
           : {};
@@ -829,6 +838,25 @@ export function setHoverOpenGroup(id: string | null) {
   if (hoverOpenGroupId === id) return;
   hoverOpenGroupId = id;
   hoverOpenListeners.forEach((fn) => fn());
+}
+
+/**
+ * 「刚被用户显式收起」的组 —— 抑制它的悬停预览，直到鼠标真正离开。
+ *
+ * 场景：悬停展开的条上点图标要收起（或点折叠按钮）。收起后条还在鼠标底下，
+ * 元素结构变了（展开树 ↔ 折叠树），浏览器可能对新元素补发 mouseover →
+ * onMouseEnter 重新计时 → 300ms 后又自己弹开。表现就是「点了不收回」。
+ * 记下这个组，onMouseEnter 直接跳过；onMouseLeave 时清掉。
+ */
+let hoverSuppressedGroupId: string | null = null;
+export function isHoverExpandSuppressed(id: string): boolean {
+  return hoverSuppressedGroupId === id;
+}
+export function suppressHoverExpand(id: string) {
+  hoverSuppressedGroupId = id;
+}
+export function clearHoverSuppression(id: string) {
+  if (hoverSuppressedGroupId === id) hoverSuppressedGroupId = null;
 }
 
 const lastMousePos = { x: 0, y: 0 };
@@ -1697,15 +1725,16 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
 
 // ── 图标按钮（模块级，icon rect 注册）──
 
-function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope, collapsed }: {
+function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope, onItemClick }: {
   groupId: string; tab: TabInstance; indicatorStyle: React.CSSProperties;
   isDropIcon: boolean; isActiveTab: boolean; scope: DragScope;
   /**
-   * 组当前处于**折叠**态：点任意图标都应该是「展开并切到这个 tab」。
-   * 不传（activity bar 的常态）时沿用原行为：点活动图标收起、点别的只切换。
-   * 折叠态下如果点非活动图标只切 tab，用户看不到任何变化（内容还没展开），很困惑。
+   * 点击语义由**调用方**统一决定（见 TabGroupView.onItemClick）：
+   * 折叠条上点图标 = 展开并激活；展开的图标栏上点活动图标 = 收起。
+   * 早先 IconBtn 自己按「持久折叠」判断，悬停预览态下会把组翻成持久展开
+   *（用户实测「点图标不收回」）。
    */
-  collapsed?: boolean;
+  onItemClick: (tabId: string) => void;
 }) {
   const iconRef = useRef<HTMLDivElement>(null);
 
@@ -1717,19 +1746,7 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope,
   return (
     <div ref={iconRef} title={tab.title}
       onMouseDown={(e) => { ensureGlobalDragListeners(); prepareDrag(groupId, tab, e.clientX, e.clientY); }}
-      onClick={() => {
-        if (dragDidStart) return;
-        if (collapsed) {
-          setActiveTab(groupId, tab.id);
-          toggleGroupCollapse(groupId);   // collapsed → expanded
-          return;
-        }
-        if (isActiveTab) {
-          toggleGroupCollapse(groupId);
-        } else {
-          setActiveTab(groupId, tab.id);
-        }
-      }}
+      onClick={() => onItemClick(tab.id)}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1755,7 +1772,7 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope,
 
 // ── Activity bar 图标溢出 ──
 // 图标不再因空间不足而压缩间距(flexShrink:0)；放不下的 tab 收进末尾"…"菜单(点击切过去)。
-function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope, collapsed }: {
+function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope, onItemClick }: {
   node: TabGroupType;
   barStyle: React.CSSProperties;
   indicator: React.CSSProperties;
@@ -1764,8 +1781,8 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
   dropIsReorder: boolean;
   dropReorderBeforeTabId?: string;
   scope: DragScope;
-  /** 见 IconBtn.collapsed */
-  collapsed?: boolean;
+  /** 见 IconBtn.onItemClick */
+  onItemClick: (tabId: string) => void;
 }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [vis, setVis] = useState<{ n: number; over: boolean }>({ n: node.tabs.length, over: false });
@@ -1798,7 +1815,7 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
           isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction={rhDir} scope={scope} />,
         <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator}
           isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope}
-          collapsed={collapsed} />,
+          onItemClick={onItemClick} />,
       ])}
       <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
         isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction={rhDir} scope={scope} />
@@ -2124,16 +2141,22 @@ function TabGroupView({ node, probe, scope }: {
   }, []);
   const onHoverEnter = useCallback(() => {
     cancelHoverTimer();
+    // 刚点了「收起」→ 鼠标还压在条上时不再预览，等真正离开后重新生效
+    if (isHoverExpandSuppressed(node.id)) return;
     hoverTimerRef.current = setTimeout(() => {
       hoverTimerRef.current = null;
       setHoverOpenGroup(node.id);
     }, HOVER_EXPAND_DELAY_MS);
-  }, [cancelHoverTimer]);
+  }, [cancelHoverTimer, node.id]);
   const onHoverLeave = useCallback(() => {
     cancelHoverTimer();
-    setHoverOpenGroup(null);
-  }, [cancelHoverTimer]);
+    clearHoverSuppression(node.id);
+    if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
+  }, [cancelHoverTimer, node.id]);
   useEffect(() => cancelHoverTimer, [cancelHoverTimer]);
+  // 组件卸载时清掉悬停抑制 —— 否则组被移出树/重建后，同 id 的组会永远无法悬停预览
+  //（抑制只在「鼠标还压在条上」的这段窗口里有意义，卸载意味着这个窗口结束了）
+  useEffect(() => () => clearHoverSuppression(node.id), [node.id]);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
 
   /**
@@ -2143,12 +2166,56 @@ function TabGroupView({ node, probe, scope }: {
    * 用 `effectiveCollapsed` 而不是改 store —— 悬停是瞬时交互，不该产生持久化写入。
    */
   const persistentlyCollapsed = (node.visibility || "expanded") === "collapsed";
+  // 抑制只服务于「点了收起、鼠标还压着条」的一小段窗口；一旦恢复持久展开（点图标、
+  // 「打开面板」等路径不经过鼠标离开事件），它就失去意义，必须清掉 —— 否则下次
+  // 折叠时悬停预览会被上次的残留标志挡住，表现为「第一次悬停没反应」。
+  useEffect(() => {
+    if (!persistentlyCollapsed) clearHoverSuppression(node.id);
+  }, [persistentlyCollapsed, node.id]);
   const hoverExpandable = node.hoverExpand === true && persistentlyCollapsed;
   const effectiveCollapsed = resolveCollapsedView({
     visibility: node.visibility,
     hoverExpand: node.hoverExpand,
     hoverOpen: getHoverOpenGroupId() === node.id,
   });
+
+  /**
+   * 让这一组「收起」——不管当前显示靠的是持久展开还是悬停预览。
+   *
+   * 悬停预览时持久态本来就是折叠的，**不能**再调 toggleGroupCollapse（那会把
+   * 组翻成持久展开 —— 用户实测「点图标不收回」）。只清预览 + 抑制悬停即可。
+   */
+  const collapseFromShown = () => {
+    cancelHoverTimer();
+    if (persistentlyCollapsed) {
+      suppressHoverExpand(node.id);
+      // 外层包装列若也为悬停而临时展开，一并收回（列条的 hover 目标是本组）
+      if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
+      return;
+    }
+    toggleGroupCollapse(node.id);
+  };
+
+  /**
+   * 点击标签/图标的统一语义（tab bar 与 activity bar 共用同一套状态机）：
+   *   · 内容未显示（折叠/隐藏）→ 激活 + 展开
+   *   · 内容已显示、点非活动项 → 只切换
+   *   · 内容已显示、点**活动项** → 收起
+   * 三种形态（展开的 tab 条、展开的图标栏、折叠成条）行为一致，只有外观不同。
+   */
+  const onItemClick = (tabId: string) => {
+    if (dragDidStart) return;
+    if (effectiveCollapsed) {
+      setActiveTab(node.id, tabId);
+      toggleGroupCollapse(node.id);
+      return;
+    }
+    if (tabId !== node.activeTabId) {
+      setActiveTab(node.id, tabId);
+      return;
+    }
+    collapseFromShown();
+  };
 
   // 解析要渲染的内容：单 panel / 复合组 / 自带布局
   let contentRender: (() => React.ReactNode) | undefined;
@@ -2296,7 +2363,10 @@ function TabGroupView({ node, probe, scope }: {
         // 折叠成条时标出方向，与 tabs 分支同一套标记（测试与调试都按它断言）
         {...(collapsed ? { "data-collapsed-strip": stripHorizontal ? "horizontal" : "vertical" } : {})}
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
-        {...(hoverExpandable && collapsed
+        // 悬停展开后渲染的是「展开」这棵子树，但监听必须一直在 ——
+        // 早先只挂在 collapsed 分支上，展开后 onMouseLeave 丢了，**移开也不收回**
+        //（用户实测「有时自己隐藏有时又不隐藏」）。
+        {...(hoverExpandable
           ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
           : {})}
         style={{
@@ -2320,7 +2390,7 @@ function TabGroupView({ node, probe, scope }: {
           <IconOverflowBar node={node}
             barStyle={{ ...ICON_BAR_BASE, backgroundColor: iconBarHighlight ?? "var(--bg-hover)", ...iconBar }}
             indicator={indicator} isActivityBottom={stripHorizontal}
-            collapsed={collapsed}
+            onItemClick={onItemClick}
             iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
           </div>
         )}
@@ -2383,7 +2453,7 @@ function TabGroupView({ node, probe, scope }: {
             {node.tabs.flatMap((tab, i) => [
               <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
                 isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} scope={scope} />,
-              <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator} isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} />,
+              <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator} isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} onItemClick={onItemClick} />,
             ])}
             <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
               isActive={dropIsReorder && dropReorderBeforeTabId === undefined} scope={scope} />
@@ -2459,12 +2529,8 @@ function TabGroupView({ node, probe, scope }: {
                     ensureGlobalDragListeners();
                     prepareDrag(node.id, tab, e.clientX, e.clientY);
                   }}
-                  onClick={() => {
-                    if (dragDidStart) return;
-                    setActiveTab(node.id, tab.id);
-                    // 折叠态点标签 = 展开并切过去（只切不展开的话用户看不到任何变化）
-                    if (collapsed) toggleGroupCollapse(node.id);
-                  }}
+                  // 统一点击语义：折叠态点标签 = 展开并切过去；展开态点活动标签 = 收起
+                  onClick={() => onItemClick(tab.id)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -2505,7 +2571,12 @@ function TabGroupView({ node, probe, scope }: {
               data-od-id="lm-collapse-group"
               title={collapsed ? t("layout.expandGroup") : t("layout.collapseGroup")}
               aria-label={collapsed ? t("layout.expandGroup") : t("layout.collapseGroup")}
-              onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(node.id); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                // 悬停预览态下点「收起」也要真的收回（不能翻成持久展开）
+                if (collapsed) toggleGroupCollapse(node.id);
+                else collapseFromShown();
+              }}
               style={{
                 marginLeft: "auto", flexShrink: 0, width: 22, height: 22,
                 display: "grid", placeItems: "center",

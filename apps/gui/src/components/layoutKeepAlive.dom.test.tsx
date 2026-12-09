@@ -105,6 +105,30 @@ describe("折叠/展开保持面板挂载（真 DOM）", () => {
     expect(unmounts).toBe(0);
   });
 
+  it("alwaysShowTabBar（单标签常显）的组：收起/展开也不重建（标签条常驻）", () => {
+    const g: TabGroup = {
+      type: "group", id: "g", activeTabId: "t1", tabs: [tab("t1")],
+      alwaysShowTabBar: true,
+    };
+    const tree: LayoutNode = {
+      type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+      children: [g, { type: "group", id: "sib", activeTabId: "s1", tabs: [tab("s1", "probe-sibling")] }],
+    };
+    act(() => setTree(tree));
+    renderTree();
+    expect(mounts).toBe(1);
+    const before = contentEl();
+
+    act(() => toggleGroupCollapse("g"));
+    expect(contentEl()).toBe(before);
+    expect(mounts).toBe(1);
+    expect(unmounts).toBe(0);
+
+    act(() => toggleGroupCollapse("g"));
+    expect(contentEl()).toBe(before);
+    expect(mounts).toBe(1);
+  });
+
   it("初始就是折叠态（持久化的布局）→ 展开：也只挂载 1 次", () => {
     act(() => setTree(treeWith("collapsed")));
     renderTree();

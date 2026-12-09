@@ -80,6 +80,39 @@ describe("折叠上移：唯一可见子节点的折叠交给宿主", () => {
   });
 });
 
+describe("标签内部布局根是**单个组**（不是 split）时，折叠同样上移", () => {
+  it("内部布局只有一个组：折叠它 → 折叠宿主（否则内容区只剩一条标签条 + 空白）", () => {
+    const hostTab: any = {
+      id: "t-solo", panelId: "sessions", title: "单组",
+      // 注意：layout 的根直接是一个 group（不是 split）
+      layout: { type: "group", id: "solo", tabs: [tab("notes", "s1")], activeTabId: "s1" },
+    };
+    setTree({
+      type: "split", id: "root", direction: "vertical", sizes: [64, 36],
+      children: [
+        { type: "group", id: "editor", tabs: [tab("notes", "e1")], activeTabId: "e1" },
+        { type: "group", id: "bottom", tabStyle: "activity-bottom", tabs: [hostTab], activeTabId: "t-solo" },
+      ],
+    } as any);
+    toggleGroupCollapse("solo");
+    // 组本身恢复展开，宿主整体收起 —— 与 split 根的情形同一语义
+    expect(visOf("solo")).toBe("expanded");
+    expect(visOf("bottom")).toBe("collapsed");
+  });
+
+  it("外层树里的组有兄弟接空间：就地折叠，不误伤别人", () => {
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [50, 50],
+      children: [
+        { type: "group", id: "rootish", tabs: [tab("notes", "r1")], activeTabId: "r1" },
+        { type: "group", id: "sib", tabs: [tab("notes", "s2")], activeTabId: "s2" },
+      ],
+    });
+    toggleGroupCollapse("rootish");
+    expect(visOf("rootish")).toBe("collapsed");
+  });
+});
+
 describe("活动栏包装列对账（左侧空白）", () => {
   const brokenSidebar = (): any => ({
     floatingPanels: [],
