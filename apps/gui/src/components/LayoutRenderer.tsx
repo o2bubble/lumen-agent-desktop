@@ -6,6 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
+import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
 import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
@@ -327,6 +328,62 @@ function useSplitResize(
   return { onMouseDown };
 }
 
+/**
+ * 折叠/展开的 flex 过渡动画。
+ *
+ * 只在「某个子节点的折叠/隐藏/悬停展开状态变了」时播 —— 窗口缩放、分隔条拖动
+ * 必须即时跟手，不能走动画。
+ *
+ * 用 Web Animations API 而非 CSS transition：折叠态是 `flex: 0 0 auto`（内容尺寸），
+ * 展开态是 `flex: 0 1 40%`（百分比），两者不可插值。WAAPI 两端都给**像素**
+ * 关键帧就能平滑过渡，且 fill:none 让动画结束后回落到 CSS 的最终值。
+ */
+function useCollapseAnimation(
+  node: SplitNode,
+  childRefs: React.MutableRefObject<(HTMLDivElement | null)[]>,
+) {
+  const prevSig = useRef<string | null>(null);
+  const prevPx = useRef<number[]>([]);
+
+  const sig = visibilitySignature(node.children.map((c) => ({
+    id: c.id,
+    visibility: c.visibility,
+    hoverOpened: c.type === "group" && getHoverOpenGroupId() === c.id,
+  })));
+
+  const measure = () => {
+    const horizontal = node.direction === "horizontal";
+    return childRefs.current.map((el) => (el && el.offsetParent !== null
+      ? (horizontal ? el.offsetWidth : el.offsetHeight)
+      : 0));
+  };
+
+  // 顺序很重要：先「用 prevPx 播动画」，后「把 prevPx 刷成本次的值」。
+  // 反过来会让动画永远从当前尺寸开始（等于没有动画）。
+  useLayoutEffect(() => {
+    const curPx = measure();
+    if (shouldAnimateFlex(prevSig.current, sig) && !prefersReducedMotion()) {
+      childRefs.current.forEach((el, i) => {
+        if (!el) return;
+        const frames = flexKeyframes(prevPx.current[i] ?? curPx[i], curPx[i]);
+        if (!frames) return;
+        try {
+          el.animate(frames, { duration: COLLAPSE_ANIM_MS, easing: COLLAPSE_ANIM_EASING, fill: "none" });
+        } catch { /* 老环境不支持 WAAPI：静默降级为无动画 */ }
+      });
+    }
+    prevSig.current = sig;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig]);
+
+  // 每次渲染都刷新基线 —— 否则布局模式横幅出现/消失这类「非折叠引起」的
+  // 尺寸变化会让 prevPx 过时，下一次折叠会从错误的起点播动画（实测首帧 490
+  // 而实际折叠前是 472）。
+  useLayoutEffect(() => {
+    prevPx.current = measure();
+  });
+}
+
 // ── Split 节点 ──
 
 /** 子树是否完全隐藏（group 全部 hidden；split 递归判所有 child）。
@@ -431,6 +488,7 @@ function getVis(child: LayoutNode): Visibility {
 function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
+  useCollapseAnimation(node, childRefs);
   const isHoriz = node.direction === "horizontal";
 
   childRefs.current = node.children.map((_, i) => childRefs.current[i] ?? null);
