@@ -22,6 +22,7 @@ import { serverProfileUrls } from "./utils/serverProfile";
 import { resolveLinkAction, isNavigableHref } from "./utils/linkOpen";
 import { setLanguage, t } from "./i18n";
 import { windowBus } from "./services/windowBus";
+import { installPanelUpdateBridge } from "./services/panelUpdateBridge";
 import { Events, type BackendStateChangedPayload, type ChatStateChangedPayload } from "./services/events";
 import { BackendService } from "./services/backendService";
 import { startSessionStatusSync } from "./services/sessionStatusSync";
@@ -68,6 +69,13 @@ export default function App() {
   // ── App ready state: settings loaded → show UI (backend status in StatusBar) ──
   const [appReady, setAppReady] = useState(false);
   const [uiFontSize, setUiFontSize] = useState<number>(100);
+
+  // ── 领域事件 → 通用「面板数据更新」信号 ──
+  // 桥是幂等的；放在 App 顶层 effect 里保证整个应用生命周期内只装一次。
+  // （布局组的「更新时自动展开」依赖它；加新面板见 panelUpdateBridge 的表。）
+  useEffect(() => {
+    installPanelUpdateBridge();
+  }, []);
 
   // ── 后端启动失败/超时 → 自动打开诊断面板（浮动窗口，防抖 + 已打开则跳过）──
   const autoDiagAtRef = useRef(0);
