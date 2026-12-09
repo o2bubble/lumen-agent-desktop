@@ -485,7 +485,7 @@ function getVis(child: LayoutNode): Visibility {
   return child.visibility || "expanded";
 }
 
-function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope }) {
+function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope; hidden?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
   useCollapseAnimation(node, childRefs);
@@ -498,6 +498,8 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
       ref={containerRef}
       style={{
         ...SPLIT_CONTAINER,
+        // 折叠的包装列：子树保持挂载（展开时同一批 DOM 节点直接回来，不重建）
+        ...(hidden ? { display: "none" } : null),
         flexDirection: isHoriz ? "row" : "column",
       }}
     >
@@ -564,12 +566,14 @@ function SplitView({ node, probe, scope }: { node: SplitNode; probe?: (tab: TabI
               }
             >
               {/* 折叠的包装列(内部切割产生): 整列收成 activity 图标条 —— 不能
-                  落到 LayoutNodeView(它会按正常 split 铺开, 宽度收不回来)。 */}
-              {collapsed && child.type === "split" ? (
+                  落到 LayoutNodeView 的可见分支(它会按正常 split 铺开, 宽度收不回来)。
+                  但子树**照样挂载**（display:none）：展开时同一批 DOM/组件直接回来，
+                  插件面板不重载。图标条只是盖在它上面的替身。 */}
+              {collapsed && child.type === "split" && (
                 <CollapsedColumnBar split={child} scope={scope} parentDir={node.direction} />
-              ) : (
-                <LayoutNodeView node={child} probe={probe} scope={scope} />
               )}
+              <LayoutNodeView node={child} probe={probe} scope={scope}
+                hidden={collapsed && child.type === "split"} />
             </div>
             {showDivider && (
               <ResizeDivider
@@ -2202,8 +2206,9 @@ function TabGroupView({ node, probe, scope }: {
             iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
           </div>
         )}
-        {!collapsed && (
-        <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
+        {/* 折叠只隐藏内容列，**不卸载** —— 展开回来时面板保持挂载（插件 iframe 不重载）。
+            与浮窗最小化、TabLayoutMount 同一套 display:none 保持挂载的语义。 */}
+        <div data-tab-content="true" style={{ display: collapsed ? "none" : "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
           {centerOverlay && <div style={centerOverlay} />}
           {compoundTabs && (
             <div data-compound-bar="" style={{ ...CMP_TAB_BAR, backgroundColor: compoundBarBg }}>
@@ -2246,9 +2251,11 @@ function TabGroupView({ node, probe, scope }: {
           {isEmpty
             ? <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, color: "var(--fg-muted)", fontSize: 12, fontFamily: "var(--font-sans)" }}>{t("layout.emptyGroup")}</div>
             : renderTabContent()}
-          <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+          {/* 折叠态不渲染胶囊（它会盖住图标，实测点不到） */}
+          {!collapsed && (
+            <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+          )}
         </div>
-        )}
         {isActivityRight && showIconBar && (
           <div data-tab-strip="true" style={{
             ...ICON_BAR_BASE,
@@ -2274,124 +2281,35 @@ function TabGroupView({ node, probe, scope }: {
   // ── 默认 tabs 风格 ──
 
   /**
-   * 折叠态：只留一条图标栏（与 activity bar 同一套 `IconOverflowBar`）。
+   * 折叠与展开共用**同一棵 JSX** —— 这是「折叠/展开不重新挂载面板」的结构保证。
    *
-   * 方向跟随**父 split** —— 用户原话「按照它现在的一个方向收缩和展开」：
-   *   · 父级是 horizontal（多列并排）→ 收成 48px 宽的**竖条**，横向空间让给兄弟
-   *   · 父级是 vertical（上下堆叠）→ 收成 35px 高的**横条**，纵向空间让给别人
-   * 没有父级（根组）时按竖条处理：根组本来就占满，收成竖直的窄条更直观。
+   * 之前折叠态是一棵独立 JSX（只有标签条、没有内容区）：切到折叠时内容子树被
+   * 卸载，展开时重新挂载 —— 插件面板的 iframe 重载、编辑器/终端状态全丢。
+   * 用户实测就是「一收一展就得重新渲染一遍」。现在折叠只改样式：内容区
+   * `display:none`（与浮窗最小化、TabLayoutMount 同一套语义），DOM 与组件状态
+   * 全部保留；React 在同一位置看到同一元素，不会重建。
+   *
+   * ⚠️ 根 div 的**子元素位置必须恒定**：槽 0 = 标签条（或 drop 提示行 / null），
+   * 槽 1 = 复合标签条（或 null），槽 2 = 内容区。条件渲染只能改元素自身的样式，
+   * 不能把内容区从数组里拿掉 / 换位置 —— 索引一变 React 就会重建整棵子树。
    *
    * `flex: undefined` —— 容器（SplitView 里那层）对 collapsed 子节点给的是
    * `flex: 0 0 auto`，这里若保留 GROUP_DEFAULT 的 `flex: 1`，等于又要求撑满，
    * 宽度收不回来（activity 分支同样处理，见上面的 `flex: collapsed ? undefined : 1`）。
    */
-  if (effectiveCollapsed) {
-    /**
-     * 折叠 = **只收起内容区，标签栏保持原样**。
-     *
-     * 用户原话「横排后，展开和收缩后标签栏样式还不一样」：早先折叠后换成
-     * `IconOverflowBar`（activity 图标条：只有图标、35px、无文字），展开时却是
-     * 带文字的 28px 标签条 —— 同一条栏来回换外观。折叠的语义只是「把内容收起来
-     * 给兄弟让空间」，栏本身不该变样。
-     *
-     * 所以这里复用与展开态**同一套** `TAB_BAR` + `TAB_ITEM_BASE` 样式，
-     * 只是不渲染内容区，并且点标签 = 展开并切过去。
-     */
-    const horizontal = true;
-
-    return (
-      <div
-        ref={containerRef}
-        data-group-id={node.id}
-        data-collapsed-strip="horizontal"
-        className="lm-block"
-        {...(hoverExpandable
-          ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
-          : {})}
-        style={{
-          ...GROUP_DEFAULT,
-          flex: undefined,
-          // SplitView 给 collapsed 子节点套的容器是 `display:flex`（默认 row），
-          // 组在里面会 shrink-to-fit：条只占标签那点宽度（实测 44px）。
-          width: "100%",
-          ...hintBorder("left"), ...hintBorder("right"),
-          ...hintBorder("top"), ...hintBorder("bottom"),
-        }}
-      >
-        <div data-tab-strip="true" style={{ ...TAB_BAR, backgroundColor: "var(--bg-hover)" }}>
-          {node.tabs.map((tab) => {
-            const isActive = tab.id === node.activeTabId;
-            return (
-              <div
-                key={tab.id}
-                title={tab.title}
-                onMouseDown={(e) => { ensureGlobalDragListeners(); prepareDrag(node.id, tab, e.clientX, e.clientY); }}
-                onClick={() => {
-                  if (dragDidStart) return;
-                  // 折叠态点标签 = 展开并切过去（只切不展开的话用户看不到任何变化）
-                  setActiveTab(node.id, tab.id);
-                  toggleGroupCollapse(node.id);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  showCtxMenu(e.clientX, e.clientY,
-                    tab.children?.length ? buildCompoundGroupMenu(node.id, tab) : buildTabMenu(node.id, tab));
-                }}
-                style={{
-                  ...TAB_ITEM_BASE,
-                  color: isActive ? "var(--fg-primary)" : "var(--fg-secondary)",
-                  backgroundColor: isActive ? "var(--bg-root)" : "transparent",
-                  borderBottom: isActive ? "2px solid var(--accent)" : "none",
-                }}
-              >
-                <span style={{ position: "relative", display: "inline-flex" }}>
-                  {iconFor(tab.icon)}
-                  {tabHasInnerLayout(tab) && <TabLayoutBadge />}
-                </span>
-                <span>{tab.title}</span>
-              </div>
-            );
-          })}
-          {hasParentSplit && (
-            <button
-              type="button"
-              data-od-id="lm-collapse-group"
-              title={t("layout.expandGroup")}
-              aria-label={t("layout.expandGroup")}
-              onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(node.id); }}
-              style={{
-                marginLeft: "auto", flexShrink: 0, width: 22, height: 22,
-                display: "grid", placeItems: "center",
-                border: "none", background: "transparent", borderRadius: 4,
-                color: "var(--fg-muted)", cursor: "pointer", padding: 0,
-              }}
-            >
-              <ChevronsUpDown size={12} />
-            </button>
-          )}
-        </div>
-        {/*
-          折叠态**不渲染**布局操作胶囊：胶囊有 5 个按钮（约 120px 宽），锚在右上角，
-          在 48px 的竖条里会整个盖住图标 —— 实测点图标展开时命中的是胶囊的「更多」。
-          折叠后要展开，点图标即可（IconBtn 在 collapsed 态是「展开并激活」）。
-        */}
-      </div>
-    );
-  }
-
-  // 同上：布局模式下单标签也显示标签栏，让右键菜单（新建内部布局等）可达。
-  const showTabBar = node.tabs.length > 1 || dragState.active
+  const collapsed = effectiveCollapsed;
+  // 折叠时标签条是唯一可见物，必须显示；展开时单标签且没开布局模式才收起标签条。
+  const showTabBar = collapsed || node.tabs.length > 1 || dragState.active
     || layoutMode.enabled || node.alwaysShowTabBar === true;
-
   const flash = getFlashGroupId() === node.id;
   return (
     <div
       ref={containerRef}
       data-group-id={node.id}
+      {...(collapsed ? { "data-collapsed-strip": "horizontal" } : {})}
       className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
-      // 悬停展开后渲染的是**这棵**树 —— 折叠容器已被卸载，它的 onMouseLeave
-      // 不会再触发。所以展开态也必须挂同一对监听，否则移开鼠标永远收不回去。
+      // 悬停展开时渲染的也是**这棵**树（只是 collapsed=false），监听两侧都要挂：
+      // 折叠→悬停展开→移开 的整个闭环都靠它。
       {...(hoverExpandable
         ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
         : {})}
@@ -2399,26 +2317,35 @@ function TabGroupView({ node, probe, scope }: {
         ...GROUP_DEFAULT,
         // 刚被拖入的目标组短暂描边（配合状态栏提示，回答「东西去哪了」）
         ...(flash ? { outline: "2px solid var(--accent)", outlineOffset: -2 } : null),
+        // 折叠收成标签条：SplitView 套的容器是 display:flex（默认 row），组在里面
+        // 会 shrink-to-fit —— 条只占标签那点宽度（实测 44px）。
+        ...(collapsed ? { flex: undefined, width: "100%" } : null),
         ...hintBorder("left"), ...hintBorder("right"),
         ...hintBorder("top"), ...hintBorder("bottom"),
       }}
     >
       {showTabBar ? (
         <div data-tab-strip="true" style={{ ...TAB_BAR, backgroundColor: iconBarHighlight ?? "var(--bg-hover)" }}>
-          {node.tabs.flatMap((tab, i) => [
-            <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
-              isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction="horizontal" scope={scope} />,
+          {node.tabs.flatMap((tab) => [
+            collapsed ? null : (
+              <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
+                isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} direction="horizontal" scope={scope} />
+            ),
             (() => {
               const isActive = tab.id === node.activeTabId;
               return (
                 <div
                   key={tab.id}
+                  title={tab.title}
                   onMouseDown={(e) => {
                     ensureGlobalDragListeners();
                     prepareDrag(node.id, tab, e.clientX, e.clientY);
                   }}
                   onClick={() => {
-                    if (!dragDidStart) setActiveTab(node.id, tab.id);
+                    if (dragDidStart) return;
+                    setActiveTab(node.id, tab.id);
+                    // 折叠态点标签 = 展开并切过去（只切不展开的话用户看不到任何变化）
+                    if (collapsed) toggleGroupCollapse(node.id);
                   }}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -2444,8 +2371,10 @@ function TabGroupView({ node, probe, scope }: {
               );
             })(),
           ])}
-          <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
-            isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
+          {collapsed ? null : (
+            <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
+              isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
+          )}
           {/*
             折叠这一组 —— 收成图标条，把空间让给兄弟面板。
             放在标签条末尾（marginLeft:auto 推到右边、flexShrink:0 不被压扁）。
@@ -2456,8 +2385,8 @@ function TabGroupView({ node, probe, scope }: {
             <button
               type="button"
               data-od-id="lm-collapse-group"
-              title={t("layout.collapseGroup")}
-              aria-label={t("layout.collapseGroup")}
+              title={collapsed ? t("layout.expandGroup") : t("layout.collapseGroup")}
+              aria-label={collapsed ? t("layout.expandGroup") : t("layout.collapseGroup")}
               onClick={(e) => { e.stopPropagation(); toggleGroupCollapse(node.id); }}
               style={{
                 marginLeft: "auto", flexShrink: 0, width: 22, height: 22,
@@ -2482,7 +2411,7 @@ function TabGroupView({ node, probe, scope }: {
         }} />
       ) : null}
       {compoundTabs && (
-        <div data-compound-bar="" style={{ ...CMP_TAB_BAR, backgroundColor: compoundBarBg }}>
+        <div data-compound-bar="" style={{ ...CMP_TAB_BAR, backgroundColor: compoundBarBg, ...(collapsed ? { display: "none" } : null) }}>
           {compoundTabs.flatMap((ct, i) => [
             <ReorderHandle key={`rh-cmp-${ct.id}`} groupId={node.id} beforeTabId={ct.id}
               isActive={dropIsReorder && dropReorderBeforeTabId === ct.id} direction="horizontal" scope={scope} />,
@@ -2519,12 +2448,16 @@ function TabGroupView({ node, probe, scope }: {
             isActive={dropIsReorder && dropReorderBeforeTabId === undefined} direction="horizontal" scope={scope} />
         </div>
       )}
-      <div style={CONTENT_AREA}>
+      {/* 内容区恒定存在（槽 2），折叠只把它藏起来 —— 见上方注释。 */}
+      <div data-tab-content="true" style={{ ...CONTENT_AREA, ...(collapsed ? { display: "none" } : null) }}>
         {centerOverlay && <div style={centerOverlay} />}
         {isEmpty
           ? <div style={EMPTY_GROUP}>{t("layout.emptyGroup")}</div>
           : renderTabContent()}
-        <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+        {/* 折叠态不渲染胶囊：它会盖住图标（实测点不到），隐藏的内容里也没必要留 */}
+        {!collapsed && (
+          <LayoutChip nodeId={node.id} groupId={node.id} scope={scope} bottom={activeTab ? resolveTabContentMode(activeTab) === "nested" : false} singleTab={node.tabs.length === 1 ? node.tabs[0] : undefined} activeTab={node.tabs.find((tb) => tb.id === node.activeTabId)} />
+        )}
       </div>
     </div>
   );
@@ -2532,11 +2465,13 @@ function TabGroupView({ node, probe, scope }: {
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node, probe, scope }: {
+function LayoutNodeView({ node, probe, scope, hidden }: {
   node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
+  /** 只给「折叠的包装列」用：整棵子树继续挂载、只是 display:none（不卸载）。 */
+  hidden?: boolean;
 }) {
   if (node.type === "split") {
-    return <SplitView node={node} probe={probe} scope={scope} />;
+    return <SplitView node={node} probe={probe} scope={scope} hidden={hidden} />;
   }
   return <TabGroupView node={node} probe={probe} scope={scope} />;
 }

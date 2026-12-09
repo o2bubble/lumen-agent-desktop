@@ -367,7 +367,7 @@ describe("组折叠（收成图标条）—— 沿**标签栏自身的朝向**�
     expect(count).toBe(1);
   });
 
-  it("折叠后不渲染内容（只留图标条；兄弟组内容照常）", () => {
+  it("折叠后内容**保持挂载**（display:none），兄弟组照常", () => {
     const tree: LayoutNode = {
       type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
       children: [
@@ -378,7 +378,12 @@ describe("组折叠（收成图标条）—— 沿**标签栏自身的朝向**�
     };
     setTree(tree);
     const html = render();
-    expect(html).not.toContain("CONTENT_SK-A");   // 折叠组的内容不该渲染
+    // 用户实测：收缩/展开一次面板就重新渲染一遍（插件 iframe 重载）。内容必须
+    // 仍在 DOM 里、只是被 display:none 藏起来 —— 展开时同一个节点直接可见。
+    expect(html).toContain("CONTENT_SK-A");
+    const m = html.match(/data-group-id="cg"[\s\S]*?<div data-tab-content="true" style="([^"]*)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain("display:none");
     expect(html).toContain("CONTENT_SK-B");       // 兄弟组照常
   });
 });
@@ -730,15 +735,57 @@ describe("折叠后标签栏样式与展开态一致（用户实测：样式不�
     expect(html).toContain("<span>sk-b</span>");
   });
 
-  it("折叠后不渲染内容区", () => {
+  it("折叠后内容区只是隐藏（display:none），面板仍挂载", () => {
     setTree(wrap({ ...g, visibility: "collapsed" }));
     const html = render();
-    expect(html).not.toContain("CONTENT_SK-A");
+    expect(html).toContain("CONTENT_SK-A");
+    const m = html.match(/data-group-id="cg"[\s\S]*?<div data-tab-content="true" style="([^"]*)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain("display:none");
   });
 
   it("折叠态是横条（data-collapsed-strip=horizontal）", () => {
     setTree(wrap({ ...g, visibility: "collapsed" }));
     expect(render()).toContain('data-collapsed-strip="horizontal"');
+  });
+});
+
+describe("折叠/展开保持面板挂载（用户实测：每次收缩展开都要重新渲染）", () => {
+  // 折叠态曾是独立的一棵 JSX（没有内容区），切换时内容子树卸载→展开时重挂：
+  // 插件面板 iframe 重载、编辑器/终端状态全丢。现在折叠只把内容区 display:none，
+  // 两种状态下内容区都占**同一个子槽位**（根 div 的第 3 个孩子），React 不重建。
+  const wrap = (grp: TabGroup): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+       children: [grp, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
+
+  it("单标签 tabs 组（展开态不显示标签条）：折叠后内容仍在 DOM、藏在 display:none 后", () => {
+    // 用户看到的正是这个形态：git 面板单标签，折叠时标签条出现、内容隐藏；
+    // 展开时标签条消失。槽位数不变，内容区的位置就不变。
+    const g: TabGroup = { type: "group", id: "cg", activeTabId: "t1", tabs: [tab("sk-a", "t1")] };
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    const collapsedHtml = render();
+    expect(collapsedHtml).toContain("CONTENT_SK-A");
+    const mc = collapsedHtml.match(/data-group-id="cg"[\s\S]*?<div data-tab-content="true" style="([^"]*)"/);
+    expect(mc).not.toBeNull();
+    expect(mc![1]).toContain("display:none");
+
+    setTree(wrap(g));
+    const expandedHtml = render();
+    expect(expandedHtml).toContain("CONTENT_SK-A");
+    const me = expandedHtml.match(/data-group-id="cg"[\s\S]*?<div data-tab-content="true" style="([^"]*)"/);
+    expect(me).not.toBeNull();
+    expect(me![1]).not.toContain("display:none");
+  });
+
+  it("activity 组（侧边栏）折叠：内容列 display:none，内容不卸载", () => {
+    const g: TabGroup = { type: "group", id: "cg", tabStyle: "activity", activeTabId: "t1",
+      tabs: [tab("sk-a", "t1"), tab("sk-b", "t2")] };
+    setTree(wrap({ ...g, visibility: "collapsed" }));
+    const html = render();
+    expect(html).toContain("CONTENT_SK-A");
+    const m = html.match(/data-group-id="cg"[\s\S]*?<div data-tab-content="true" style="([^"]*)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toContain("display:none");
   });
 });
 
@@ -942,18 +989,21 @@ describe("hoverExpand —— 折叠组悬停展开", () => {
     ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
        children: [grp, { type: "group", id: "sb", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
 
-  it("未开启：静态渲染是折叠条（无内容）", () => {
+  it("未开启：静态渲染是折叠条（内容隐藏但保持挂载）", () => {
     setTree(wrap(g()));
     const html = render();
     expect(html).toContain('data-collapsed-strip="horizontal"');
-    expect(html).not.toContain("CONTENT_SK-A");
+    // 折叠不卸载内容 —— 展开时同一 DOM 节点直接可见（用户实测要求）
+    expect(html).toContain("CONTENT_SK-A");
+    expect(html).toMatch(/data-group-id="hc"[\s\S]*?data-tab-content="true" style="[^"]*display:none/);
   });
 
   it("开启 hoverExpand：静态渲染仍是折叠态（悬停是运行时交互）", () => {
     setTree(wrap(g({ hoverExpand: true })));
     const html = render();
     expect(html).toContain('data-collapsed-strip="horizontal"');
-    expect(html).not.toContain("CONTENT_SK-A");
+    expect(html).toContain("CONTENT_SK-A");
+    expect(html).toMatch(/data-group-id="hc"[\s\S]*?data-tab-content="true" style="[^"]*display:none/);
   });
 
   it("持久化：序列化 → 反序列化保留；关闭时删字段", () => {
@@ -1118,7 +1168,9 @@ describe("悬停展开要还原「正常分配尺寸」而不是撑满", () => {
     setHoverOpenGroup(null);
     const html = render();
     expect(html).toContain('data-collapsed-strip="horizontal"');
-    expect(html).not.toContain("CONTENT_SK-A");
+    // 内容保持挂载、只是藏着 —— 悬停展开时不用重新挂载
+    expect(html).toContain("CONTENT_SK-A");
+    expect(html).toMatch(/data-group-id="hv"[\s\S]*?data-tab-content="true" style="[^"]*display:none/);
   });
 
   it("悬停：wrapper 拿回该列的比例（0 1 40%），组渲染出内容", () => {
