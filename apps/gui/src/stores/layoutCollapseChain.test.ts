@@ -1,0 +1,144 @@
+// ── 折叠「上移」与活动栏包装列对账 ──
+//
+// 2026-12-09 用户实测两个症状：
+//  1. 底边栏「输入」标签的内部布局只有一个可见组，折叠它 → 只剩一条标签条 + 一大片
+//     空白（用户：「折叠的方向不对，不应该竖直方向么」）。折叠的意义是让空间给兄弟，
+//     没有兄弟可让就该把折叠交给宿主（面板整体收成条）。
+//  2. 点顶部「切换边栏」→ 左侧一片空白。activity 组折叠着、包装列却是展开的 ——
+//     整列 25% 宽只装了 48px 图标条。包装列的折叠状态要跟组对账（旧持久化 bug
+//     曾让列的 collapsed 在重启后丢失，留下这种坏状态）。
+
+import { describe, it, expect, beforeEach } from "vitest";
+import {
+  setTree, getTree, findGroup, findSplit, toggleGroupCollapse, toggleLeftColumn,
+  restoreLayout, resetLayout, serializeLayout, deserializeLayout,
+} from "./layoutStore";
+import type { LayoutNode, TabGroup } from "../types/layout";
+
+const tab = (panelId: string, id = `tab-${panelId}-x`) => ({ id, panelId, title: panelId });
+
+/** 底边栏形态：activity-bottom 组，标签自带内部布局，内部只有一个可见组（另一个 hidden）。 */
+function bottomPanelTree(innerSiblingVisible = false): LayoutNode {
+  const hostTab: any = {
+    id: "t-input", panelId: "sessions", title: "输入",
+    layout: {
+      type: "split", id: "inner", direction: "horizontal",
+      sizes: innerSiblingVisible ? [70, 30] : [100, 0],
+      children: [
+        { type: "group", id: "g-input", tabs: [tab("sessions", "i1")], activeTabId: "i1" },
+        {
+          type: "group", id: "g-side",
+          ...(innerSiblingVisible
+            ? { tabs: [tab("notes", "i2")], activeTabId: "i2" }
+            : { visibility: "hidden", tabs: [], activeTabId: null }),
+        },
+      ],
+    },
+  };
+  return {
+    type: "split", id: "root", direction: "vertical", sizes: [64, 36],
+    children: [
+      { type: "group", id: "editor", tabs: [tab("notes", "e1")], activeTabId: "e1" },
+      {
+        type: "group", id: "bottom", tabStyle: "activity-bottom",
+        tabs: [hostTab], activeTabId: "t-input",
+      } as TabGroup,
+    ],
+  };
+}
+
+const visOf = (id: string): string => {
+  const g = findGroup(getTree(), id);
+  if (g) return g.visibility || "expanded";
+  const s = findSplit(getTree(), id);
+  return s?.visibility || "expanded";
+};
+
+beforeEach(() => resetLayout());
+
+describe("折叠上移：唯一可见子节点的折叠交给宿主", () => {
+  it("底边栏内部唯一可见组折叠 → 宿主组折叠（整体收成条），自己恢复展开", () => {
+    setTree(bottomPanelTree(false));
+    toggleGroupCollapse("g-input");
+    expect(visOf("bottom")).toBe("collapsed");   // 面板整体收成条（竖直方向）
+    expect(visOf("g-input")).toBe("expanded");   // 组本身没被折 —— 之后展开宿主即恢复内容
+  });
+
+  it("再展开宿主 → 内容直接回来（无需再展开内层组）", () => {
+    setTree(bottomPanelTree(false));
+    toggleGroupCollapse("g-input");
+    toggleGroupCollapse("bottom");
+    expect(visOf("bottom")).toBe("expanded");
+    expect(visOf("g-input")).toBe("expanded");
+  });
+
+  it("内部有可见兄弟时**不**上移：就地折叠，兄弟吸收空间", () => {
+    setTree(bottomPanelTree(true));
+    toggleGroupCollapse("g-input");
+    expect(visOf("g-input")).toBe("collapsed");
+    expect(visOf("bottom")).toBe("expanded");
+  });
+});
+
+describe("活动栏包装列对账（左侧空白）", () => {
+  const brokenSidebar = (): any => ({
+    floatingPanels: [],
+    tauriWindows: [],
+    tree: {
+      type: "split", id: "root", direction: "horizontal", sizes: [25, 75],
+      children: [
+        {
+          type: "split", id: "sidebar-column", direction: "vertical", sizes: [100],
+          // 旧 bug 留下的坏状态：列是展开的，组却折叠着 → 25% 宽只装一条 48px 图标条
+          children: [{
+            type: "group", id: "sidebar-left", tabStyle: "activity", visibility: "collapsed",
+            tabs: [tab("sessions", "s1")], activeTabId: "s1",
+          }],
+        },
+        { type: "group", id: "center", tabs: [tab("notes", "c1")], activeTabId: "c1" },
+      ],
+    },
+  });
+
+  it("restoreLayout 修正历史坏数据：列跟着组一起折叠", () => {
+    restoreLayout(brokenSidebar());
+    expect(visOf("sidebar-left")).toBe("collapsed");
+    expect(visOf("sidebar-column")).toBe("collapsed");
+  });
+
+  it("顶部切换边栏：隐藏后再显示，不会出现「展开的列 + 折叠的组」空白", () => {
+    setTree(brokenSidebar().tree);
+    toggleLeftColumn();                       // 隐藏整列
+    expect(visOf("sidebar-column")).toBe("hidden");
+    toggleLeftColumn();                       // 再显示
+    expect(visOf("sidebar-column")).toBe("collapsed"); // 列收成条，不留空白
+  });
+
+  it("组展开时列也可以正常展开（对账不会把正常状态改坏）", () => {
+    restoreLayout({
+      floatingPanels: [], tauriWindows: [],
+      tree: {
+        type: "split", id: "root", direction: "horizontal", sizes: [25, 75],
+        children: [
+          {
+            type: "split", id: "sidebar-column", direction: "vertical", sizes: [100],
+            children: [{
+              type: "group", id: "sidebar-left", tabStyle: "activity",
+              tabs: [tab("sessions", "s1")], activeTabId: "s1",
+            }],
+          },
+          { type: "group", id: "center", tabs: [tab("notes", "c1")], activeTabId: "c1" },
+        ],
+      },
+    });
+    expect(visOf("sidebar-left")).toBe("expanded");
+    expect(visOf("sidebar-column")).toBe("expanded");
+  });
+
+  it("重新序列化后列折叠状态保留（与持久化 round-trip 一致）", () => {
+    restoreLayout(brokenSidebar());
+    const saved = serializeLayout() as any;
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].visibility).toBe("collapsed");
+  });
+});

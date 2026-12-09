@@ -600,7 +600,9 @@ function refreshTitles(node: LayoutNode): LayoutNode {
 export function restoreLayout(data: any) {
   _skipSave = true;
   const restored = deserializeLayout(data);
-  tree = refreshTitles(restored.tree);
+  // 对账历史数据：旧版本持久化丢过包装列的 collapsed（见 normalizeActivityWrappers），
+  // 恢复出来的「展开列 + 折叠活动栏组」必须当 corrective 修掉，否则左侧一片空白。
+  tree = normalizeActivityWrappers(refreshTitles(restored.tree));
   floatingPanels = restored.floatingPanels.map((fp) => ({
     ...fp,
     group: refreshTitles(fp.group) as TabGroup,
@@ -1403,6 +1405,118 @@ function isSplitInTree(root: LayoutNode, id: string): boolean {
     return n;
   });
   return found;
+}
+
+/**
+ * 子树是否整体不可见 —— 与 LayoutRenderer.isSubtreeHidden 同一语义。
+ *
+ * store 不能反向 import 组件（会成环），所以保留这第二份实现；
+ * 改语义时两边要一起改。
+ */
+function isNodeHidden(n: LayoutNode): boolean {
+  if ((n.visibility || "expanded") === "hidden") return true;
+  if (n.type === "group") return false;
+  return n.children.every(isNodeHidden);
+}
+
+/** 节点（group 或 split，含标签内部布局）是否包含某个 id */
+function nodeContainsId(n: LayoutNode, id: string): boolean {
+  if (n.id === id) return true;
+  if (n.type === "split") return n.children.some((c) => nodeContainsId(c, id));
+  return n.tabs.some((t) => !!t.layout && nodeContainsId(t.layout, id));
+}
+
+/** 找到「某个内部布局节点所属的标签」（该节点位于它的 tab.layout 里） */
+function findOwnerTabOfNode(root: LayoutNode, nodeId: string): { groupId: string; tabId: string } | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const f = findOwnerTabOfNode(c, nodeId);
+      if (f) return f;
+    }
+    return null;
+  }
+  for (const t of root.tabs) {
+    if (t.layout && nodeContainsId(t.layout, nodeId)) return { groupId: root.id, tabId: t.id };
+  }
+  return null;
+}
+
+/**
+ * activity / activity-right 组的折叠状态必须与它的包装列一致。
+ *
+ * 只折叠组不折叠列 = 展开的列里只剩 48px 图标条 + 一大片空白（用户实测
+ * 「点顶部切换边栏就出现左侧空白布局」）。历史持久化 bug 曾让包装列的
+ * collapsed 在重启后丢失，从而留下这种不一致状态 —— 这里每次状态变更和
+ * 启动恢复时都对账一次。
+ *
+ * 只修正 expanded → collapsed；hidden 保持不变（那是「整列隐藏」，优先级更高）。
+ */
+function normalizeActivityWrappers(root: LayoutNode): LayoutNode {
+  const wrapperIds: string[] = [];
+  const visit = (n: LayoutNode) => {
+    if (n.type === "group") {
+      const isActivity = n.tabStyle === "activity" || n.tabStyle === "activity-right";
+      if (isActivity && (n.visibility || "expanded") === "collapsed") {
+        const wrapperId = findCollapsibleWrapper(root, n.id);
+        const w = wrapperId ? findSplit(root, wrapperId) : null;
+        if (wrapperId && w && (w.visibility || "expanded") === "expanded") {
+          wrapperIds.push(wrapperId);
+        }
+      }
+      for (const t of n.tabs) if (t.layout) visit(t.layout);
+      return;
+    }
+    for (const c of n.children) visit(c);
+  };
+  visit(root);
+  if (wrapperIds.length === 0) return root;
+  return mapTree(root, (n) =>
+    n.type === "split" && wrapperIds.includes(n.id)
+      ? { ...n, visibility: "collapsed" as Visibility }
+      : n,
+  );
+}
+
+/**
+ * 计算「用户折叠某个组时，实际该折叠谁」的路径。
+ *
+ * 折叠的意义是**把空间让给兄弟**。若这个组在父 split 里是唯一可见的子节点
+ * （兄弟全 hidden / 尺寸为 0），折叠它只会留下一条标签条 + 一片空白 —— 用户
+ * 实测：「底边栏折叠的方向不对，应该竖直方向」。此时把折叠上移：
+ *   · 父 split 是某个标签内部布局的一部分 → 折叠标签的宿主组（面板整体收成条）
+ *   · 父 split 自己挂在别的 split 下（包装列）→ 折叠这个包装列
+ *
+ * 返回从原组到最终折叠节点的路径（group id 序列，最后一项可能是 split id）。
+ * 调用方负责：宿主组场景把中间组恢复展开；包装列场景保持组折叠（与 activity
+ * 侧边栏一致 —— 图标条上点图标会连带展开整列）。
+ */
+function computeCollapsePath(groupId: string): string[] {
+  const path = [groupId];
+  let cur = groupId;
+  for (;;) {
+    const p = findParentSplit(tree, cur);
+    if (!p) return path;
+    // 「能接住空间」的兄弟 = 展开且有尺寸。折叠的兄弟自身也是条，接不住空间
+    //（SplitView 只在有展开兄弟时才把空间给 centerIdx，全是条时剩空白）。
+    const otherVisible = p.split.children.some((c, i) =>
+      i !== p.index
+      && !isNodeHidden(c)
+      && (c.visibility || "expanded") === "expanded"
+      && p.split.sizes[i] > 0);
+    if (otherVisible) return path;
+    const owner = findOwnerTabOfNode(tree, p.split.id);
+    if (owner) {
+      if (owner.groupId === cur) return path; // 异常数据防护：自指
+      cur = owner.groupId;
+      path.push(cur);
+      continue;
+    }
+    // 父 split 自己挂在别的 split 下 = 包装列；折叠它即「整列收成条」
+    if (findParentSplit(tree, p.split.id)) {
+      path.push(p.split.id);
+    }
+    return path;
+  }
 }
 
 /** 确保 group 在父 split 中可见（当前 size<=0 时分配默认比例） */
@@ -2653,22 +2767,36 @@ export function toggleGroupCollapse(groupId: string) {
   cancelAutoCollapse(groupId);
   const cur: Visibility = group.visibility || "expanded";
   const next: Visibility = cur === "collapsed" ? "expanded" : "collapsed";
-  applyVisibility(groupId, next);
 
-  /**
-   * 包装列连带收起 —— **只对竖排图标栏（activity 系）适用**。
-   *
-   * 那个逻辑是为了解决「activity 组收窄了自己的 48px，但外层包装列仍占着宽度」
-   * 的问题（侧边栏场景）。对横排标签条（tabs）来说它是错的：
-   *  - tabs 组折叠后是**横条**，本来就只缩高度，不需要动外层列；
-   *  - 一旦连带收掉整列，`CollapsedColumnBar` 在列里找不到 activity 组，
-   *    只能渲染一个**空白占位条** —— 用户看到「折叠的啥也没有」（实测）。
-   */
+  if (next === "collapsed") {
+    /**
+     * 折叠上移：唯一可见子节点的折叠交还宿主处理（见 computeCollapsePath）。
+     *
+     * 例：底边栏的标签内部布局只有一个可见组时，折它只会剩标签条 + 空白；
+     * 改折宿主 → 底边栏整体收成一条（竖直方向），与用户预期一致。
+     */
+    const path = computeCollapsePath(groupId);
+    const target = path[path.length - 1];
+    const targetIsGroup = !!findGroup(tree, target);
+
+    if (path.length > 1 && targetIsGroup) {
+      // 宿主组：中间组恢复展开，只折叠宿主（之后展开宿主即恢复完整内容）
+      for (const id of path.slice(0, -1)) setVisibility(id, "expanded");
+    } else if (path.length > 1) {
+      // 包装列：保持组折叠，折叠整列（图标条上点图标会连带展开，与 activity 侧边栏一致）
+      setVisibility(groupId, "collapsed");
+    }
+    // applyVisibility 内的 normalizeActivityWrappers 会处理「activity 组折叠 ⇒ 包装列折叠」
+    applyVisibility(target, "collapsed");
+    return;
+  }
+
+  // ── 展开 ──
+  applyVisibility(groupId, "expanded");
   const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
   const wrapper = isActivityStyle ? findCollapsibleWrapper(tree, groupId) : null;
   if (wrapper) {
-    if (next === "collapsed") setNodeVisibility(wrapper, "collapsed");
-    else setNodeVisibility(wrapper, "expanded");
+    setNodeVisibility(wrapper, "expanded");
     windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
   }
 }
@@ -2710,6 +2838,9 @@ function applyVisibility(nodeId: string, v: Visibility) {
   // hidden ⇄ 可见 时才动尺寸：collapsed 仍占图标栏宽度，不回收空间
   if (prev === "hidden" && v !== "hidden") redistributeSizes(nodeId, false);
   else if (prev !== "hidden" && v === "hidden") redistributeSizes(nodeId, true);
+
+  // 活动栏组折叠 ⇒ 包装列也必须折叠，否则只剩图标条 + 空白（含「显示左栏」后又展开列的情况）
+  tree = normalizeActivityWrappers(tree);
 
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
 }

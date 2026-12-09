@@ -664,14 +664,19 @@ describe("折叠不应把整列收成空白（用户实测）", () => {
     expect(html).not.toMatch(/data-collapsed-strip="(horizontal|vertical)"[^>]*>[^<]*$/);
   });
 
-  it("toggleGroupCollapse：tabs 组不动包装列；activity 组才动", () => {
-    // tabs 组：外层列保持 expanded
+  it("toggleGroupCollapse：列里还有兄弟收空间时，tabs 组折叠不动包装列", () => {
     const mk = (style?: "activity"): void => {
       const g: TabGroup = { type: "group", id: "g1", tabs: [tab("sk-a", "a1")], activeTabId: "a1", ...(style ? { tabStyle: style } : {}) };
       setTree({
         type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
         children: [
-          { type: "split", id: "wrap", direction: "vertical", sizes: [100], children: [g] },
+          {
+            type: "split", id: "wrap", direction: "vertical", sizes: [50, 50],
+            children: [
+              g,
+              { type: "group", id: "sib-in-wrap", tabs: [tab("sk-b", "s2")], activeTabId: "s2" },
+            ],
+          },
           { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
         ],
       });
@@ -680,12 +685,27 @@ describe("折叠不应把整列收成空白（用户实测）", () => {
 
     mk();
     expect(findGroup(getTree(), "g1")!.visibility).toBe("collapsed");
-    // 外层 wrap 未被连带收起（这是之前「折叠后整列变空白」的根因）
+    // 兄弟组吸收空间 → 外层 wrap 保持展开（不会「折叠后整列变空白」）
     const wrap = (getTree() as any).children[0];
     expect(wrap.visibility ?? "expanded").toBe("expanded");
 
+    // activity 组：竖排图标栏折叠时连带收起整列（既有行为）
     mk("activity");
     expect(findGroup(getTree(), "g1")!.visibility).toBe("collapsed");
+    expect((getTree() as any).children[0].visibility).toBe("collapsed");
+  });
+
+  it("列里**没有**兄弟收空间时，折叠上移到包装列（不再剩空白）", () => {
+    const g: TabGroup = { type: "group", id: "g1", tabs: [tab("sk-a", "a1")], activeTabId: "a1" };
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [30, 70],
+      children: [
+        { type: "split", id: "wrap", direction: "vertical", sizes: [100], children: [g] },
+        { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" },
+      ],
+    });
+    toggleGroupCollapse("g1");
+    // 折不出空间的组：整列收成条（CollapsedColumnBar），而不是「展开列 + 一条横条 + 空白」
     expect((getTree() as any).children[0].visibility).toBe("collapsed");
   });
 });
