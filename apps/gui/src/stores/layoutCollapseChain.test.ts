@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   setTree, getTree, findGroup, findSplit, toggleGroupCollapse, toggleLeftColumn,
-  restoreLayout, resetLayout, serializeLayout, deserializeLayout,
+  restoreLayout, resetLayout, serializeLayout, deserializeLayout, ensureGroupVisible,
 } from "./layoutStore";
 import type { LayoutNode, TabGroup } from "../types/layout";
 
@@ -110,6 +110,62 @@ describe("标签内部布局根是**单个组**（不是 split）时，折叠同
     });
     toggleGroupCollapse("rootish");
     expect(visOf("rootish")).toBe("collapsed");
+  });
+});
+
+describe("右侧活动栏：折叠目标是**整列**，点在图标条上能真正展开", () => {
+  /**
+   * 用户实测的现场：右侧 activity-right 组挂在多级垂直 split 里
+   * （root(horizontal) → 3d78(vertical) → a0ad(vertical) → 4596(vertical) → group）。
+   * 折叠这一组时旧逻辑折了链中间的 4596 —— 沿**高度**收缩成顶部一小块图标 +
+   * 下方大片空白；点图标只展开「顶层列」(3d78)，4596 仍是折叠的 → 点不开。
+   */
+  const rightColumnTree = (): LayoutNode => ({
+    type: "split", id: "root", direction: "horizontal", sizes: [60, 40],
+    children: [
+      { type: "group", id: "center", tabs: [tab("notes", "c1")], activeTabId: "c1" },
+      {
+        type: "split", id: "col", direction: "vertical", sizes: [100],
+        children: [{
+          type: "split", id: "mid", direction: "vertical", sizes: [100],
+          children: [{
+            type: "split", id: "inner-wrap", direction: "vertical", sizes: [100],
+            children: [{
+              type: "group", id: "chat", tabStyle: "activity-right",
+              tabs: [tab("chat-messages", "ch1"), tab("chat-messages", "ch2")], activeTabId: "ch1",
+            } as TabGroup],
+          }],
+        }],
+      },
+    ],
+  });
+
+  it("折叠 activity-right 组 → 折叠最顶层列 col，链中间的 split 保持展开", () => {
+    setTree(rightColumnTree());
+    toggleGroupCollapse("chat");
+    expect(visOf("col")).toBe("collapsed");        // 整列收成条（宽度方向）
+    expect(visOf("mid")).toBe("expanded");         // 中间层不动
+    expect(visOf("inner-wrap")).toBe("expanded");
+    expect(visOf("chat")).toBe("collapsed");
+  });
+
+  it("折叠后点图标（ensureGroupVisible）→ 整条链都展开，不再「点不开」", () => {
+    setTree(rightColumnTree());
+    toggleGroupCollapse("chat");
+    expect(visOf("col")).toBe("collapsed");
+    // CollapsedColumnBar 的图标点击路径 = ensureGroupVisible
+    ensureGroupVisible("chat");
+    expect(visOf("col")).toBe("expanded");
+    expect(visOf("chat")).toBe("expanded");
+  });
+
+  it("坏数据自愈：组已展开但链中间 split 折叠着 → ensureGroupVisible 逐层展开", () => {
+    const t = rightColumnTree() as any;
+    t.children[1].children[0].children[0].visibility = "collapsed"; // inner-wrap 折着
+    setTree(t);
+    ensureGroupVisible("chat");
+    expect(visOf("inner-wrap")).toBe("expanded");
+    expect(visOf("col")).toBe("expanded");
   });
 });
 

@@ -1588,7 +1588,11 @@ function normalizeActivityWrappers(root: LayoutNode): LayoutNode {
  * （兄弟全 hidden / 尺寸为 0），折叠它只会留下一条标签条 + 一片空白 —— 用户
  * 实测：「底边栏折叠的方向不对，应该竖直方向」。此时把折叠上移：
  *   · 父 split 是某个标签内部布局的一部分 → 折叠标签的宿主组（面板整体收成条）
- *   · 父 split 自己挂在别的 split 下（包装列）→ 折叠这个包装列
+ *   · 链上存在「挂着水平父级的列」→ 折叠**最顶层那一列**（整列收成条）
+ *
+ * 最后一条的关键是折叠**列**而不是链中间的垂直 split：后者沿高度方向收缩，
+ * 结果是区域顶部一小块图标 + 下方大片空白（用户实测：右边栏「缩起来成这样」）。
+ * 折叠列则按宽度收成 48px 的整列图标条，与左侧边栏一致。
  *
  * 返回从原组到最终折叠节点的路径（group id 序列，最后一项可能是 split id）。
  * 调用方负责：宿主组场景把中间组恢复展开；包装列场景保持组折叠（与 activity
@@ -1597,6 +1601,10 @@ function normalizeActivityWrappers(root: LayoutNode): LayoutNode {
 function computeCollapsePath(groupId: string): string[] {
   const path = [groupId];
   let cur = groupId;
+  /** 链上「挂着水平父级」的最顶层节点 = 一列。折叠它只收这一列自己 */
+  let topColumn: string | null = null;
+  /** 链上走过的最外层 split（不含根 split —— 折根会把整棵树收掉） */
+  let lastSplit: string | null = null;
   for (;;) {
     const p = findParentSplit(tree, cur);
     if (!p) {
@@ -1609,10 +1617,15 @@ function computeCollapsePath(groupId: string): string[] {
       if (owner && owner.groupId !== cur) {
         cur = owner.groupId;
         path.push(cur);
+        topColumn = null;
+        lastSplit = null;
         continue;
       }
-      return path;
+      break;
     }
+    // cur 挂在水平父级下 = 一列。**在「有没有兄弟接空间」判定之前记录** ——
+    // 列的兄弟是别的列，折叠这一列不影响它们，正是想要的目标。
+    if (p.split.direction === "horizontal") topColumn = cur;
     // 「能接住空间」的兄弟 = 展开且有尺寸。折叠的兄弟自身也是条，接不住空间
     //（SplitView 只在有展开兄弟时才把空间给 centerIdx，全是条时剩空白）。
     const otherVisible = p.split.children.some((c, i) =>
@@ -1620,20 +1633,23 @@ function computeCollapsePath(groupId: string): string[] {
       && !isSubtreeHidden(c)
       && (c.visibility || "expanded") === "expanded"
       && p.split.sizes[i] > 0);
-    if (otherVisible) return path;
+    if (otherVisible) break;
     const owner = findOwnerTabOfNode(tree, p.split.id);
     if (owner) {
-      if (owner.groupId === cur) return path; // 异常数据防护：自指
+      if (owner.groupId === cur) break; // 异常数据防护：自指
       cur = owner.groupId;
       path.push(cur);
+      topColumn = null;
+      lastSplit = null;
       continue;
     }
-    // 父 split 自己挂在别的 split 下 = 包装列；折叠它即「整列收成条」
-    if (findParentSplit(tree, p.split.id)) {
-      path.push(p.split.id);
-    }
-    return path;
+    // 走进上层 split。根 split 不算折叠目标（折它 = 整棵树收起）
+    if (findParentSplit(tree, p.split.id)) lastSplit = p.split.id;
+    cur = p.split.id;
   }
+  const target = topColumn ?? lastSplit;
+  if (target && target !== groupId) path.push(target);
+  return path;
 }
 
 /** 确保 group 在父 split 中可见（当前 size<=0 时分配默认比例） */
@@ -1683,12 +1699,30 @@ function redistributeSizes(groupId: string, toZero: boolean) {
   tree = mapTree(tree, (node) => node.type === "split" && node.id === parent.split.id ? { ...node, sizes: [...normalized] } : node);
 }
 
+/**
+ * 把 group → 根路径上**所有折叠的祖先 split** 还原成展开。
+ *
+ * 不能只用 findCollapsibleWrapper（它只认「挂在水平父级下的顶层列」）：
+ * 包装列可能嵌在多级垂直 split 里 —— 点图标时只展开顶层列、真正的折叠
+ * split 没动 → 面板永远打不开（用户实测：右边栏 activity bar 点图标没反应）。
+ */
+function expandCollapsedAncestors(groupId: string) {
+  let cursor: string = groupId;
+  for (;;) {
+    const p = findParentSplit(tree, cursor);
+    if (!p) break;
+    if ((p.split.visibility || "expanded") === "collapsed") {
+      setNodeVisibility(p.split.id, "expanded");
+    }
+    cursor = p.split.id;
+  }
+}
+
 export function ensureGroupVisible(groupId: string, defaultSize: number = 25) {
   setVisibility(groupId, "expanded");
   // 包装列(内部切割产生)若折叠着, 面板"打开了"仍看不见(整列是图标条)——
-  // 一并展开, 与 toggleGroupCollapse 的连带收起对称。
-  const wrapper = findCollapsibleWrapper(tree, groupId);
-  if (wrapper) setNodeVisibility(wrapper, "expanded");
+  // 逐层展开路径上所有折叠的祖先 split，与 toggleGroupCollapse 的连带收起对称。
+  expandCollapsedAncestors(groupId);
   redistributeSizes(groupId, false);
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
 }
@@ -2918,13 +2952,10 @@ export function toggleGroupCollapse(groupId: string) {
   }
 
   // ── 展开 ──
+  // 路径上所有折叠的祖先 split 一起展开（不只是顶层列 —— 包装列可能嵌在
+  // 多级垂直 split 里，漏掉中间层组展开了也看不见）
+  expandCollapsedAncestors(groupId);
   applyVisibility(groupId, "expanded");
-  const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
-  const wrapper = isActivityStyle ? findCollapsibleWrapper(tree, groupId) : null;
-  if (wrapper) {
-    setNodeVisibility(wrapper, "expanded");
-    windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
-  }
 }
 
 /**
