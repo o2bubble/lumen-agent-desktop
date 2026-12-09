@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1318,12 +1318,23 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 标签栏方向：竖排（activity 图标栏）↔ 横排（传统标签条）。
   // 不写死方向 —— 同一组放在不同位置合适的形态不一样，交给用户选。
   const barVertical = isGroupBarVertical(groupId);
+  const barOnRight = group?.tabStyle === "activity-right";
+  const atRightEdge = isRightmostColumn(getTree(), groupId);
   const alwaysBar = group?.alwaysShowTabBar === true;
   const tabStyleItem: ContextMenuItem[] = [
     {
       label: barVertical ? t("layout.barHorizontal") : t("layout.barVertical"),
-      action: () => setGroupTabStyle(groupId, barVertical ? undefined : "activity"),
+      // 切竖排时按位置选边：窗口最右列 → 条靠右（贴窗口外沿），其余靠左
+      action: () => setGroupTabStyle(
+        groupId,
+        barVertical ? undefined : (atRightEdge ? "activity-right" : "activity"),
+      ),
     },
+    // 竖排时给「靠左 / 靠右」的显式开关 —— 位置只是默认值，用户可能想反过来
+    ...(barVertical ? [{
+      label: barOnRight ? t("layout.barToLeft") : t("layout.barToRight"),
+      action: () => setGroupTabStyle(groupId, barOnRight ? "activity" : "activity-right"),
+    }] : []),
     {
       // 默认行为是「单标签省空间、藏起标签栏」；这里让用户按组覆盖它。
       label: alwaysBar ? t("layout.tabBarAuto") : t("layout.tabBarAlways"),
@@ -2040,7 +2051,7 @@ function TabGroupView({ node, probe, scope }: {
         </div>
         )}
         {isActivityRight && showIconBar && (
-          <div style={{
+          <div data-tab-strip="true" style={{
             ...ICON_BAR_BASE,
             backgroundColor: iconBarHighlight ?? "var(--bg-hover)",
             ...iconBar,

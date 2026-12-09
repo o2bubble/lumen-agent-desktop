@@ -535,6 +535,8 @@ const zh = {
     tabBarAuto: "恢复默认（单标签隐藏标签栏）",
     barVertical: "标签栏改为竖排",
     barHorizontal: "标签栏改为横排",
+    barToRight: "图标条靠右",
+    barToLeft: "图标条靠左",
     collapseGroup: "折叠这一组（只留图标条）",
     expandGroup: "展开这一组",
     hide: "隐藏",

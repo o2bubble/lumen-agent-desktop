@@ -1587,12 +1587,39 @@ export function setTabIcon(groupId: string, tabId: string, icon: IconSpec) {
  * 刻意只暴露这两档：`activity-right` / `activity-bottom` 是给锚点组（左/右/底）
  * 用的固定变体，不属于用户日常要切的形态。
  */
-export function setGroupTabStyle(groupId: string, style: "activity" | undefined) {
+export function setGroupTabStyle(groupId: string, style: "activity" | "activity-right" | undefined) {
   setTree(mapGroup(tree, groupId, (g) => {
     const { tabStyle: _drop, ...rest } = g;
     void _drop;
     return style ? { ...rest, tabStyle: style } : rest;
   }));
+}
+
+/**
+ * 这个组是不是窗口**最右边缘**的那一列。
+ *
+ * 用来决定竖排图标条该放左边还是右边：放在右侧边栏时，条贴着窗口外沿
+ * （右边）比贴着内容（左边）更自然 —— 用户实测反馈。
+ *
+ * 判据：沿父链向上走，每一层如果是 **horizontal** split，这个子树都必须是的
+ * 「最后一个可见子节点」；只要有一层不是（右边还有可见兄弟），就不算最右。
+ */
+export function isRightmostColumn(root: LayoutNode, groupId: string): boolean {
+  let cursor: string = groupId;
+  let sawHorizontal = false;
+  while (true) {
+    const p = findParentSplit(root, cursor);
+    if (!p) break;
+    if (p.split.direction === "horizontal") {
+      sawHorizontal = true;
+      const rightSide = p.split.children.slice(p.index + 1);
+      // 右边还有**可见**兄弟 → 这一列不是最右
+      if (rightSide.some((c) => (c.visibility ?? "expanded") !== "hidden")) return false;
+    }
+    cursor = p.split.id;
+  }
+  // 从没经过任何横向分割（根组 / 纯纵向堆叠）→ 没有「右侧」的概念
+  return sawHorizontal;
 }
 
 /**

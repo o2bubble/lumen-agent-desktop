@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
 import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
 import { collectIconChoices, canOverrideIcon } from "./iconChoices";
-import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -742,6 +742,24 @@ describe("折叠后标签栏样式与展开态一致（用户实测：样式不�
   });
 });
 
+describe("activity-right：竖排条贴在组右侧", () => {
+  const g: TabGroup = {
+    type: "group", id: "rg", tabStyle: "activity-right", activeTabId: "a",
+    tabs: [tab("sk-a", "a"), tab("sk-b", "b")],
+  };
+  it("组容器是 row，且图标条渲染为**第二个**子节点（内容在前、条在后 = 靠右）", () => {
+    setTree({ type: "split", id: "root", direction: "horizontal", sizes: [70, 30],
+      children: [{ type: "group", id: "l", tabs: [tab("sk-a", "l1")], activeTabId: "l1" }, g] });
+    const html = render();
+    expect(html).toContain('data-tab-strip="true"');
+    // 内容区必须出现在图标条之前 —— 顺序决定左右
+    const contentIdx = html.indexOf('data-group-id="rg"');
+    const barIdx = html.indexOf('data-tab-strip="true"', contentIdx);
+    expect(contentIdx).toBeGreaterThan(-1);
+    expect(barIdx).toBeGreaterThan(contentIdx);
+  });
+});
+
 describe("折叠入口 —— 标签条上的按钮", () => {
   it("有父 split 的组：标签条上出现折叠按钮", () => {
     const { tree } = outerTree([tab("sk-a", "a"), tab("sk-b", "b")], "a");
@@ -856,5 +874,40 @@ describe("图标候选集（collectIconChoices）—— 网格选择器的数据
       ] },
     };
     expect(collectIconChoices(t2).inner).toHaveLength(0);
+  });
+});
+
+describe("isRightmostColumn — 竖排条该靠哪边", () => {
+  const g = (id: string, extra: Record<string, unknown> = {}): TabGroup =>
+    ({ type: "group", id, tabs: [tab("sk-a", `${id}-t`)], activeTabId: `${id}-t`, ...extra });
+  const split = (id: string, dir: "horizontal" | "vertical", children: LayoutNode[]): LayoutNode =>
+    ({ type: "split", id, direction: dir, children, sizes: children.map(() => 100 / children.length) });
+
+  it("根级横向 split 的最后一列 → 最右", () => {
+    setTree(split("root", "horizontal", [g("a"), g("b"), g("c")]));
+    expect(isRightmostColumn(getTree(), "c")).toBe(true);
+    expect(isRightmostColumn(getTree(), "b")).toBe(false);
+    expect(isRightmostColumn(getTree(), "a")).toBe(false);
+  });
+
+  it("右侧的兄弟被隐藏 → 剩下那个算最右", () => {
+    setTree(split("root", "horizontal", [g("a"), g("b"), g("c", { visibility: "hidden" })]));
+    expect(isRightmostColumn(getTree(), "b")).toBe(true);
+  });
+
+  it("嵌套：纵向列里、该列本身是最右列 → 里面的组也算最右", () => {
+    setTree(split("root", "horizontal", [g("a"), split("col2", "vertical", [g("x"), g("y")])]));
+    expect(isRightmostColumn(getTree(), "x")).toBe(true);
+    expect(isRightmostColumn(getTree(), "y")).toBe(true);
+  });
+
+  it("纯纵向堆叠（从没经过横向分割）→ 没有「右侧」概念", () => {
+    setTree(split("root", "vertical", [g("a"), g("b")]));
+    expect(isRightmostColumn(getTree(), "b")).toBe(false);
+  });
+
+  it("根就是单个组 → false（左右都贴）", () => {
+    setTree(g("solo"));
+    expect(isRightmostColumn(getTree(), "solo")).toBe(false);
   });
 });

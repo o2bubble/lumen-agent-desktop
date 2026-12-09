@@ -536,6 +536,8 @@ const en: Locale = {
     tabBarAuto: "Back to default (hide bar for one tab)",
     barVertical: "Make tab bar vertical",
     barHorizontal: "Make tab bar horizontal",
+    barToRight: "Move bar to right",
+    barToLeft: "Move bar to left",
     collapseGroup: "Collapse this group (icons only)",
     expandGroup: "Expand this group",
     hide: "Hide",
