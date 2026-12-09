@@ -567,6 +567,7 @@ const en: Locale = {
     splitBottom: "Split Bottom",
     emptyGroup: "Drag a tab here",
     changeIcon: "Change Icon",
+    autoExpandOnUpdate: "Auto-expand on panel update (collapses after 5s)",
     iconFollowAuto: "Follow automatic (current panel)",
     newTabLayout: "New Layout in Tab",
     emptyLayoutRight: "Empty layout → (split right)",

@@ -566,6 +566,7 @@ const zh = {
     splitBottom: "向下分割",
     emptyGroup: "拖拽标签页到此处",
     changeIcon: "更换图标",
+    autoExpandOnUpdate: "面板更新时自动展开（5秒后收回）",
     iconFollowAuto: "跟随自动（当前面板）",
     newTabLayout: "在标签内新建布局",
     emptyLayoutRight: "空白布局 →（向右分割）",

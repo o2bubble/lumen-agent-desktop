@@ -204,6 +204,10 @@ export function addMessage(msg: ChatMessage) {
   if (msg.id && state.messages.some((m) => m.id === msg.id)) return;
   state = { ...state, messages: [...state.messages, msg] };
   windowBus.emit(Events.CHAT_STATE_CHANGED, { state: { ...state } }, { sticky: true });
+  // 通用「面板数据更新」信号 —— 布局系统的「更新时自动展开」靠它。
+  // 只在**真正新增一条消息**时发（上面 dedup 之后），流式增量走 updateLastAssistant，
+  // 不会反复触发、反复重置自动收回的计时。
+  windowBus.emit(Events.PANEL_UPDATED, { panelId: "chat-messages" });
 }
 
 /** Replace the entire message list in one emit — for bulk loads (session restore). */

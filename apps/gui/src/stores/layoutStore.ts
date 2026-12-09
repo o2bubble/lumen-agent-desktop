@@ -142,6 +142,7 @@ function serializeNode(node: LayoutNode): any {
     ...(node.visibility ? { visibility: node.visibility } : {}),
     ...(node.alwaysShowTabBar === true ? { alwaysShowTabBar: true } : {}),
     ...(node.hoverExpand === true ? { hoverExpand: true } : {}),
+    ...(node.autoExpandOnUpdate === true ? { autoExpandOnUpdate: true } : {}),
   };
 }
 
@@ -426,6 +427,7 @@ function deserializeNode(data: any): LayoutNode {
     // 只认严格的 true —— 旧数据没有该字段，垃圾值不该改变默认的省空间行为
     ...(data.alwaysShowTabBar === true ? { alwaysShowTabBar: true as const } : {}),
     ...(data.hoverExpand === true ? { hoverExpand: true as const } : {}),
+    ...(data.autoExpandOnUpdate === true ? { autoExpandOnUpdate: true as const } : {}),
   };
 }
 
@@ -1717,6 +1719,77 @@ export function setGroupHoverExpand(groupId: string, on: boolean) {
   }));
 }
 
+/** 切换「面板更新时自动展开」。false 时把字段删掉（与从未设过等价）。 */
+export function setGroupAutoExpandOnUpdate(groupId: string, on: boolean) {
+  setTree(mapGroup(tree, groupId, (g) => {
+    const { autoExpandOnUpdate: _drop, ...rest } = g;
+    void _drop;
+    return on ? { ...rest, autoExpandOnUpdate: true } : rest;
+  }));
+}
+
+/** 自动收回的延时（用户要求 5 秒）。 */
+export const AUTO_COLLAPSE_DELAY_MS = 5000;
+
+const autoCollapseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** 取消某个组待执行的自动收回（用户手动操作 / 重新触发时调用）。 */
+export function cancelAutoCollapse(groupId: string) {
+  const t = autoCollapseTimers.get(groupId);
+  if (t !== undefined) {
+    clearTimeout(t);
+    autoCollapseTimers.delete(groupId);
+  }
+}
+
+/**
+ * 面板数据更新时的处理入口 —— 由 `Events.PANEL_UPDATED` 驱动。
+ *
+ * 语义（用户要求）：找到承载该面板的组 → 若它开了「更新时自动展开」且**正折叠着**
+ * → 展开并激活该标签 → 5 秒后自动收回。
+ *
+ * 返回是否真的处理了（供测试与调试）。
+ *
+ * 两个刻意的边界：
+ *  - **已展开的组不处理**：数据更新不该强行把用户切到别的标签。
+ *  - 收回前若用户手动折叠/展开过，`cancelAutoCollapse` 会取消（见 toggleGroupCollapse）。
+ */
+export function handlePanelDataUpdate(panelId: string): boolean {
+  const located = locateTabInTree(tree, panelId);
+  if (!located) return false;
+  const group = findGroup(tree, located.groupId);
+  if (!group || group.autoExpandOnUpdate !== true) return false;
+  if ((group.visibility || "expanded") !== "collapsed") return false;
+
+  // 展开 + 激活（与「点图标展开」同一语义）
+  ensureGroupVisible(group.id);
+  setActiveTab(group.id, located.tabId);
+
+  cancelAutoCollapse(group.id);
+  autoCollapseTimers.set(group.id, setTimeout(() => {
+    autoCollapseTimers.delete(group.id);
+    // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
+    const g = findGroup(tree, group.id);
+    if (g && (g.visibility || "expanded") === "expanded") {
+      setGroupCollapsed(group.id);
+    }
+  }, AUTO_COLLAPSE_DELAY_MS));
+  return true;
+}
+
+/** 强制把组收成折叠态（含包装列连带，规则与 toggleGroupCollapse 一致）。 */
+export function setGroupCollapsed(groupId: string) {
+  const group = findGroup(tree, groupId);
+  if (!group) return;
+  applyVisibility(groupId, "collapsed");
+  const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
+  const wrapper = isActivityStyle ? findCollapsibleWrapper(tree, groupId) : null;
+  if (wrapper) {
+    setNodeVisibility(wrapper, "collapsed");
+    windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  }
+}
+
 /** 切换「单标签也显示标签栏」。false 时把字段删掉（与从未设过等价）。 */
 export function setGroupAlwaysShowTabBar(groupId: string, on: boolean) {
   setTree(mapGroup(tree, groupId, (g) => {
@@ -2570,6 +2643,8 @@ export function findCollapsibleWrapper(root: LayoutNode, groupId: string): strin
 export function toggleGroupCollapse(groupId: string) {
   const group = findGroup(tree, groupId);
   if (!group) return;
+  // 用户手动折叠/展开 → 取消「更新时自动展开」待执行的收回，尊重用户操作
+  cancelAutoCollapse(groupId);
   const cur: Visibility = group.visibility || "expanded";
   const next: Visibility = cur === "collapsed" ? "expanded" : "collapsed";
   applyVisibility(groupId, next);

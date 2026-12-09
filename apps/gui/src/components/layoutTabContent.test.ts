@@ -7,12 +7,12 @@
 // 内部布局的组/面板确实渲染、非活动时藏在 display:none 后面、单面板标签不额外挂载。
 // 滚动保持需要真 DOM，只在 dev 真机验证。
 
-import { describe, it, expect, beforeEach, beforeAll } from "vitest";
+import { describe, it, expect, beforeEach, beforeAll, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollapsedView } from "./LayoutRenderer";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollapsedView, buildTabMenu } from "./LayoutRenderer";
 import { collectIconChoices, canOverrideIcon } from "./iconChoices";
-import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setGroupHoverExpand, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setGroupHoverExpand, setTabIconOverride, handlePanelDataUpdate, cancelAutoCollapse, setGroupAutoExpandOnUpdate, AUTO_COLLAPSE_DELAY_MS, hideGroup, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -976,5 +976,116 @@ describe("hoverExpand —— 折叠组悬停展开", () => {
     };
     const back = deserializeLayout(bad);
     expect("hoverExpand" in (back.tree as any)).toBe(false);
+  });
+});
+
+describe("autoExpandOnUpdate —— 面板更新时自动展开、5 秒后收回", () => {
+  const mkCollapsed = (extra: Record<string, unknown> = {}): TabGroup => ({
+    type: "group", id: "ag", visibility: "collapsed", activeTabId: "a1", ...extra,
+    tabs: [tab("sk-a", "a1"), tab("sk-b", "a2")],
+  });
+  const wrap = (grp: TabGroup): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+       children: [grp, { type: "group", id: "sib", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
+
+  it("开启 + 折叠：更新时展开并激活该标签，返回 true", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    const g = findGroup(getTree(), "ag")!;
+    expect(g.visibility ?? "expanded").toBe("expanded");
+    expect(g.activeTabId).toBe("a2");   // sk-b 对应的标签
+    cancelAutoCollapse("ag");
+  });
+
+  it("未开启：不处理", () => {
+    setTree(wrap(mkCollapsed()));
+    expect(handlePanelDataUpdate("sk-b")).toBe(false);
+    expect(findGroup(getTree(), "ag")!.visibility).toBe("collapsed");
+  });
+
+  it("已展开：不处理（不该强行把用户切到别的标签）", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true, visibility: "expanded" })));
+    expect(handlePanelDataUpdate("sk-b")).toBe(false);
+  });
+
+  it("树里没有该面板：不处理", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+    expect(handlePanelDataUpdate("no-such-panel")).toBe(false);
+  });
+
+  it("5 秒后自动收回（假计时器）", async () => {
+    vi.useFakeTimers();
+    try {
+      setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+      handlePanelDataUpdate("sk-b");
+      expect(findGroup(getTree(), "ag")!.visibility ?? "expanded").toBe("expanded");
+
+      vi.advanceTimersByTime(AUTO_COLLAPSE_DELAY_MS - 1);
+      expect(findGroup(getTree(), "ag")!.visibility ?? "expanded").toBe("expanded");
+
+      vi.advanceTimersByTime(1);
+      expect(findGroup(getTree(), "ag")!.visibility).toBe("collapsed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("用户手动折叠/展开会取消待执行的自动收回", () => {
+    vi.useFakeTimers();
+    try {
+      setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+      handlePanelDataUpdate("sk-b");
+      // 用户自己收起（此时是展开态 → toggle 变折叠）
+      toggleGroupCollapse("ag");
+      expect(findGroup(getTree(), "ag")!.visibility).toBe("collapsed");
+
+      // 再手动展开，计时器已取消 → 5 秒后不该被强制收起
+      toggleGroupCollapse("ag");
+      vi.advanceTimersByTime(AUTO_COLLAPSE_DELAY_MS);
+      expect(findGroup(getTree(), "ag")!.visibility ?? "expanded").toBe("expanded");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("期间用户把组**隐藏**了：5 秒后不得把它变回折叠条（那会让隐藏的面板重新出现）", () => {
+    vi.useFakeTimers();
+    try {
+      setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+      handlePanelDataUpdate("sk-b");
+      expect(findGroup(getTree(), "ag")!.visibility ?? "expanded").toBe("expanded");
+
+      hideGroup("ag");   // 用户彻底隐藏该组（不是折叠）
+      expect(findGroup(getTree(), "ag")!.visibility).toBe("hidden");
+
+      vi.advanceTimersByTime(AUTO_COLLAPSE_DELAY_MS);
+      // 保持 hidden —— 定时器只在「仍然展开着」时才收起
+      expect(findGroup(getTree(), "ag")!.visibility).toBe("hidden");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("持久化：往返保留；关闭时删字段", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].autoExpandOnUpdate).toBe(true);
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].autoExpandOnUpdate).toBe(true);
+
+    setGroupAutoExpandOnUpdate("ag", false);
+    expect("autoExpandOnUpdate" in findGroup(getTree(), "ag")!).toBe(false);
+  });
+
+  it("标签右键菜单里有该开关，开启后带 ✓", () => {
+    setTree(wrap(mkCollapsed()));
+    const before = buildTabMenu("ag", findGroup(getTree(), "ag")!.tabs[0]);
+    const item = before.find((i) => (i.label ?? "").includes("面板更新时自动展开"))!;
+    expect(item).toBeDefined();
+    expect(item.label!.startsWith("  ")).toBe(true);
+
+    item.action?.();
+    const after = buildTabMenu("ag", findGroup(getTree(), "ag")!.tabs[0]);
+    expect(after.find((i) => (i.label ?? "").includes("面板更新时自动展开"))!.label!.startsWith("✓ ")).toBe(true);
   });
 });

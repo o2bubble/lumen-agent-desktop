@@ -64,6 +64,14 @@ export interface TabGroup {
   /** 可见状态: expanded=完整, collapsed=仅图标栏(activity), hidden=隐藏 */
   visibility?: Visibility;
   /**
+   * 面板数据更新时**自动展开这一组并激活对应标签**，5 秒后收回。
+   *
+   * 只对支持发送「面板更新」信号的面板有效（见 `Events.PANEL_UPDATED`）——
+   * 比如聊天消息面板在新消息到达时会发。
+   * 用户手动操作（折叠/展开）会取消这次自动收回。
+   */
+  autoExpandOnUpdate?: boolean;
+  /**
    * 鼠标悬停在**折叠条**上时自动临时展开，移开收回。
    *
    * 让「收了但不放心」的组也能随手瞄一眼 —— 与贴边浮窗的悬停展开同一思路。

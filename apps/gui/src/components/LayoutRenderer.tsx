@@ -6,9 +6,9 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
-import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
+import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
 import type { TabInstance } from "../types/layout";
 import { iconFor } from "../utils/icons";
@@ -660,6 +660,9 @@ type DropTarget =
   | { kind: "root-edge"; side: "left" | "right" | "top" | "bottom" }
   | { kind: "group"; groupId: string; zone: ZoneType; targetTabId?: string; reorderBeforeTabId?: string; isReorder?: boolean; compoundBar?: boolean }
   | null;
+
+/** 折叠条悬停展开的延时 —— 防抖动（鼠标划过不该触发展开）。 */
+export const HOVER_EXPAND_DELAY_MS = 300;
 
 const lastMousePos = { x: 0, y: 0 };
 let currentTarget: DropTarget = null;
@@ -1326,6 +1329,11 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
    * 默认已改成「自己的面板」，这里给到显式选择：自身 / 跟随活动内层 / 指定某个内层。
    */
   const titleSourceCandidates = tab.layout ? listTitleSourceCandidates(tab) : [];
+
+  // 「面板更新时自动展开」—— 组级开关，但入口放标签菜单里（用户要求）：
+  // 它只对**支持发送 PANEL_UPDATED 的面板**有效，放在标签上能顺带说明「这是哪个面板」。
+  const autoExpandOnUpdate = group?.autoExpandOnUpdate === true;
+  const canAutoExpand = findParentSplit(getTree(), groupId) !== null;
   const primaryPanelItems: ContextMenuItem[] = titleSourceCandidates.length > 1
     ? [{
         label: t("layout.primaryPanel"),
@@ -1341,6 +1349,13 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   return [
     ...layoutMenuItems,
     ...primaryPanelItems,
+    // switch：✓ 表示已开启（固定文案 + 勾选，与胶囊菜单同一套约定）
+    ...(canAutoExpand
+      ? [{
+          label: (autoExpandOnUpdate ? "✓ " : "  ") + t("layout.autoExpandOnUpdate"),
+          action: () => setGroupAutoExpandOnUpdate(groupId, !autoExpandOnUpdate),
+        }]
+      : []),
     ...floatInsideItem,
     // 更换图标 —— **只对图标是自动推导的标签出现**（带内部布局 / 复合子面板）。
     // 单面板标签的图标来自面板定义本身，改它没有意义（用户反馈）。
@@ -1878,6 +1893,27 @@ function TabGroupView({ node, probe, scope }: {
    * 移开鼠标立即收回；关闭该选项时不监听。
    */
   const [hoverOpen, setHoverOpen] = useState(false);
+  /**
+   * 悬停展开要**延时 300ms** 再触发 —— 鼠标划过、抖动、来回移动都会命中
+   * onMouseEnter，立即展开会让布局神经质地闪。
+   * 收回则是立即的（留着也有害：鼠标已经离开，拖着不收起反而挡视线）。
+   */
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
+  }, []);
+  const onHoverEnter = useCallback(() => {
+    cancelHoverTimer();
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoverOpen(true);
+    }, HOVER_EXPAND_DELAY_MS);
+  }, [cancelHoverTimer]);
+  const onHoverLeave = useCallback(() => {
+    cancelHoverTimer();
+    setHoverOpen(false);
+  }, [cancelHoverTimer]);
+  useEffect(() => cancelHoverTimer, [cancelHoverTimer]);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
 
   /**
@@ -2041,7 +2077,7 @@ function TabGroupView({ node, probe, scope }: {
         {...(collapsed ? { "data-collapsed-strip": stripHorizontal ? "horizontal" : "vertical" } : {})}
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
         {...(hoverExpandable && collapsed
-          ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+          ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
           : {})}
         style={{
           display: "flex",
@@ -2172,7 +2208,7 @@ function TabGroupView({ node, probe, scope }: {
         data-collapsed-strip="horizontal"
         className="lm-block"
         {...(hoverExpandable
-          ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+          ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
           : {})}
         style={{
           ...GROUP_DEFAULT,
@@ -2259,7 +2295,7 @@ function TabGroupView({ node, probe, scope }: {
       // 悬停展开后渲染的是**这棵**树 —— 折叠容器已被卸载，它的 onMouseLeave
       // 不会再触发。所以展开态也必须挂同一对监听，否则移开鼠标永远收不回去。
       {...(hoverExpandable
-        ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+        ? { onMouseEnter: onHoverEnter, onMouseLeave: onHoverLeave }
         : {})}
       style={{
         ...GROUP_DEFAULT,
@@ -2455,6 +2491,15 @@ export default function LayoutRenderer({ __tabLayoutProbe }: {
   // 边界拖放后的目标组高亮
   useEffect(() => subscribeFlash(() => setVersion((v) => v + 1)), []);
   useEventHandler<PanelRegistryChangedPayload>(Events.PANEL_REGISTRY_CHANGED, () => setVersion((v) => v + 1));
+  /**
+   * 面板数据更新 → 「更新时自动展开」。
+   *
+   * 订阅放在渲染树里（唯一的常驻组件），业务侧只发 `Events.PANEL_UPDATED`，
+   * 不需要知道布局系统的存在。
+   */
+  useEventHandler<PanelUpdatedPayload>(Events.PANEL_UPDATED, (data) => {
+    handlePanelDataUpdate(data.panelId);
+  });
 
   useEffect(() => {
     const u3 = subscribeDragState(() => setVersion((v) => v + 1));

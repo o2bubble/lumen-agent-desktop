@@ -35,6 +35,15 @@ export const Events = {
   PLAN_UPDATED: "plan.updated",
   PLAN_HISTORY_CHANGED: "plan.historyChanged",
 
+  /**
+   * 通用「面板数据更新」信号。
+   *
+   * 由**面板自己**在数据变化时发出 —— 布局系统的「更新时自动展开」靠它触发。
+   * 刻意做成通用事件而不是逐个面板定义：任何面板（含插件面板）都能参与，
+   * 布局侧只需要一个面板 id。
+   */
+  PANEL_UPDATED: "panel.updated",
+
   // Layout
   LAYOUT_TREE_CHANGED: "layout.treeChanged",
   LAYOUT_FLOATING_CHANGED: "layout.floatingChanged",
@@ -131,6 +140,12 @@ export interface PlanUpdatedPayload {
 
 export interface PlanHistoryChangedPayload {
   records: import("../stores/planHistoryStore").PlanRecord[];
+}
+
+/** 面板数据更新（见 Events.PANEL_UPDATED）。 */
+export interface PanelUpdatedPayload {
+  /** 发生更新的面板 id（与 TabInstance.panelId 对应） */
+  panelId: string;
 }
 
 export interface ChatStateChangedPayload {
