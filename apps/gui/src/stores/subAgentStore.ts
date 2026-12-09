@@ -51,6 +51,8 @@ export function getSubAgentState(): SubAgentState {
 export function clearSubAgents() {
   state = { agents: [], expandedAgentId: null, transcripts: {} };
   windowBus.emit(Events.SUB_AGENTS_CHANGED, { state });
+  // 通用「面板数据更新」信号（供布局组的「更新时自动展开」）
+  windowBus.emit(Events.PANEL_UPDATED, { panelId: "subagents" });
 }
 
 /** Test hook — identical to clearSubAgents(). */
@@ -58,6 +60,9 @@ export const _reset = clearSubAgents;
 
 function notify() {
   windowBus.emit(Events.SUB_AGENTS_CHANGED, { state: { ...state } });
+  // 与 SUB_AGENTS_CHANGED 同步发通用信号。流式期间重复发是无害的：
+  // 布局侧只在组**折叠着**时才动手（已展开的直接忽略）。
+  windowBus.emit(Events.PANEL_UPDATED, { panelId: "subagents" });
 }
 
 export function upsertSubAgent(agent: SubAgentInfo) {

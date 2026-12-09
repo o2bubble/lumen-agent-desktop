@@ -46,11 +46,16 @@ export function updatePlan(newTasks: PlanTask[]) {
 
   tasks = newTasks;
   windowBus.emit(Events.PLAN_UPDATED, { tasks }, { sticky: true });
+  // 通用「面板数据更新」信号 —— 布局组的「更新时自动展开」靠它触发。
+  // 面板 id 与 panelDefs 里注册的一致（"plan"）。
+  windowBus.emit(Events.PANEL_UPDATED, { panelId: "plan" });
 }
 
 export function clearPlan() {
   tasks = [];
   windowBus.emit(Events.PLAN_UPDATED, { tasks: [] }, { sticky: true });
+  // 清空也算「更新」—— 用户可能正折叠着等它变
+  windowBus.emit(Events.PANEL_UPDATED, { panelId: "plan" });
 }
 
 /** Test hook — identical to clearPlan(). */
