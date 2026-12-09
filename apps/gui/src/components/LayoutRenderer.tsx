@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1266,11 +1266,18 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
     : [
         {
           label: t("layout.newTabLayout"),
-          disabled: candidates.length === 0,
-          children: candidates.map((p) => ({
-            label: p.title,
-            action: () => createTabLayout(groupId, outerTabId, p.id),
-          })),
+          // 子菜单两段：面板候选 + 空白布局四向（用户要求能先建空块再拖面板进来）
+          children: [
+            ...candidates.map((p) => ({
+              label: p.title,
+              action: () => createTabLayout(groupId, outerTabId, p.id),
+            })),
+            ...(candidates.length > 0 ? [{ separator: true }] : []),
+            { label: t("layout.emptyLayoutRight"), action: () => createEmptyTabLayout(groupId, outerTabId, "right") },
+            { label: t("layout.emptyLayoutBottom"), action: () => createEmptyTabLayout(groupId, outerTabId, "bottom") },
+            { label: t("layout.emptyLayoutLeft"), action: () => createEmptyTabLayout(groupId, outerTabId, "left") },
+            { label: t("layout.emptyLayoutTop"), action: () => createEmptyTabLayout(groupId, outerTabId, "top") },
+          ],
         },
         ...(tab.layout
           ? [{ label: t("layout.dissolveTabLayout"), action: () => dissolveTabLayout(groupId, outerTabId) }]

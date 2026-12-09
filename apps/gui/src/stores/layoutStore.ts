@@ -2066,6 +2066,56 @@ export function createTabLayout(groupId: string, tabId: string, panelId: string)
   return true;
 }
 
+/**
+ * 给标签建一块**空的**内部布局，朝指定方向分割。
+ *
+ * 与 `createTabLayout(…, panelId)` 的区别：那个把「另一个面板」放进去，
+ * 这个留一个空组 —— 用户随后可以把任意面板拖进来（或从侧栏拖）。
+ * 方向语义与胶囊的四向分割一致（用户截图对照）。
+ *
+ * 原标签自己占一侧（保持原面板可见），空组占另一侧。
+ */
+export function createEmptyTabLayout(
+  groupId: string,
+  tabId: string,
+  side: "left" | "right" | "top" | "bottom",
+): boolean {
+  const ref = findOuterTabRef(groupId, tabId);
+  if (!ref) return false;
+  if (ref.children?.length) return false;   // 复合标签与内部布局互斥
+  if (ref.layout) return false;             // 已有内部布局：不重建（与 createTabLayout 一致）
+
+  const original = { ...ref };
+  const emptyGroup: TabGroup = {
+    type: "group",
+    id: `group-${crypto.randomUUID()}`,
+    tabs: [],
+    activeTabId: null,
+  };
+  const originalGroup: TabGroup = {
+    type: "group",
+    id: `group-${crypto.randomUUID()}`,
+    tabs: [original],
+    activeTabId: original.id,
+  };
+  const horizontal = side === "left" || side === "right";
+  const prepend = side === "left" || side === "top";
+  const layout: SplitNode = {
+    type: "split",
+    id: `split-${crypto.randomUUID()}`,
+    direction: horizontal ? "horizontal" : "vertical",
+    children: prepend ? [emptyGroup, originalGroup] : [originalGroup, emptyGroup],
+    sizes: [50, 50],
+  };
+  setTree(
+    mapGroup(tree, groupId, (g) => ({
+      ...g,
+      tabs: g.tabs.map((t) => (t.id === original.id ? { ...t, layout } : t)),
+    }))
+  );
+  return true;
+}
+
 /** 内部布局当前活动的面板（用于解散时保留）。
  *  活动 = 每个组由 activeTabId 决定；跨组时取 split 里「最后一个非空子节点」的活动标签
  *  （创建时右侧是新面板，最贴近用户在看的那个）。 */

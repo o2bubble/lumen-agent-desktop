@@ -6,7 +6,7 @@ import { beforeEach, describe, it, expect } from "vitest";
 import { buildTabMenu, buildChipMoreMenu } from "./LayoutRenderer";
 import {
   resetLayout, setTree, findGroup, getTree,
-  createTabLayout, closeGroup, isTabInsideLayout,
+  createTabLayout, createEmptyTabLayout, closeGroup, isTabInsideLayout,
 } from "../stores/layoutStore";
 import { registerPanel, getPanel } from "../stores/panelRegistry";
 import type { TabGroup, TabInstance, SplitNode } from "../types/layout";
@@ -64,13 +64,16 @@ describe("buildTabMenu — 在标签内新建布局", () => {
     makeTree([tab("t-sessions", "sessions")]);
     const menu = buildTabMenu(GID, tabById("t-sessions"));
     const children = findItem(menu, "新建布局")!.children!;
-    expect(children.length).toBeGreaterThanOrEqual(2);
-    const chosen = children[children.length - 1];
+    // 子菜单现在分两段：面板候选 + 空白布局四向。候选取**分隔线之前**那段。
+    const sepIdx = children.findIndex((c) => c.separator);
+    const candidates = sepIdx >= 0 ? children.slice(0, sepIdx) : children;
+    expect(candidates.length).toBeGreaterThanOrEqual(2);
+    const chosen = candidates[candidates.length - 1];
     chosen.action!();
     const layout = findGroup(getTree(), GID)!.tabs[0].layout as SplitNode;
     const right = (layout.children[1] as TabGroup).tabs[0];
     expect(right.title).toBe(chosen.label);
-    expect(right.title).not.toBe(children[0].label);
+    expect(right.title).not.toBe(candidates[0].label);
   });
 
   it("复合标签（children）：不出现 / 禁用「新建布局」", () => {
@@ -265,5 +268,87 @@ describe("组级设置放胶囊、不放标签菜单", () => {
     const collapse = items.find((i) => (i.label ?? "").includes("折叠这一组"))!;
     collapse.action?.();
     expect(findGroup(getTree(), "cg2")!.visibility).toBe("collapsed");
+  });
+});
+
+// ── 「在标签内新建布局」：也能建**空白**的四向分割 ──
+//
+// 用户要求：「应该除了现在的面板的选项 还应该包含空白的布局哦」
+// 「可以朝四个方向建立空白布局 然后建立好后 就可以把其他的面板拖入进去了」
+
+describe("createEmptyTabLayout — 四向空白布局", () => {
+  const outer = (): void => {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+  };
+  const tabOf = () => findGroup(getTree(), GID)!.tabs.find((t) => t.id === "t1")!;
+
+  it("向右：horizontal，原标签在前、空组在后", () => {
+    outer();
+    expect(createEmptyTabLayout(GID, "t1", "right")).toBe(true);
+    const layout = tabOf().layout as any;
+    expect(layout.direction).toBe("horizontal");
+    expect(layout.children[0].tabs[0].id).toBe("t1");   // 原标签留在左
+    expect(layout.children[1].tabs).toHaveLength(0);    // 右边是空组
+  });
+
+  it("向左：horizontal，空组在前", () => {
+    outer();
+    createEmptyTabLayout(GID, "t1", "left");
+    const layout = tabOf().layout as any;
+    expect(layout.direction).toBe("horizontal");
+    expect(layout.children[0].tabs).toHaveLength(0);
+    expect(layout.children[1].tabs[0].id).toBe("t1");
+  });
+
+  it("向下：vertical，原标签在上", () => {
+    outer();
+    createEmptyTabLayout(GID, "t1", "bottom");
+    const layout = tabOf().layout as any;
+    expect(layout.direction).toBe("vertical");
+    expect(layout.children[0].tabs[0].id).toBe("t1");
+    expect(layout.children[1].tabs).toHaveLength(0);
+  });
+
+  it("向上：vertical，空组在上", () => {
+    outer();
+    createEmptyTabLayout(GID, "t1", "top");
+    const layout = tabOf().layout as any;
+    expect(layout.direction).toBe("vertical");
+    expect(layout.children[0].tabs).toHaveLength(0);
+    expect(layout.children[1].tabs[0].id).toBe("t1");
+  });
+
+  it("已有内部布局 → 拒绝（与 createTabLayout 一致，不重建）", () => {
+    outer();
+    createEmptyTabLayout(GID, "t1", "right");
+    expect(createEmptyTabLayout(GID, "t1", "left")).toBe(false);
+  });
+
+  it("复合标签 → 拒绝（与内部布局互斥）", () => {
+    makeTree([{ ...tab("t1", "sessions"), children: [tab("c1", "files")], activeChildId: "c1" }, tab("t2", "files")]);
+    expect(createEmptyTabLayout(GID, "t1", "right")).toBe(false);
+  });
+
+  it("菜单里有四个方向的空白项（且与面板候选之间有分隔线）", () => {
+    outer();
+    const item = findItem(buildTabMenu(GID, tabOf()), "在标签内新建布局");
+    expect(item).toBeDefined();
+    const kids = item!.children ?? [];
+    const labels = kids.filter((c) => !c.separator).map((c) => c.label ?? "");
+    expect(labels.some((l) => l.includes("空白布局 →"))).toBe(true);
+    expect(labels.some((l) => l.includes("空白布局 ↓"))).toBe(true);
+    expect(labels.some((l) => l.includes("空白布局 ←"))).toBe(true);
+    expect(labels.some((l) => l.includes("空白布局 ↑"))).toBe(true);
+    expect(kids.some((c) => c.separator)).toBe(true);
+  });
+
+  it("点「空白布局 →」真的建出空组（可随后拖面板进来）", () => {
+    outer();
+    const item = findItem(buildTabMenu(GID, tabOf()), "在标签内新建布局")!;
+    const right = (item.children ?? []).find((c) => (c.label ?? "").includes("空白布局 →"))!;
+    right.action?.();
+    const layout = findGroup(getTree(), GID)!.tabs.find((t) => t.id === "t1")!.layout as any;
+    expect(layout).toBeTruthy();
+    expect(layout.children.some((c: any) => c.tabs.length === 0)).toBe(true);
   });
 });
