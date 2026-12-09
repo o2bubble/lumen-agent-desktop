@@ -13,13 +13,25 @@ function pt(panelId: string): string {
   return getPanel(panelId)?.title || panelId;
 }
 
+/**
+ * 默认布局：三列 —— 左栏图标栏、中栏编辑器 + 底部输入/终端、右栏聊天。
+ *
+ * 2026-12-09 按用户实际工作区更新（原「左栏列表 + 中栏编辑器 + 右列聊天两件套」）：
+ *  · 左栏（activity）：会话/文件/工作进程/插件市场/快捷提示/技能；
+ *  · 中栏：上 = 超级桌面/编辑器/笔记，下 = 输入/终端（activity-bottom）；
+ *  · 右栏（activity-right）：消息/计划/子代理 —— 输入区已在中栏底部，不再单独
+ *    chat-input-group，因此 root 末列直接是 G.chatMessages（toggleRightPanel
+ *    对「没有 chat-split」的树已有兜底）。
+ *
+ * 比例用**浮点精确**的整数（round-trip 时 v/sum*100 不漂）：[19,51,30]、[65,35]。
+ * 别改成 72/28 这类会在 sanitizeSizes 里漂成 28.000000000000004 的值。
+ */
 function createDefaultTree(): LayoutNode {
   return {
     type: "split",
     id: "root",
     direction: "horizontal",
     children: [
-      // 左侧栏 — Sessions + Files + Settings
       {
         type: "group",
         id: G.sidebarLeft,
@@ -27,20 +39,18 @@ function createDefaultTree(): LayoutNode {
         tabs: [
           { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
           { id: "tab-files", panelId: "files", title: pt("files"), icon: "files" },
-          { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
-          { id: "tab-subagents", panelId: "subagents", title: pt("subagents"), icon: "subagents" },
-          { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
-          { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
           { id: "tab-workers", panelId: "workers", title: pt("workers"), icon: "workers" },
           { id: "tab-plugin-market", panelId: "plugin-market", title: pt("plugin-market"), icon: "package" },
+          { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
+          { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
         ],
         activeTabId: "tab-sessions",
       },
-      // 中间列 — Editor + Super Desktop + Terminal
       {
         type: "split",
         id: G.centerColumn,
         direction: "vertical",
+        sizes: [65, 35],
         children: [
           {
             type: "group",
@@ -53,33 +63,9 @@ function createDefaultTree(): LayoutNode {
             activeTabId: "tab-desktop",
           },
           {
-            // 空容器 + 尺寸 0：用户把下栏拖没了，留作可拖出的占位
             type: "group",
             id: G.bottomPanel,
             tabStyle: "activity-bottom",
-            tabs: [],
-            activeTabId: "",
-          },
-        ],
-        sizes: [100, 0],
-      },
-      // 右侧栏 — Chat（消息区 + 输入区，上下可拖拽）
-      {
-        type: "split",
-        id: G.chatSplit,
-        direction: "vertical",
-        children: [
-          {
-            type: "group",
-            id: G.chatMessages,
-            tabs: [
-              { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
-            ],
-            activeTabId: "tab-chat-msgs",
-          },
-          {
-            type: "group",
-            id: G.chatInput,
             tabs: [
               { id: "tab-chat-input", panelId: "chat-input", title: pt("chat-input"), icon: "input" },
               { id: "tab-terminal", panelId: "terminal", title: pt("terminal"), icon: "terminal" },
@@ -87,10 +73,20 @@ function createDefaultTree(): LayoutNode {
             activeTabId: "tab-chat-input",
           },
         ],
-        sizes: [65, 35],
+      },
+      {
+        type: "group",
+        id: G.chatMessages,
+        tabStyle: "activity-right",
+        tabs: [
+          { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
+          { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
+          { id: "tab-subagents", panelId: "subagents", title: pt("subagents"), icon: "subagents" },
+        ],
+        activeTabId: "tab-chat-msgs",
       },
     ],
-    sizes: [21, 48, 31],
+    sizes: [19, 51, 30],
   };
 }
 
@@ -181,9 +177,11 @@ function isEphemeral(panelId: string): boolean {
 export const LAYOUT_SCHEMA_VERSION = 2;
 
 export function serializeLayout(): object {
+  // 落盘前清掉「隐藏空组」——先剔 ephemeral（可能把组剔空），再清空壳
+  const pruned = pruneEmptyGroups(filterEphemeralTab(tree)) ?? createDefaultTree();
   return {
     version: LAYOUT_SCHEMA_VERSION,
-    tree: filterEphemeralTab(tree),
+    tree: pruned,
     floatingPanels: floatingPanels
       .filter((fp) => !fp.group.tabs.some((t) => isEphemeral(t.panelId)))
       .map(serializeFloating),
@@ -224,6 +222,53 @@ function filterEphemeralTabInstance(t: TabInstance): TabInstance {
   if (!t.layout) return t;
   const layout = filterEphemeralTab(t.layout);
   return layout === t.layout ? t : { ...t, layout };
+}
+
+/**
+ * 清掉「隐藏且没有标签」的组（以及因此变空的 split）。
+ *
+ * removeTab 在组里最后一个标签被移除时只是 `hideGroup`（组留在树里、size 归零）
+ * —— 拖拽/关面板反复之后会积累看不见的空壳。实际用户布局里曾有 6 个：
+ * 侧栏底部两个（quick-prompts-panel / plan-panel）、右列包装链里四个 UUID 组。
+ * 隐藏组既不渲染、也做不了拖放目标，纯属死重量；持久化与恢复各清一次。
+ *
+ * 清理范围刻意保守：
+ *  · 只清 **hidden** 的空组 —— 折叠(collapsed)的空组可能是用户正要拖入的容器；
+ *  · 不动 PINNED_GROUPS（系统锚点必须始终存在）；
+ *  · 有标签的 hidden 组照旧保留（那是用户隐藏的面板）；
+ *  · 清空的 split 递归移除，剩余子节点的 sizes 重新归一；
+ *  · 标签内部布局同样清理；内部布局根若整棵被清空，保留原样（不让标签失去 layout）。
+ */
+export function pruneEmptyGroups(node: LayoutNode): LayoutNode | null {
+  if (node.type === "group") {
+    if (node.tabs.length === 0 && (node.visibility || "expanded") === "hidden"
+      && !PINNED_GROUPS.has(node.id)) {
+      return null;
+    }
+    if (!node.tabs.some((t) => t.layout)) return node;
+    let changed = false;
+    const tabs = node.tabs.map((t) => {
+      if (!t.layout) return t;
+      const pruned = pruneEmptyGroups(t.layout);
+      if (pruned === null || pruned === t.layout) return t;
+      changed = true;
+      return { ...t, layout: pruned };
+    });
+    return changed ? { ...node, tabs } : node;
+  }
+  let changed = false;
+  const children: LayoutNode[] = [];
+  const sizes: number[] = [];
+  node.children.forEach((c, i) => {
+    const pruned = pruneEmptyGroups(c);
+    if (pruned === null) { changed = true; return; }
+    if (pruned !== c) changed = true;
+    children.push(pruned);
+    sizes.push(node.sizes[i] ?? 0);
+  });
+  if (children.length === 0) return null;
+  if (!changed) return node;
+  return { ...node, children, sizes: sanitizeSizes(sizes, children.length) };
 }
 
 // ── 布局持久化格式的版本与迁移链 ──
@@ -602,7 +647,10 @@ export function restoreLayout(data: any) {
   const restored = deserializeLayout(data);
   // 对账历史数据：旧版本持久化丢过包装列的 collapsed（见 normalizeActivityWrappers），
   // 恢复出来的「展开列 + 折叠活动栏组」必须当 corrective 修掉，否则左侧一片空白。
-  tree = normalizeActivityWrappers(refreshTitles(restored.tree));
+  // 同时清掉历史遗留的「隐藏空组」空壳（见 pruneEmptyGroups）。
+  tree = normalizeActivityWrappers(
+    refreshTitles(pruneEmptyGroups(restored.tree) ?? createDefaultTree()),
+  );
   floatingPanels = restored.floatingPanels.map((fp) => ({
     ...fp,
     group: refreshTitles(fp.group) as TabGroup,
@@ -1313,13 +1361,17 @@ export function activatePanel(panelId: string): boolean {
 const DEFAULT_PANEL_GROUPS: Record<string, string> = {
   sessions: G.sidebarLeft,
   files: G.sidebarLeft,
-  plan: G.sidebarLeft,
-  subagents: G.sidebarLeft,
+  // 2026-12-09 三列默认布局：计划/子代理跟随聊天区（右栏 tab 条里）。
+  // 关掉再打开不应跑到侧边栏 —— 与默认布局的摆放保持一致。
+  plan: G.chatMessages,
+  subagents: G.chatMessages,
   workers: G.sidebarLeft,
   editor: G.editorArea,
   terminal: G.bottomPanel,
   "chat-messages": G.chatMessages,
-  "chat-input": G.chatInput,
+  // 2026-12-09 三列默认布局：输入区在底部面板（没有独立 chat-input-group）。
+  // 否则关掉输入区再打开会因目标组不存在而落到第一个组（侧边栏），位置很怪。
+  "chat-input": G.bottomPanel,
   settings: G.sidebarLeft,
   "quick-prompts": G.sidebarLeft,
   "plugin-market-detail": G.editorArea,
@@ -1700,6 +1752,40 @@ function redistributeSizes(groupId: string, toZero: boolean) {
 }
 
 /**
+ * 把 group → 根路径上**每一层**拿 0 尺寸的槽位补成正数。
+ *
+ * `redistributeSizes` 只修**直接父级** —— 组嵌套在包装列里、那个列本身在
+ * 更上层拿到 0（比如把整个右列收成了 0 宽），组自己拿到了 25% 也照样看不见
+ * （用户实测：把「消息」拖到右边界，Toast 说已移动，界面上什么都没有）。
+ * 逐层从最大的兄弟那里取 25，每次归一化回 100。
+ */
+function ensurePositiveSizesAlongPath(nodeId: string) {
+  let cursor: string = nodeId;
+  for (;;) {
+    const p = findParentSplit(tree, cursor);
+    if (!p) break;
+    if (p.split.sizes[p.index] <= 0 && p.split.children.length > 1) {
+      const sizes = [...p.split.sizes];
+      let takeFrom = -1;
+      let maxSize = 0;
+      sizes.forEach((s, i) => {
+        if (i !== p.index && s > maxSize) { maxSize = s; takeFrom = i; }
+      });
+      if (takeFrom >= 0 && maxSize > 0) {
+        const give = Math.min(25, maxSize / 2);
+        sizes[takeFrom] = maxSize - give;
+        sizes[p.index] = give;
+        const total = sizes.reduce((a, b) => a + b, 0);
+        const normalized = total > 0 ? sizes.map((v) => (v / total) * 100) : sizes;
+        tree = mapTree(tree, (node) =>
+          node.type === "split" && node.id === p.split.id ? { ...node, sizes: [...normalized] } : node);
+      }
+    }
+    cursor = p.split.id;
+  }
+}
+
+/**
  * 把 group → 根路径上**所有折叠的祖先 split** 还原成展开。
  *
  * 不能只用 findCollapsibleWrapper（它只认「挂在水平父级下的顶层列」）：
@@ -1723,7 +1809,9 @@ export function ensureGroupVisible(groupId: string, defaultSize: number = 25) {
   // 包装列(内部切割产生)若折叠着, 面板"打开了"仍看不见(整列是图标条)——
   // 逐层展开路径上所有折叠的祖先 split，与 toggleGroupCollapse 的连带收起对称。
   expandCollapsedAncestors(groupId);
-  redistributeSizes(groupId, false);
+  // 逐层修尺寸：从组自身槽位到最外层，任何为 0 的一层都会让面板不可见
+  //（组被 hideGroup 过、或外层列早先被收成 0 宽——见 ensurePositiveSizesAlongPath）
+  ensurePositiveSizesAlongPath(groupId);
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
 }
 
@@ -2035,6 +2123,11 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     // 展开 + 激活（与「点图标展开」同一语义）
     ensureGroupVisible(group.id);
     setActiveTab(group.id, located.tabId);
+
+    // 简单提示「数据有变动，预览 5 秒」—— success 级才会进 Toast（info 只进历史）；
+    // 3 秒自动消失，正好引导用户在这段窗口里看预览。
+    const title = group.tabs.find((t) => t.id === located.tabId)?.title ?? group.id;
+    addStatusMessage(t("layout.autoExpandedForUpdate", { panel: title }), "success");
 
     cancelAutoCollapse(group.id);
     autoCollapseTimers.set(group.id, setTimeout(() => {
@@ -3049,54 +3142,98 @@ export interface LayoutPreset {
   build: () => LayoutNode;
 }
 
-/** 以聊天为主：右栏清空，聊天两件套放中间，技能放左侧栏切分后的下部分 */
+/**
+ * 纯聊天：左栏收成图标条（悬停展开），聊天消息占中央，输入区在中央底部。
+ *
+ * 镜像 2026-12-09 的工作区布局：
+ *  · 左侧整列持久折叠（sidebar-left: collapsed + hoverExpand）→ 只剩 48px 图标条；
+ *  · 聊天消息放在 `editor-area` 的一个标签里，标签自带内部布局：
+ *    上部消息、下部一个组（计划/子代理/快捷提示）—— 该组 collapsed + hoverExpand +
+ *    autoExpandOnUpdate，平时收成条、更新时自动展开 5 秒；
+ *  · 输入区（activity-bottom）展开在中央列底部。
+ */
 function buildChatLayout(): LayoutNode {
   return {
     type: "split",
     id: "root",
     direction: "horizontal",
+    sizes: [27, 73],
     children: [
       {
+        // 整列收起：只剩侧边图标条，悬停可临时展开
         type: "split",
         id: "sidebar-column",
         direction: "vertical",
+        visibility: "collapsed",
+        sizes: [100],
         children: [
           {
             type: "group",
             id: G.sidebarLeft,
             tabStyle: "activity",
+            visibility: "collapsed",
+            hoverExpand: true,
             tabs: [
               { id: "tab-sessions", panelId: "sessions", title: pt("sessions"), icon: "sessions" },
               { id: "tab-files", panelId: "files", title: pt("files"), icon: "files" },
-              { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
-              { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
               { id: "tab-plugin-market", panelId: "plugin-market", title: pt("plugin-market"), icon: "package" },
+              { id: "tab-workers", panelId: "workers", title: pt("workers"), icon: "workers" },
+              { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
             ],
             activeTabId: "tab-sessions",
           },
-          {
-            type: "group",
-            id: "skills-panel",
-            tabs: [
-              { id: "tab-skills", panelId: "skills", title: pt("skills"), icon: "skills" },
-            ],
-            activeTabId: "tab-skills",
-          },
         ],
-        sizes: [62, 38],
       },
       {
         type: "split",
         id: G.centerColumn,
         direction: "vertical",
+        // 72/28 会漂成 28.000000000000004（见 chat-inner 的注释）→ 用 70/30
+        sizes: [70, 30],
         children: [
           {
             type: "group",
-            id: "chat-center-group",
+            id: G.editorArea,
             tabs: [
-              { id: "tab-chat-msgs", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
-              { id: "tab-editor", panelId: "editor", title: pt("editor"), icon: "editor" },
+              {
+                id: "tab-chat-msgs",
+                panelId: "chat-messages",
+                title: pt("chat-messages"),
+                icon: "messages",
+                // 聊天标签自带内部布局：上部消息 + 下部（折叠的计划/子代理/快捷提示）
+                layout: {
+                  type: "split",
+                  id: "chat-inner",
+                  direction: "vertical",
+                  // 72/28 在 IEEE 下 72/100*100 会漂出 28.000000000000004，round-trip 判定不等 —— 用 70/30
+                  sizes: [70, 30],
+                  children: [
+                    {
+                      type: "group",
+                      id: "chat-inner-main",
+                      tabs: [
+                        { id: "tab-chat-msgs-inner", panelId: "chat-messages", title: pt("chat-messages"), icon: "messages" },
+                      ],
+                      activeTabId: "tab-chat-msgs-inner",
+                    },
+                    {
+                      type: "group",
+                      id: "chat-inner-bottom",
+                      visibility: "collapsed",
+                      hoverExpand: true,
+                      autoExpandOnUpdate: true,
+                      tabs: [
+                        { id: "tab-quick-prompts", panelId: "quick-prompts", title: pt("quick-prompts"), icon: "quickPrompts" },
+                        { id: "tab-plan", panelId: "plan", title: pt("plan"), icon: "plan" },
+                        { id: "tab-subagents", panelId: "subagents", title: pt("subagents"), icon: "subagents" },
+                      ],
+                      activeTabId: "tab-quick-prompts",
+                    },
+                  ],
+                },
+              },
               { id: "tab-desktop", panelId: "super-desktop", title: pt("super-desktop"), icon: "superDesktop" },
+              { id: "tab-editor", panelId: "editor", title: pt("editor"), icon: "editor" },
               { id: "tab-notes", panelId: "notes", title: pt("notes"), icon: "notes" },
             ],
             activeTabId: "tab-chat-msgs",
@@ -3111,10 +3248,8 @@ function buildChatLayout(): LayoutNode {
             activeTabId: "tab-chat-input",
           },
         ],
-        sizes: [78, 22],
       },
     ],
-    sizes: [22, 78],
   };
 }
 

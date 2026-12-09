@@ -32,7 +32,7 @@ import { buildPluginShortcutEntries } from "./services/shortcuts";
 import { startGlobalShortcuts } from "./services/globalShortcutService";
 import { startOverlayUplinkListener } from "./services/pluginPanelBridge";
 import { Commands } from "./services/commands";
-import { toggleGroupHidden, restoreLayout, serializeLayout, getSkipSave, refreshAllTitles, activatePanel } from "./stores/layoutStore";
+import { toggleGroupHidden, toggleRightPanel, restoreLayout, serializeLayout, getSkipSave, refreshAllTitles, activatePanel } from "./stores/layoutStore";
 import { LAYOUT_GROUP_IDS } from "./stores/layoutAnchors";
 import { openSettingsFloat, openHelpFloat, openDiagnosticsFloat } from "./components/Toolbar";
 import { useEventHandler } from "./services/useService";
@@ -685,7 +685,8 @@ export default function App() {
     const unregs: (() => void)[] = [];
 
     unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_LEFT, () => toggleGroupHidden(LAYOUT_GROUP_IDS.sidebarLeft)));
-    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_RIGHT, () => toggleGroupHidden(LAYOUT_GROUP_IDS.chatSplit)));
+    // 走 toggleRightPanel：树里没有 chat-split（新默认布局 / 用户自定义）时兜底到 chat-messages-group
+    unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_RIGHT, () => toggleRightPanel()));
     unregs.push(commandRegistry.register(Commands.LAYOUT_TOGGLE_BOTTOM, () => toggleGroupHidden(LAYOUT_GROUP_IDS.bottomPanel)));
     unregs.push(commandRegistry.register(Commands.SETTINGS_OPEN, () => openSettingsFloat()));
     unregs.push(commandRegistry.register(Commands.BACKEND_RESTART, () => BackendService.restart()));

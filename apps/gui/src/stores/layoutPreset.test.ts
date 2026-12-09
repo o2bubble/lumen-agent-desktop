@@ -2,7 +2,14 @@
 // 预设替代旧的「恢复默认布局」：从预设里选一套面板排布（默认/聊天为主/信息密度最高）。
 
 import { beforeEach, describe, it, expect } from "vitest";
-import { resetLayout, LAYOUT_PRESETS, applyLayoutPreset, getLayoutPreset, serializeLayout, deserializeLayout, getTree } from "./layoutStore";
+import { resetLayout, LAYOUT_PRESETS, applyLayoutPreset, getLayoutPreset, serializeLayout, deserializeLayout, getTree, findGroup, togglePanelInTree, toggleRightPanel } from "./layoutStore";
+import { registerPanel } from "./panelRegistry";
+
+// togglePanelInTree 以 registry 里存在该面板为前提
+registerPanel({
+  id: "chat-input", title: "输入", icon: "input", defaultView: "main",
+  views: [{ id: "main", title: "输入", render: () => null }],
+});
 
 beforeEach(() => {
   resetLayout();
@@ -30,18 +37,98 @@ describe("layout presets", () => {
     }
   });
 
-  it("chat preset: messages+editor centered, input at bottom, files in left, no right chat-split", () => {
-    applyLayoutPreset("chat");
+  it("default preset（2026-12-09 三列）：左栏图标栏 + 中栏编辑器/底部输入 + 右栏聊天组", () => {
+    applyLayoutPreset("default");
+    const root = getTree() as any;
+    expect(root.children).toHaveLength(3);
+    expect(root.sizes).toEqual([19, 51, 30]);
+
+    const left = root.children[0];
+    expect(left.id).toBe("sidebar-left");
+    expect(left.tabStyle).toBe("activity");
+    expect(left.tabs.map((t: any) => t.panelId)).toEqual(
+      ["sessions", "files", "workers", "plugin-market", "quick-prompts", "skills"],
+    );
+
+    const center = root.children[1];
+    expect(center.id).toBe("center-column");
+    expect(center.sizes).toEqual([65, 35]);
+    expect(center.children[0].id).toBe("editor-area");
+    expect(center.children[0].tabs.map((t: any) => t.panelId)).toEqual(
+      ["super-desktop", "editor", "notes"],
+    );
+    expect(center.children[1].id).toBe("bottom-panel");
+    expect(center.children[1].tabStyle).toBe("activity-bottom");
+    expect(center.children[1].tabs.map((t: any) => t.panelId)).toEqual(["chat-input", "terminal"]);
+
+    const right = root.children[2];
+    expect(right.id).toBe("chat-messages-group");
+    expect(right.tabStyle).toBe("activity-right");
+    expect(right.tabs.map((t: any) => t.panelId)).toEqual(["chat-messages", "plan", "subagents"]);
+
+    // 不再有 chat-split / chat-input-group 包装
     const groups = collectGroups(getTree());
-    expect(groups).toContain("chat-center-group");
-    expect(groups).toContain("chat-messages");
-    expect(groups).toContain("editor");
-    expect(groups).toContain("bottom-panel");
-    expect(groups).toContain("chat-input");
-    expect(groups).toContain("skills-panel");
-    expect(groups).toContain("files");
     expect(groups).not.toContain("chat-split");
-    expect(groups).not.toContain("editor-area");
+    expect(groups).not.toContain("chat-input-group");
+  });
+
+  it("default preset：关掉输入区再打开，落回底部面板而不是侧边栏", () => {
+    applyLayoutPreset("default");
+    togglePanelInTree("chat-input");            // 关
+    expect(findGroup(getTree(), "bottom-panel")?.tabs.map((t) => t.panelId)).not.toContain("chat-input");
+    togglePanelInTree("chat-input");            // 再开
+    expect(findGroup(getTree(), "bottom-panel")?.tabs.map((t) => t.panelId)).toContain("chat-input");
+  });
+
+  it("default preset：切换右栏命令工作（树里没有 chat-split 时兜底到 chat-messages-group）", () => {
+    applyLayoutPreset("default");
+    toggleRightPanel();
+    expect(findGroup(getTree(), "chat-messages-group")?.visibility).toBe("hidden");
+    toggleRightPanel();
+    expect(findGroup(getTree(), "chat-messages-group")?.visibility ?? "expanded").toBe("expanded");
+  });
+
+  it("chat preset（纯聊天）：左栏收成图标条；聊天标签占中央且自带内部布局；输入区在底部", () => {
+    applyLayoutPreset("chat");
+    const root = getTree() as any;
+    expect(root.children).toHaveLength(2);
+
+    // 左列：整列折叠 + 图标条（悬停展开）
+    const sidebarColumn = root.children[0];
+    expect(sidebarColumn.id).toBe("sidebar-column");
+    expect(sidebarColumn.visibility).toBe("collapsed");
+    const sidebarLeft = sidebarColumn.children[0];
+    expect(sidebarLeft.id).toBe("sidebar-left");
+    expect(sidebarLeft.tabStyle).toBe("activity");
+    expect(sidebarLeft.visibility).toBe("collapsed");
+    expect(sidebarLeft.hoverExpand).toBe(true);
+    expect(sidebarLeft.tabs.map((t: any) => t.panelId)).toEqual(
+      ["sessions", "files", "plugin-market", "workers", "skills"],
+    );
+
+    // 中央列：editor-area（聊天标签带内部布局）+ 输入区
+    const center = root.children[1];
+    expect(center.id).toBe("center-column");
+    const editorArea = center.children[0];
+    expect(editorArea.id).toBe("editor-area");
+    const chatTab = editorArea.tabs.find((t: any) => t.panelId === "chat-messages");
+    expect(chatTab?.layout).toBeTruthy();
+    const innerBottom = chatTab.layout.children[1];
+    expect(innerBottom.visibility).toBe("collapsed");
+    expect(innerBottom.hoverExpand).toBe(true);
+    expect(innerBottom.autoExpandOnUpdate).toBe(true);
+    expect(innerBottom.tabs.map((t: any) => t.panelId)).toEqual(["quick-prompts", "plan", "subagents"]);
+    // 上部是消息本体（镜像标签）
+    expect(chatTab.layout.children[0].tabs[0].panelId).toBe("chat-messages");
+
+    const bottom = center.children[1];
+    expect(bottom.id).toBe("bottom-panel");
+    expect(bottom.tabStyle).toBe("activity-bottom");
+    expect(bottom.tabs.map((t: any) => t.panelId)).toEqual(["chat-input"]);
+
+    // 不再有独立的右侧聊天列
+    const groups = collectGroups(getTree());
+    expect(groups).not.toContain("chat-split");
   });
 
   it("dense preset: editor-area + bottom-panel + chat-messages all present", () => {

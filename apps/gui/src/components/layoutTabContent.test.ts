@@ -14,6 +14,7 @@ import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollap
 import { collectIconChoices, canOverrideIcon } from "./iconChoices";
 import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setGroupHoverExpand, setTabIconOverride, handlePanelDataUpdate, cancelAutoCollapse, setGroupAutoExpandOnUpdate, AUTO_COLLAPSE_DELAY_MS, hideGroup, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
+import { getStatusMessages } from "../stores/statusMsgStore";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
 
@@ -1076,6 +1077,30 @@ describe("autoExpandOnUpdate —— 面板更新时自动展开、5 秒后收回
   it("已展开：不处理（不该强行把用户切到别的标签）", () => {
     setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true, visibility: "expanded" })));
     expect(handlePanelDataUpdate("sk-b")).toBe(false);
+  });
+
+  it("自动展开时发一条「数据有变动，预览 5 秒」提示（success 级才进 Toast）", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true })));
+    const before = getStatusMessages().length;
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    const added = getStatusMessages().slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0].text).toContain("预览 5 秒");
+    expect(added[0].text).toContain("sk-b");     // 面板标题
+    expect(added[0].level).toBe("success");      // info 只进历史、不弹 Toast
+    cancelAutoCollapse("ag");
+  });
+
+  it("不处理的情况（已展开 / 未开启）不发提示", () => {
+    setTree(wrap(mkCollapsed({ autoExpandOnUpdate: true, visibility: "expanded" })));
+    let before = getStatusMessages().length;
+    handlePanelDataUpdate("sk-b");
+    expect(getStatusMessages().length).toBe(before);
+
+    setTree(wrap(mkCollapsed()));
+    before = getStatusMessages().length;
+    handlePanelDataUpdate("sk-b");
+    expect(getStatusMessages().length).toBe(before);
   });
 
   it("树里没有该面板：不处理", () => {

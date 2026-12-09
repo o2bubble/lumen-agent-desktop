@@ -296,7 +296,9 @@ describe("不变量：可见性切换对称且与节点类型无关", () => {
   };
 
   it("toggle 两次回到 expanded（group 与 split 都一样）", () => {
-    for (const id of ["sidebar-left", "chat-messages-group", "center-column", "chat-split"]) {
+    // 默认树 2026-12-09 起是三列直挂（无 chat-split / chat-input）——
+    // 用树里真实存在的 group 与 split 各验一遍
+    for (const id of ["sidebar-left", "chat-messages-group", "center-column"]) {
       toggleGroupHidden(id);
       expect(visOf(id), `${id} 一次 toggle 后应为 hidden`).toBe("hidden");
       toggleGroupHidden(id);

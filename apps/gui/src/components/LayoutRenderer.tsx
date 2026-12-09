@@ -2295,24 +2295,28 @@ function TabGroupView({ node, probe, scope }: {
    *   · 内容已显示、点**活动项** → 收起
    * 三种形态（展开的 tab 条、展开的图标栏、折叠成条）行为一致，只有外观不同。
    *
-   * 开了**悬停展开**的组另有约定（用户要求）：点击 = 暂时 hold 住面板，
-   * 即便移开鼠标也不收回 —— 与「悬停预览」不再互相踩踏。
-   *   · 折叠条上点任意图标 → 展开 + 钉住
-   *   · 悬停预览中点任意图标 → 保持显示 + 钉住
-   *   · 已钉住时再点**活动项** → 收起（解除钉住）
-   *   · 已钉住时点其它项 → 切换，保持钉住
+   * 开了**悬停展开**的组另有约定（用户要求）—— hold 语义只挂在**点活动项**上：
+   *   · 点活动项：已钉住 → 收起（解除钉住）；否则展开 + 钉住（移开鼠标不回）
+   *   · 点非活动项：始终只是**切换** —— 钉住就保持钉住、预览就保持预览
+   *     （移开照常收回），不把「只是想换个面板」变成「把整组钉住」。
+   *     「简单切换」的判定优先于钉住：两种状态下行为一致。
    */
   const onItemClick = (tabId: string) => {
     if (dragDidStart) return;
+    const isActiveItem = tabId === node.activeTabId;
     if (hoverExpandable) {
-      if (getHoverPinnedGroupId() === node.id) {
-        if (tabId !== node.activeTabId) { setActiveTab(node.id, tabId); return; }
-        collapseFromShown();
+      if (!isActiveItem) {
+        // 简单切换：不碰钉住/预览的既有状态。唯一例外是内容此刻不可见
+        //（折叠条上快速点击、悬停的 300ms 还没到）—— 亮成预览，移开照常收回。
+        setActiveTab(node.id, tabId);
+        if (effectiveCollapsed) setHoverOpenGroup(node.id);
         return;
       }
-      // 折叠条 / 悬停预览：激活并钉住（hold）。不用等 300ms 悬停延时。
-      setActiveTab(node.id, tabId);
-      setHoverPinnedGroup(node.id);
+      if (getHoverPinnedGroupId() === node.id) {
+        collapseFromShown();          // 已钉住 → 取消钉住并收起
+        return;
+      }
+      setHoverPinnedGroup(node.id);   // 折叠条 / 悬停预览 → 展开并钉住
       setHoverOpenGroup(node.id);
       return;
     }
@@ -2321,7 +2325,7 @@ function TabGroupView({ node, probe, scope }: {
       toggleGroupCollapse(node.id);
       return;
     }
-    if (tabId !== node.activeTabId) {
+    if (!isActiveItem) {
       setActiveTab(node.id, tabId);
       return;
     }

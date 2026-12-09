@@ -175,17 +175,57 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     expect(contentVisible()).toBe(false);
   });
 
-  it("折叠条上点图标 → 展开并钉住（移开不回）；未悬停过的条同样适用", () => {
+  it("折叠条上点**非活动**图标 → 只切换（预览显示），移开照常收回 —— 不钉住", () => {
     act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
     render();
-    click(tabItem("t-bp-b")!);
-    expect(groupOf("g").activeTabId).toBe("t-bp-b");
+    click(tabItem("t-bp-b")!);                         // 非活动项
+    expect(groupOf("g").activeTabId).toBe("t-bp-b");   // 切换了
     expect(groupOf("g").visibility).toBe("collapsed"); // 不写持久态
-    expect(contentVisible()).toBe(true);               // 但立即显示
+    expect(contentVisible()).toBe(true);               // 亮成预览
+
+    hoverOut(groupEl()!);                              // 移开
+    advance(HOVER_EXPAND_DELAY_MS * 2);
+    expect(contentVisible()).toBe(false);              // 没有钉住 → 收回
+  });
+
+  it("折叠条上点**活动**图标 → 展开并钉住；移开不回", () => {
+    act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
+    render();
+    click(tabItem("t-bp-a")!);                         // 活动项
+    expect(groupOf("g").visibility).toBe("collapsed"); // 不写持久态
+    expect(contentVisible()).toBe(true);
 
     hoverOut(groupEl()!);                              // 移开
     advance(HOVER_EXPAND_DELAY_MS * 2);
     expect(contentVisible()).toBe(true);               // 钉住 → 不收回
+  });
+
+  it("钉住状态下点非活动图标 → 只切换，钉住保持不变（不影响 hold）", () => {
+    act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
+    render();
+    click(tabItem("t-bp-a")!);                         // 点活动项 → 钉住
+    hoverOut(groupEl()!);
+    advance(HOVER_EXPAND_DELAY_MS * 2);
+    expect(contentVisible()).toBe(true);
+
+    click(tabItem("t-bp-b")!);                         // 钉住态点非活动项
+    expect(groupOf("g").activeTabId).toBe("t-bp-b");
+    hoverOut(groupEl()!);
+    advance(HOVER_EXPAND_DELAY_MS * 2);
+    expect(contentVisible()).toBe(true);               // 仍然钉住
+  });
+
+  it("悬停预览态点非活动图标 → 只切换，预览态不变（移开仍收回）", () => {
+    act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
+    render();
+    hoverIn(groupEl()!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    expect(contentVisible()).toBe(true);
+
+    click(tabItem("t-bp-b")!);                         // 预览态点非活动项
+    expect(groupOf("g").activeTabId).toBe("t-bp-b");
+    hoverOut(groupEl()!);
+    expect(contentVisible()).toBe(false);              // 预览态不受影响 → 移开收回
   });
 
   it("未开悬停展开的折叠组：点图标仍是「持久展开并激活」", () => {
