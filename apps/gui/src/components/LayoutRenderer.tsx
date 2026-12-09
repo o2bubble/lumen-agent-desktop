@@ -46,8 +46,8 @@ function ensureLayoutModeStyles() {
 .lm-chip-btn { width: 24px; height: 24px; border: none; background: transparent; color: var(--fg-inverse); cursor: pointer; display: grid; place-items: center; border-radius: 4px; padding: 0; }
 .lm-chip-btn:hover { background: rgba(255, 255, 255, 0.22); }
 .lm-chip-btn svg { width: 13px; height: 13px; }
-.lm-pop { position: absolute; top: calc(100% + 4px); left: 6px; z-index: 45; min-width: 140px; background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: 8px; box-shadow: var(--shadow-md); padding: 4px; display: flex; flex-direction: column; }
-.lm-pop-right { left: auto; right: 6px; }
+/* 只放外观；位置由 LayoutChip 内联给出（fixed + 视口夹取，见那里的 useLayoutEffect） */
+.lm-pop { z-index: 45; min-width: 140px; background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: 8px; box-shadow: var(--shadow-md); padding: 4px; display: flex; flex-direction: column; }
 .lm-pop-it { display: flex; align-items: center; gap: 6px; padding: 6px 9px; border: none; background: transparent; font-family: inherit; font-size: 11.5px; color: var(--fg-primary); cursor: pointer; border-radius: 5px; text-align: left; white-space: nowrap; }
 .lm-pop-it:hover { background: var(--lm-accent-soft); color: var(--lm-accent); }
 .lm-pop-it:disabled { opacity: 0.5; cursor: default; }
@@ -1789,8 +1789,12 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
   const chipClass = scope === ROOT_SCOPE ? "lm-chip" : "lm-chip lm-chip-inner";
   // 底部锚点：覆盖 CSS 里的 top，改用 bottom
   const anchorStyle: React.CSSProperties | undefined = bottom ? { top: "auto", bottom: 6 } : undefined;
-  const [splitOpen, setSplitOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const chipRef = useRef<HTMLDivElement>(null);
+  /** 当前打开的弹层：null / "split" / "more" */
+  const [openPop, setOpenPop] = useState<"split" | "more" | null>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  /** 弹层位置（fixed，视口坐标）。null = 还没量（先隐藏渲染，量完再显示）。 */
+  const [popPos, setPopPos] = useState<React.CSSProperties | null>(null);
   const [, forceRender] = useState(0);
   const layoutModeActive = layoutMode.enabled;
 
@@ -1798,14 +1802,41 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
 
   // 点击 chip 外部关闭弹层
   useEffect(() => {
-    if (!splitOpen && !moreOpen) return;
+    if (!openPop) return;
     const h = (e: MouseEvent) => {
       const el = e.target as HTMLElement;
-      if (!el.closest(".lm-chip")) { setSplitOpen(false); setMoreOpen(false); }
+      if (!el.closest(".lm-chip")) setOpenPop(null);
     };
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
-  }, [splitOpen, moreOpen]);
+  }, [openPop]);
+
+  /**
+   * 弹层定位：**fixed + 夹进视口**，下方放不下就向上翻。
+   *
+   * 原来弹层是 `position:absolute; top:100%` 挂在胶囊上 —— 胶囊锚在底部时
+   * （标签自带内部布局的那层），弹层只能往下开，被内容区的 overflow 裁掉，
+   * 整个菜单点不到（用户实测）。改成 fixed 后不受祖先 overflow 裁切，
+   * 再按可用空间选方向。
+   *
+   * 先渲染成 visibility:hidden 量真实尺寸，再定位 —— 与 ContextMenu 同一套
+   * 「先量后定位」，菜单行数不固定（more 菜单随组状态伸缩），不能估算。
+   */
+  useLayoutEffect(() => {
+    if (!openPop) { setPopPos(null); return; }
+    const a = chipRef.current?.getBoundingClientRect();
+    const el = popRef.current;
+    if (!a || !el) return;
+    const r = el.getBoundingClientRect();
+    const M = 6;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const up = a.bottom + 4 + r.height > vh - M && a.top - 4 - r.height > M;
+    // 右对齐胶囊（菜单右缘 ≈ 胶囊右缘），再夹进视口
+    const left = Math.max(M, Math.min(a.right - r.width, vw - r.width - M));
+    setPopPos(up
+      ? { left, bottom: vh - a.top + 4, top: "auto" }
+      : { left, top: a.bottom + 4, bottom: "auto" });
+  }, [openPop]);
 
   const dragTab = singleTab ?? activeTab;
   const isPinned = PINNED_GROUPS.has(nodeId);
@@ -1829,8 +1860,14 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
   };
   const moreItems: ContextMenuItem[] = buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab });
 
+  const togglePop = (which: "split" | "more") => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setOpenPop((cur) => (cur === which ? null : which));
+    setPopPos(null);
+  };
+
   return (
-    <div className={chipClass} style={{ display: layoutModeActive ? "flex" : "none", ...anchorStyle }} data-od-id="lm-chip">
+    <div ref={chipRef} className={chipClass} style={{ display: layoutModeActive ? "flex" : "none", ...anchorStyle }} data-od-id="lm-chip">
       <button
         type="button"
         className="lm-chip-btn"
@@ -1847,7 +1884,7 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
         type="button"
         className="lm-chip-btn"
         title={t("layout.splitPanel")}
-        onClick={(e) => { e.stopPropagation(); setSplitOpen(!splitOpen); setMoreOpen(false); }}
+        onClick={togglePop("split")}
       >
         <SplitIcon size={13} />
       </button>
@@ -1861,32 +1898,48 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
         type="button"
         className="lm-chip-btn"
         title={t("layout.morePanel")}
-        onClick={(e) => { e.stopPropagation(); setMoreOpen(!moreOpen); setSplitOpen(false); }}
+        onClick={togglePop("more")}
       >
         <MoreHorizontal size={13} />
       </button>
 
-      {splitOpen && (
-        <div className="lm-pop" onClick={(e) => e.stopPropagation()}>
-          <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "right"); setSplitOpen(false); }}>{t("layout.splitRight")} →</button>
-          <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "bottom"); setSplitOpen(false); }}>{t("layout.splitBottom")} ↓</button>
-          <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "left"); setSplitOpen(false); }}>{t("layout.splitLeft")} ←</button>
-          <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "top"); setSplitOpen(false); }}>{t("layout.splitTop")} ↑</button>
-        </div>
-      )}
-      {moreOpen && (
-        <div className="lm-pop lm-pop-right" onClick={(e) => e.stopPropagation()}>
-          {moreItems.map((it, i) => (
-            <button
-              key={i}
-              type="button"
-              className="lm-pop-it"
-              disabled={it.disabled}
-              onClick={() => { it.action?.(); setMoreOpen(false); }}
-            >
-              {it.label}
-            </button>
-          ))}
+      {openPop && (
+        <div
+          ref={popRef}
+          className="lm-pop"
+          style={{
+            // 覆盖 CSS 里挂在胶囊上的绝对定位 —— 见上方 useLayoutEffect 的注释
+            position: "fixed",
+            visibility: popPos ? "visible" : "hidden",
+            right: "auto",
+            left: 0,
+            top: 0,
+            ...(popPos ?? {}),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {openPop === "split" ? (
+            <>
+              <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "right"); setOpenPop(null); }}>{t("layout.splitRight")} →</button>
+              <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "bottom"); setOpenPop(null); }}>{t("layout.splitBottom")} ↓</button>
+              <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "left"); setOpenPop(null); }}>{t("layout.splitLeft")} ←</button>
+              <button type="button" className="lm-pop-it" onClick={() => { splitGroupEmpty(nodeId, "top"); setOpenPop(null); }}>{t("layout.splitTop")} ↑</button>
+            </>
+          ) : (
+            moreItems.map((it, i) => it.separator ? (
+              <div key={i} style={{ height: 1, backgroundColor: "var(--border-light)", margin: "3px 8px" }} />
+            ) : (
+              <button
+                key={i}
+                type="button"
+                className="lm-pop-it"
+                disabled={it.disabled}
+                onClick={() => { it.action?.(); setOpenPop(null); }}
+              >
+                {it.label}
+              </button>
+            ))
+          )}
         </div>
       )}
     </div>
