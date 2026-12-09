@@ -6,7 +6,7 @@ import { beforeEach, describe, it, expect } from "vitest";
 import { buildTabMenu, buildChipMoreMenu } from "./LayoutRenderer";
 import {
   resetLayout, setTree, findGroup, getTree,
-  createTabLayout, createEmptyTabLayout, closeGroup, isTabInsideLayout,
+  createTabLayout, createEmptyTabLayout, closeGroup, isTabInsideLayout, setGroupHoverExpand,
 } from "../stores/layoutStore";
 import { registerPanel, getPanel } from "../stores/panelRegistry";
 import type { TabGroup, TabInstance, SplitNode } from "../types/layout";
@@ -232,7 +232,7 @@ describe("组级设置放胶囊、不放标签菜单", () => {
     makeTreeWithParent();
     const labels = labelsOf(buildChipMoreMenu({ groupId: GID, dragTab: tabById("t1"), isPinned: false }));
     expect(labels.some((l) => l.includes("折叠这一组"))).toBe(true);
-    expect(labels.some((l) => l.includes("标签栏改为"))).toBe(true);
+    expect(labels.some((l) => l.includes("标签栏：竖排"))).toBe(true);
     expect(labels.some((l) => l.includes("单标签时也显示"))).toBe(true);
   });
 
@@ -249,7 +249,7 @@ describe("组级设置放胶囊、不放标签菜单", () => {
     makeTree([tab("t1", "sessions"), tab("t2", "files")]);
     const labels = buildTabMenu(GID, tabById("t1")).map((i) => i.label ?? "");
     expect(labels.some((l) => l.includes("折叠这一组"))).toBe(false);
-    expect(labels.some((l) => l.includes("标签栏改为"))).toBe(false);
+    expect(labels.some((l) => l.includes("标签栏：竖排"))).toBe(false);
     expect(labels.some((l) => l.includes("单标签时也显示"))).toBe(false);
   });
 
@@ -350,5 +350,55 @@ describe("createEmptyTabLayout — 四向空白布局", () => {
     const layout = findGroup(getTree(), GID)!.tabs.find((t) => t.id === "t1")!.layout as any;
     expect(layout).toBeTruthy();
     expect(layout.children.some((c: any) => c.tabs.length === 0)).toBe(true);
+  });
+});
+
+// ── switch 类菜单项：带 ✓ 状态标识 + 悬停展开选项 ──
+//
+// 用户要求：「这些 switch 类型的选项 最好先去有对号或者其他的标识代表它是打开的」
+
+describe("胶囊菜单的 switch 标识", () => {
+  function withParentG(): void {
+    makeTree([tab("t1", "sessions"), tab("t2", "files")]);
+    const g = findGroup(getTree(), GID)!;
+    setTree({ type: "split", id: "root-sw", direction: "horizontal", sizes: [50, 50],
+      children: [g, { type: "group", id: "sib-sw", tabs: [tab("s-x", "files")], activeTabId: "s-x" }] });
+  }
+  const items = () => buildChipMoreMenu({ groupId: GID, dragTab: undefined, isPinned: false });
+  const find = (kw: string) => items().find((i) => (i.label ?? "").includes(kw));
+
+  it("所有 switch 项都带 ✓ / 空格前缀（文案固定）", () => {
+    withParentG();
+    const switches = items().filter((i) => !i.separator && !i.disabled)
+      .filter((i) => /折叠这一组|标签栏：竖排|图标条：靠右|单标签时也显示|悬停时自动展开/.test(i.label ?? ""));
+    expect(switches.length).toBeGreaterThanOrEqual(4);
+    for (const s of switches) expect(/^✓ |^  /.test(s.label ?? "")).toBe(true);
+  });
+
+  it("展开的组：「折叠这一组」**未**勾；点一下收起后勾上（文案不变）", () => {
+    withParentG();
+    const before = find("折叠这一组")!;
+    expect(before.label!.startsWith("  ")).toBe(true);
+
+    before.action?.();
+    const after = find("折叠这一组")!;
+    expect(after.label!.startsWith("✓ ")).toBe(true);
+  });
+
+  it("横排组：「标签栏：竖排」未勾；切换后勾上（文案不变）", () => {
+    withParentG();
+    const before = find("标签栏：竖排")!;
+    expect(before.label!.startsWith("  ")).toBe(true);
+
+    before.action?.();
+    expect(find("标签栏：竖排")!.label!.startsWith("✓ ")).toBe(true);
+  });
+
+  it("「悬停时自动展开」默认不勾，点一次勾上", () => {
+    withParentG();
+    expect(find("悬停时自动展开")!.label!.startsWith("  ")).toBe(true);
+    find("悬停时自动展开")!.action?.();
+    expect(find("悬停时自动展开")!.label!.startsWith("✓ ")).toBe(true);
+    expect(findGroup(getTree(), GID)!.hoverExpand).toBe(true);
   });
 });

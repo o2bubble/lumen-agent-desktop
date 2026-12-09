@@ -64,6 +64,13 @@ export interface TabGroup {
   /** 可见状态: expanded=完整, collapsed=仅图标栏(activity), hidden=隐藏 */
   visibility?: Visibility;
   /**
+   * 鼠标悬停在**折叠条**上时自动临时展开，移开收回。
+   *
+   * 让「收了但不放心」的组也能随手瞄一眼 —— 与贴边浮窗的悬停展开同一思路。
+   * 只对 collapsed 状态生效；缺省 = 不展开（保持稳定的收起形态）。
+   */
+  hoverExpand?: boolean;
+  /**
    * 只有一个标签时**也显示**标签栏。
    *
    * 默认行为是「单标签省空间、把标签栏藏起来」。用户可以在布局编辑模式里

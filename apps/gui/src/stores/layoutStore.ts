@@ -141,6 +141,7 @@ function serializeNode(node: LayoutNode): any {
     ...(node.tabStyle ? { tabStyle: node.tabStyle } : {}),
     ...(node.visibility ? { visibility: node.visibility } : {}),
     ...(node.alwaysShowTabBar === true ? { alwaysShowTabBar: true } : {}),
+    ...(node.hoverExpand === true ? { hoverExpand: true } : {}),
   };
 }
 
@@ -424,6 +425,7 @@ function deserializeNode(data: any): LayoutNode {
     ...(data.visibility ? { visibility: data.visibility } : {}),
     // 只认严格的 true —— 旧数据没有该字段，垃圾值不该改变默认的省空间行为
     ...(data.alwaysShowTabBar === true ? { alwaysShowTabBar: true as const } : {}),
+    ...(data.hoverExpand === true ? { hoverExpand: true as const } : {}),
   };
 }
 
@@ -1704,6 +1706,15 @@ export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpe
       return mirrored ? { ...next, icon: mirrored.icon } : next;
     }),
   })));
+}
+
+/** 切换「折叠条悬停自动展开」。false 时把字段删掉（与从未设过等价）。 */
+export function setGroupHoverExpand(groupId: string, on: boolean) {
+  setTree(mapGroup(tree, groupId, (g) => {
+    const { hoverExpand: _drop, ...rest } = g;
+    void _drop;
+    return on ? { ...rest, hoverExpand: true } : rest;
+  }));
 }
 
 /** 切换「单标签也显示标签栏」。false 时把字段删掉（与从未设过等价）。 */

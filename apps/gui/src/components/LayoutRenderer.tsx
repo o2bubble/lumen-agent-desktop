@@ -6,7 +6,7 @@ import { showCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -333,6 +333,22 @@ function useSplitResize(
  *  修复2026-09-09: 嵌套 split 下 group 隐藏后 subtree 全 hidden 仍占父 split
  *  尺寸 → 空间不回收（用户实测点隐藏左侧边栏后空区不消失）。
  *  纯函数, 供 getVis / 归一化消费 —— 导出供单测锁定回归。 */
+/**
+ * 这一帧该不该按**折叠态**渲染 —— 纯函数，供单测。
+ *
+ * collapsed 是持久状态；`hoverExpand` 打开且鼠标停在条上时临时按展开渲染
+ * （悬停是瞬时交互，不写 store、不产生持久化写入）。
+ */
+export function resolveCollapsedView(opts: {
+  visibility: string | undefined;
+  hoverExpand: boolean | undefined;
+  hoverOpen: boolean;
+}): boolean {
+  const persistent = (opts.visibility || "expanded") === "collapsed";
+  if (!persistent) return false;
+  return !(opts.hoverExpand === true && opts.hoverOpen);
+}
+
 export function isSubtreeHidden(node: LayoutNode): boolean {
   if (node.type === "group") return (node.visibility || "expanded") === "hidden";
   // split: 直接 visibility(hidden) 或 内部全 hidden → hidden
@@ -1399,30 +1415,48 @@ export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
   const barOnRight = group?.tabStyle === "activity-right";
   const atRightEdge = isRightmostColumn(getTree(), groupId);
   const alwaysBar = group?.alwaysShowTabBar === true;
+  const hoverExpand = group?.hoverExpand === true;
+
+  /**
+   * switch 类菜单项：**文案固定**，`✓` 表示「当前是打开的」。
+   *
+   * 用户要求：「这些 switch 类型的选项 最好先去有对号或者其他的标识代表它是打开的」。
+   *
+   * 早先写成动态文案（「已展开」/「已折叠」）+ 勾选，读起来自相矛盾 ——
+   * 一个叫「已展开」的项没打勾，用户不知道是「展开是关的」还是「现在是展开」。
+   * 固定文案 + 勾选 = 标准开关语义：`✓ 折叠这一组` 就表示「当前已折叠」。
+   */
+  const mark = (on: boolean) => (on ? "✓ " : "  ");
 
   return [
-    // ── 组级设置 ──
+    // ── 组级设置（switch）──
     ...(hasParentSplit
       ? [{
-          label: collapsed ? t("layout.expandGroup") : t("layout.collapseGroup"),
+          label: mark(collapsed) + t("layout.collapseToggle"),
           action: () => toggleGroupCollapse(groupId),
         }]
       : []),
     {
-      label: barVertical ? t("layout.barHorizontal") : t("layout.barVertical"),
+      label: mark(barVertical) + t("layout.barVerticalToggle"),
       action: () => setGroupTabStyle(
         groupId,
         barVertical ? undefined : (atRightEdge ? "activity-right" : "activity"),
       ),
     },
     ...(barVertical ? [{
-      label: barOnRight ? t("layout.barToLeft") : t("layout.barToRight"),
+      label: mark(barOnRight) + t("layout.barRightToggle"),
       action: () => setGroupTabStyle(groupId, barOnRight ? "activity" : "activity-right"),
     }] : []),
     {
-      label: alwaysBar ? t("layout.tabBarAuto") : t("layout.tabBarAlways"),
+      label: mark(alwaysBar) + t("layout.tabBarAlwaysToggle"),
       action: () => setGroupAlwaysShowTabBar(groupId, !alwaysBar),
     },
+    ...(hasParentSplit
+      ? [{
+          label: mark(hoverExpand) + t("layout.hoverExpandToggle"),
+          action: () => setGroupHoverExpand(groupId, !hoverExpand),
+        }]
+      : []),
     { separator: true },
     // ── 标签级动作 ──
     {
@@ -1839,7 +1873,26 @@ function TabGroupView({ node, probe, scope }: {
   const [dropReorderBeforeTabId, setDropReorderBeforeTabId] = useState<string | undefined>(undefined);
   const [dropIsReorder, setDropIsReorder] = useState(false);
   const [dropCompoundBar, setDropCompoundBar] = useState(false);
+  /**
+   * 「折叠条悬停临时展开」—— 只影响渲染，不写 store。
+   * 移开鼠标立即收回；关闭该选项时不监听。
+   */
+  const [hoverOpen, setHoverOpen] = useState(false);
   const activeTab = node.tabs.find((t) => t.id === node.activeTabId);
+
+  /**
+   * 这个组这一帧要不要**渲染成折叠态**。
+   *
+   * collapsed 是持久状态；hoverExpand 打开时，鼠标停在条上的那一瞬临时按展开渲染。
+   * 用 `effectiveCollapsed` 而不是改 store —— 悬停是瞬时交互，不该产生持久化写入。
+   */
+  const persistentlyCollapsed = (node.visibility || "expanded") === "collapsed";
+  const hoverExpandable = node.hoverExpand === true && persistentlyCollapsed;
+  const effectiveCollapsed = resolveCollapsedView({
+    visibility: node.visibility,
+    hoverExpand: node.hoverExpand,
+    hoverOpen,
+  });
 
   // 解析要渲染的内容：单 panel / 复合组 / 自带布局
   let contentRender: (() => React.ReactNode) | undefined;
@@ -1952,7 +2005,7 @@ function TabGroupView({ node, probe, scope }: {
   // ── Activity Bar 风格 ──
 
   if (isActivity) {
-    const collapsed = (node.visibility || "expanded") === "collapsed";
+    const collapsed = effectiveCollapsed;
     // 布局模式下即使是单标签也露出图标栏 —— 否则没有标签可右键，
     // 「在标签内新建布局」等操作就没有入口（用户实测反馈）。
     const showIconBar = collapsed || node.tabs.length > 1 || dragState.active
@@ -1987,6 +2040,9 @@ function TabGroupView({ node, probe, scope }: {
         // 折叠成条时标出方向，与 tabs 分支同一套标记（测试与调试都按它断言）
         {...(collapsed ? { "data-collapsed-strip": stripHorizontal ? "horizontal" : "vertical" } : {})}
         className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
+        {...(hoverExpandable && collapsed
+          ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+          : {})}
         style={{
           display: "flex",
           // 拖进侧边栏时，新面板只变成一个 36px 图标 —— 高亮目标组才看得出来
@@ -2095,7 +2151,7 @@ function TabGroupView({ node, probe, scope }: {
    * `flex: 0 0 auto`，这里若保留 GROUP_DEFAULT 的 `flex: 1`，等于又要求撑满，
    * 宽度收不回来（activity 分支同样处理，见上面的 `flex: collapsed ? undefined : 1`）。
    */
-  if ((node.visibility || "expanded") === "collapsed") {
+  if (effectiveCollapsed) {
     /**
      * 折叠 = **只收起内容区，标签栏保持原样**。
      *
@@ -2115,6 +2171,9 @@ function TabGroupView({ node, probe, scope }: {
         data-group-id={node.id}
         data-collapsed-strip="horizontal"
         className="lm-block"
+        {...(hoverExpandable
+          ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+          : {})}
         style={{
           ...GROUP_DEFAULT,
           flex: undefined,
@@ -2197,6 +2256,11 @@ function TabGroupView({ node, probe, scope }: {
       ref={containerRef}
       data-group-id={node.id}
       className={"lm-block" + (dragState.active && dragState.sourceGroupId === node.id ? " dragging" : "")}
+      // 悬停展开后渲染的是**这棵**树 —— 折叠容器已被卸载，它的 onMouseLeave
+      // 不会再触发。所以展开态也必须挂同一对监听，否则移开鼠标永远收不回去。
+      {...(hoverExpandable
+        ? { onMouseEnter: () => setHoverOpen(true), onMouseLeave: () => setHoverOpen(false) }
+        : {})}
       style={{
         ...GROUP_DEFAULT,
         // 刚被拖入的目标组短暂描边（配合状态栏提示，回答「东西去哪了」）

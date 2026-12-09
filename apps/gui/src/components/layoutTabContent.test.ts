@@ -10,9 +10,9 @@
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import React from "react";
-import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout } from "./LayoutRenderer";
+import LayoutRenderer, { resolveTabContentMode, tabHasInnerLayout, resolveCollapsedView } from "./LayoutRenderer";
 import { collectIconChoices, canOverrideIcon } from "./iconChoices";
-import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
+import { resetLayout, setTree, setActiveTab, getTree, findGroup, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, isRightmostColumn, setGroupHoverExpand, setTabIconOverride, serializeLayout, deserializeLayout, refreshAllTitles, toggleGroupCollapse } from "../stores/layoutStore";
 import { registerPanel } from "../stores/panelRegistry";
 import { layoutMode } from "../stores/layoutMode";
 import type { LayoutNode, TabInstance, TabGroup, SplitNode } from "../types/layout";
@@ -909,5 +909,72 @@ describe("isRightmostColumn — 竖排条该靠哪边", () => {
   it("根就是单个组 → false（左右都贴）", () => {
     setTree(g("solo"));
     expect(isRightmostColumn(getTree(), "solo")).toBe(false);
+  });
+});
+
+describe("resolveCollapsedView — 这一帧是否按折叠渲染", () => {
+  it("未折叠 → 永远 false（展开态没有「临时收起」的概念）", () => {
+    expect(resolveCollapsedView({ visibility: "expanded", hoverExpand: false, hoverOpen: false })).toBe(false);
+    expect(resolveCollapsedView({ visibility: undefined, hoverExpand: true, hoverOpen: true })).toBe(false);
+  });
+
+  it("折叠且未开 hoverExpand → true（悬停无效）", () => {
+    expect(resolveCollapsedView({ visibility: "collapsed", hoverExpand: false, hoverOpen: false })).toBe(true);
+    expect(resolveCollapsedView({ visibility: "collapsed", hoverExpand: false, hoverOpen: true })).toBe(true);
+  });
+
+  it("折叠 + 开了 hoverExpand：未悬停仍折叠，悬停时**展开**", () => {
+    expect(resolveCollapsedView({ visibility: "collapsed", hoverExpand: true, hoverOpen: false })).toBe(true);
+    expect(resolveCollapsedView({ visibility: "collapsed", hoverExpand: true, hoverOpen: true })).toBe(false);
+  });
+
+  it("hoverExpand 非 true 的垃圾值不生效", () => {
+    expect(resolveCollapsedView({ visibility: "collapsed", hoverExpand: undefined, hoverOpen: true })).toBe(true);
+  });
+});
+
+describe("hoverExpand —— 折叠组悬停展开", () => {
+  const g = (extra: Record<string, unknown> = {}): TabGroup => ({
+    type: "group", id: "hc", visibility: "collapsed", activeTabId: "a",
+    tabs: [tab("sk-a", "a"), tab("sk-b", "b")], ...extra,
+  });
+  const wrap = (grp: TabGroup): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+       children: [grp, { type: "group", id: "sb", tabs: [tab("sk-b", "s1")], activeTabId: "s1" }] });
+
+  it("未开启：静态渲染是折叠条（无内容）", () => {
+    setTree(wrap(g()));
+    const html = render();
+    expect(html).toContain('data-collapsed-strip="horizontal"');
+    expect(html).not.toContain("CONTENT_SK-A");
+  });
+
+  it("开启 hoverExpand：静态渲染仍是折叠态（悬停是运行时交互）", () => {
+    setTree(wrap(g({ hoverExpand: true })));
+    const html = render();
+    expect(html).toContain('data-collapsed-strip="horizontal"');
+    expect(html).not.toContain("CONTENT_SK-A");
+  });
+
+  it("持久化：序列化 → 反序列化保留；关闭时删字段", () => {
+    setTree(wrap(g({ hoverExpand: true })));
+    const saved: any = serializeLayout();
+    expect(saved.tree.children[0].hoverExpand).toBe(true);
+    const back = deserializeLayout(JSON.parse(JSON.stringify(saved)));
+    expect((back.tree as any).children[0].hoverExpand).toBe(true);
+
+    setGroupHoverExpand("hc", false);
+    expect("hoverExpand" in findGroup(getTree(), "hc")!).toBe(false);
+  });
+
+  it("非 true 的垃圾值不开启", () => {
+    const bad = {
+      version: 2,
+      tree: { type: "group", id: "g", activeTabId: "a", hoverExpand: "yes",
+        tabs: [{ id: "a", panelId: "sk-a", title: "a" }] },
+      floatingPanels: [], tauriWindows: [],
+    };
+    const back = deserializeLayout(bad);
+    expect("hoverExpand" in (back.tree as any)).toBe(false);
   });
 });
