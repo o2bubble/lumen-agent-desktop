@@ -74,7 +74,18 @@ export interface PasteImage {
   mime: string;
 }
 
-export type PasteRef = { type: ReferenceType; path: string; label: string };
+export type PasteRef = {
+  type: ReferenceType;
+  path: string;
+  label: string;
+  /**
+   * 这条引用由**文本转换**而来时的原始文本（用户粘贴的原文）。
+   *
+   * 用途：转成 chip 后用户可能不想看 chip —— 输入框据此提供「还原为文本」。
+   * 只有文本→引用才带；来自真实文件/目录/图片的引用没有「原文」可言。
+   */
+  rawText?: string;
+};
 export type DirEntry = { path: string; name: string; is_dir: boolean };
 
 export interface PasteInput {
@@ -329,18 +340,19 @@ export async function resolvePaste(input: PasteInput): Promise<PasteDecision> {
           const entries = await readDir(candidate);
           if (entries.length > 0) {
             // 目录路径只引用目录本身，不展开子项——否则粘贴一个目录路径会把其下所有子路径都变成 chip。
-            return { kind: "refs", refs: [{ type: "dir", path: candidate, label: basename(candidate) }] };
+            // rawText = 用户粘贴的原文（含可能的包裹引号）——「还原为文本」要一字不差
+            return { kind: "refs", refs: [{ type: "dir", path: candidate, label: basename(candidate), rawText: trimmed }] };
           }
         } catch {
           // not a directory — treat as file
         }
       }
       // 引用里存**剥引号后的干净路径**（引号是转录噪音，不是路径的一部分）
-      return { kind: "refs", refs: [{ type: "file", path: candidate, label: basename(candidate) }] };
+      return { kind: "refs", refs: [{ type: "file", path: candidate, label: basename(candidate), rawText: trimmed }] };
     }
     // Alt 粘贴 = 完全不强加任何转换（含长文本折叠）—— 用户的意图就是"所见即所得"。
     if (!forceText && text.length > PASTE_CHIP_THRESHOLD) {
-      return { kind: "refs", refs: [{ type: "paste", path: text, label: pasteLabel(text) }] };
+      return { kind: "refs", refs: [{ type: "paste", path: text, label: pasteLabel(text), rawText: text }] };
     }
     return { kind: "inlineText", text };
   }

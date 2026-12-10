@@ -16,6 +16,7 @@ import { useEvent } from "../../services/useService";
 import { t } from "../../i18n";
 import { computeToolbarPosition, POPUP_SIZE, type Rect } from "./selectionToolbarPosition";
 import { findPathsWithWorkspace } from "../../utils/pathDetector";
+import { findExternalUrl } from "../../utils/linkOpen";
 import { openPathInEditor } from "../../services/referenceActions";
 
 interface SelectionToolbarProps {
@@ -50,6 +51,10 @@ export function SelectionToolbar({ container }: SelectionToolbarProps) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [showPaths, setShowPaths] = useState(false);
+  // 选区里的 http(s) 链接 → 走链接动作（内置窗口 / 系统浏览器 / 复制），
+  // 而不是被路径检测当成"本地路径"去开资源管理器（用户实测）。
+  const [url, setUrl] = useState<string | null>(null);
+  const [showLink, setShowLink] = useState(false);
   const toolbarRef = useRef<HTMLDivElement>(null);
   // 最近一次 mousedown 是否落在工具栏内。点击工具栏自身的按钮时, 浏览器对
   // 选区所在的可选中区域可能调整/清空 selection 并触发 selectionchange——
@@ -82,9 +87,11 @@ export function SelectionToolbar({ container }: SelectionToolbarProps) {
       setPos(computeToolbarPosition(rect, vp, POPUP_SIZE));
 
       // Scan selected text for paths. workspace 含空格时先转义再匹配,
-      // 避免工作区路径在空格处被拆成两段
+      // 避免工作区路径在空格处被拆成两段（URL 已在检测内部排除）
       setPaths(findPathsWithWorkspace(text, workDir));
       setShowPaths(false);
+      setUrl(findExternalUrl(text));
+      setShowLink(false);
     };
     el.addEventListener("mouseup", onMouseUp);
     return () => el.removeEventListener("mouseup", onMouseUp);
@@ -104,7 +111,7 @@ export function SelectionToolbar({ container }: SelectionToolbarProps) {
       { width: window.innerWidth, height: window.innerHeight },
       { width: m.width, height: m.height },
     ));
-  }, [sel, paths, showPaths]);
+  }, [sel, paths, showPaths, url, showLink]);
 
   // 列表滚动 → 消失
   useEffect(() => {
@@ -152,6 +159,20 @@ export function SelectionToolbar({ container }: SelectionToolbarProps) {
     setSel(null);
     setPaths([]);
     setShowPaths(false);
+    setUrl(null);
+    setShowLink(false);
+  };
+
+  // 链接动作：与 App.tsx 的全局链接拦截同一套出口（内置窗口 / 系统浏览器）
+  const openLinkInWindow = (href: string) => {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke("open_url_window", { url: href }))
+      .catch((err) => console.error("[linkOpen] open_url_window failed:", err));
+  };
+  const openLinkInBrowser = (href: string) => {
+    void import("@tauri-apps/plugin-shell")
+      .then(({ open }) => open(href))
+      .catch((err) => console.error("[linkOpen] open browser failed:", err));
   };
   const handleSend = () => {
     // appendEnd: 追加到输入框末尾, 多次划词发送层层追加(默认光标分支会被 focus() 塌缩到开头)
@@ -205,6 +226,61 @@ export function SelectionToolbar({ container }: SelectionToolbarProps) {
       <button onClick={handleReply} style={btnStyle(false)}>{t("message.reply")}</button>
       <span style={{ width: 1, height: 14, backgroundColor: "var(--border-medium)" }} />
       <button onClick={handleCopy} style={btnStyle(false)}>{t("message.copy")}</button>
+
+      {/* 链接：选区含 http(s) 链接 → 打开窗口 / 浏览器 / 复制（与路径动作互斥展示，
+          同一段文字不会既被当成链接又被当成路径 —— 路径检测已排除 URL） */}
+      {url && (
+        <>
+          <span style={{ width: 1, height: 14, backgroundColor: "var(--border-medium)" }} />
+          <div style={{ position: "relative" }}>
+            <button
+              onClick={() => setShowLink(!showLink)}
+              style={btnStyle(false)}
+              title={url}
+            >
+              {t("linkOpen.linkMenu")}
+            </button>
+            {showLink && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: "100%",
+                  right: 0,
+                  marginTop: 4,
+                  backgroundColor: "var(--bg-root)",
+                  border: "1px solid var(--border-medium)",
+                  borderRadius: 6,
+                  boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+                  zIndex: 1000,
+                  minWidth: 180,
+                  maxWidth: 300,
+                }}
+              >
+                {[
+                  { label: t("linkOpen.openWindow"), run: () => openLinkInWindow(url) },
+                  { label: t("linkOpen.openBrowser"), run: () => openLinkInBrowser(url) },
+                  {
+                    label: t("linkOpen.copyLink"),
+                    run: () => { void navigator.clipboard.writeText(url).catch(() => {}); },
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    onClick={() => { item.run(); clear(); }}
+                    style={pathItemStyle}
+                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = "var(--bg-hover)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = "transparent")}
+                    title={url}
+                  >
+                    {item.label}
+                    <span style={pathDimStyle}> — {url}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Paths: single dropdown button */}
       {paths.length > 0 && (

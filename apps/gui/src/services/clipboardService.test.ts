@@ -65,7 +65,8 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     });
     expect(d).toEqual({
       kind: "refs",
-      refs: [{ type: "file", path: "/w/src/a.ts", label: "a.ts" }],
+      // rawText = 粘贴原文（供输入框「还原为文本」）；文件/图片-derived 引用没有它
+      refs: [{ type: "file", path: "/w/src/a.ts", label: "a.ts", rawText: "/w/src/a.ts" }],
     });
   });
 
@@ -81,7 +82,7 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
       pathExists: mkPathExists(true),
       readDir,
     });
-    expect(d).toEqual({ kind: "refs", refs: [{ type: "dir", path: "/w/src", label: "src" }] });
+    expect(d).toEqual({ kind: "refs", refs: [{ type: "dir", path: "/w/src", label: "src", rawText: "/w/src" }] });
   });
 
   it("路径文本不存在 → 长文本回落 paste ref", async () => {
@@ -105,6 +106,40 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     expect(d).toEqual({ kind: "inlineText", text: "hello" });
   });
 
+  it("长文本 → paste ref 带 rawText（可还原为原文）", async () => {
+    const long = "x".repeat(200);
+    const d = await resolvePaste({
+      files: [], images: [], text: long, pathExists: mkPathExists(false),
+    });
+    expect(d.kind).toBe("refs");
+    if (d.kind === "refs") {
+      expect(d.refs[0].type).toBe("paste");
+      expect(d.refs[0].rawText).toBe(long);
+    }
+  });
+
+  it("包裹引号的路径：路径剥引号，rawText 保留用户粘贴原文", async () => {
+    const d = await resolvePaste({
+      files: [], images: [], text: '"C:\\w\\a.ts"', pathExists: mkPathExists(true),
+    });
+    expect(d.kind).toBe("refs");
+    if (d.kind === "refs") {
+      expect(d.refs[0].path).toBe("C:\\w\\a.ts");
+      expect(d.refs[0].rawText).toBe('"C:\\w\\a.ts"');
+    }
+  });
+
+  it("文件对象派生引用**不带** rawText（没有『原文』可言）", async () => {
+    const d = await resolvePaste({
+      files: [{ name: "a.ts", blob: mkBlob("x"), path: "/w/a.ts" }],
+      images: [],
+      text: "",
+      pathExists: mkPathExists(true),
+    });
+    expect(d.kind).toBe("refs");
+    if (d.kind === "refs") expect(d.refs[0].rawText).toBeUndefined();
+  });
+
   // ── 路径探测的两道闸 + Alt 强制纯文本（2026-09-20）──
   // 背景：工作区里几乎总有 src/docs/temp 这类目录，粘贴一个普通单词（哪怕不含斜杠）
   // 只要撞上真实目录名就被转成引用 —— 命中率高得离谱（用户实测反馈）。
@@ -125,7 +160,7 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     });
     expect(d).toEqual({
       kind: "refs",
-      refs: [{ type: "file", path: "gui/src", label: "src" }],
+      refs: [{ type: "file", path: "gui/src", label: "src", rawText: "gui/src" }],
     });
   });
 
@@ -194,7 +229,8 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     expect(pathExists).toHaveBeenCalledWith("C:\\Storage\\proj\\a.txt");
     expect(d).toEqual({
       kind: "refs",
-      refs: [{ type: "file", path: "C:\\Storage\\proj\\a.txt", label: "a.txt" }],
+      // rawText = 原文（含引号）—— 还原为文本时一字不差
+      refs: [{ type: "file", path: "C:\\Storage\\proj\\a.txt", label: "a.txt", rawText: text }],
     });
   });
 
@@ -217,7 +253,7 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     });
     expect(d).toEqual({
       kind: "refs",
-      refs: [{ type: "dir", path: "C:\\Storage\\proj\\gui", label: "gui" }],
+      refs: [{ type: "dir", path: "C:\\Storage\\proj\\gui", label: "gui", rawText: '"C:\\Storage\\proj\\gui"' }],
     });
   });
 
@@ -248,7 +284,7 @@ describe("resolvePaste — 粘贴内容 → 引用/保存/文本 决策", () => 
     });
     expect(d).toEqual({
       kind: "refs",
-      refs: [{ type: "file", path: "C:\\Storage\\proj\\gui\\src", label: "src" }],
+      refs: [{ type: "file", path: "C:\\Storage\\proj\\gui\\src", label: "src", rawText: "C:\\Storage\\proj\\gui\\src" }],
     });
   });
 

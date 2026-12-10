@@ -8,6 +8,8 @@
  * with DOM text nodes after markdown rendering.
  */
 
+import { findExternalUrlSpans } from "./linkOpen";
+
 export interface PathMatch {
   /** The matched path string */
   path: string;
@@ -55,16 +57,31 @@ export function escapePathSpaces(text: string, workDir: string | undefined): str
 }
 
 /**
+ * URL 片段必须排除在「路径」之外。
+ *
+ * URL 里天然有 `/`，PATH_REGEX 会把 `https://example.com/foo/bar` 匹配成
+ * `s://example.com/foo/bar`（`s:` 被当作盘符！）—— 于是划词工具栏把链接
+ * 当成"本地路径"，给的是「在编辑器打开 / 资源管理器打开」（用户实测）。
+ * 链接应走链接动作（内置窗口 / 系统浏览器 / 复制）。
+ */
+function overlapsUrl(start: number, end: number, urlSpans: { start: number; end: number }[]): boolean {
+  return urlSpans.some((s) => start < s.end && end > s.start);
+}
+
+/**
  * Scan text for paths, workspace-aware: spaces inside the workspace directory
  * are escaped first so a path under a space-containing workspace folder matches
- * as a single token, then restored. Deduplicated.
+ * as a single token, then restored. Deduplicated. URL 片段一律排除。
  */
 export function findPathsWithWorkspace(text: string, workDir?: string): string[] {
+  const urlSpans = findExternalUrlSpans(text);
   const escaped = escapePathSpaces(text, workDir);
   const regex = new RegExp(PATH_REGEX.source, "g");
   const out: string[] = [];
   let m: RegExpExecArray | null;
   while ((m = regex.exec(escaped)) !== null) {
+    // 转义只把工作区里的空格换成一个字符（长度不变），偏移可直接与原文比对
+    if (overlapsUrl(m.index, m.index + m[0].length, urlSpans)) continue;
     out.push(m[0].replace(/\u0001/g, " "));
   }
   return [...new Set(out)];
@@ -83,6 +100,7 @@ export function findPathsInText(
   excludeRanges?: { start: number; end: number }[],
 ): PathMatch[] {
   const results: PathMatch[] = [];
+  const urlSpans = findExternalUrlSpans(text);
   let match: RegExpExecArray | null;
 
   while ((match = PATH_REGEX.exec(text)) !== null) {
@@ -93,6 +111,7 @@ export function findPathsInText(
     if (excludeRanges && isOverlapping(start, end, excludeRanges)) {
       continue;
     }
+    if (overlapsUrl(start, end, urlSpans)) continue;
 
     results.push({
       path: match[0],

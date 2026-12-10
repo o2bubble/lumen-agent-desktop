@@ -7,6 +7,10 @@ import { formatReference } from "../../utils/referenceParser";
 import { saveClipboardItem, resolvePaste, collectPaste, isRealFilePath, defaultReadDir, defaultReadClipboardFiles, ensurePlainPasteTracking, isPlainPasteHeld } from "../../services/clipboardService";
 import { getChatState, isChatReady } from "../../stores/chatStore";
 import { resumePendingAutoCollapse } from "../../stores/layoutStore";
+import { setCaretWhenVisible } from "./caretWhenVisible";
+import { extractContent, hasContent } from "./composerText";
+import { ensureChipId, registerChipRawText, chipRawTextOf, restoreChipToText } from "./chipRawText";
+import { showCtxMenu } from "../ContextMenu";
 import { getSettings } from "../../stores/settingsStore";
 import { createComposerUndo, type ComposerSnapshot, type SnapshotKind } from "../../services/composerUndo";
 import type { SlashCommand } from "../../stores/chatStore";
@@ -26,33 +30,16 @@ interface InputAreaProps {
 
 const CHIP_ICONS: Record<string, string> = { file: "📄", dir: "📁", line: "📄", panel: "📋", session: "💬", paste: "📋", desktop: "🖥️", "desktop-item": "📌" };
 
-/** Walk contenteditable DOM: text nodes → text, chips → @ref{...} or full text, <br> → newline */
-function extractContent(container: HTMLElement): string {
-  let result = "";
-  const walk = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      result += (node.textContent || "").replace(/\u00A0/g, " ");
-    } else if (node instanceof HTMLElement) {
-      if (node.dataset.ref) {
-        result += node.dataset.ref;
-      } else if (node.tagName === "BR") {
-        result += "\n";
-      } else {
-        for (const child of node.childNodes) walk(child);
-      }
-    }
-  };
-  for (const child of container.childNodes) walk(child);
-  return result.trim();
-}
+// contenteditable 的内容提取与「是否算内容」判定（语义见模块注释）
 
-/** True if the container has any text characters or chips */
-function hasContent(container: HTMLElement): boolean {
-  const text = extractContent(container);
-  return text.length > 0;
-}
-
-function insertChipAtCursor(container: HTMLElement, refText: string, label: string, anchorOffset = -1) {
+function insertChipAtCursor(
+  container: HTMLElement,
+  refText: string,
+  label: string,
+  anchorOffset = -1,
+  /** 文本→引用转换时用户粘贴的原文（供「还原为文本」） */
+  rawText?: string,
+) {
   const icon = (() => {
     for (const [type, emoji] of Object.entries(CHIP_ICONS)) {
       if (refText.startsWith(`@ref{${type}:`)) return emoji;
@@ -64,6 +51,8 @@ function insertChipAtCursor(container: HTMLElement, refText: string, label: stri
   chip.contentEditable = "false";
   chip.dataset.ref = refText;
   chip.textContent = `${icon} ${label}`;
+  ensureChipId(chip);
+  if (rawText) registerChipRawText(chip, rawText);
   Object.assign(chip.style, {
     display: "inline-flex", alignItems: "center", gap: "2px",
     padding: "1px 6px", fontSize: "calc(var(--font-scale, 1) * 12px)", fontFamily: "var(--font-sans)",
@@ -354,6 +343,41 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
     [snapshotNow, updateHasText],
   );
 
+  /**
+   * chip 右键菜单：粘贴内容被转成 chip 时保留了原文 —— 不想看 chip 可以还原。
+   * 也提供「删除」（与左键一致）作为显式入口。
+   */
+  const handleComposerContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      const chip = target?.closest?.("[data-ref]") as HTMLElement | null;
+      if (!chip || !divRef.current?.contains(chip)) return;
+      e.preventDefault();
+      const rawText = chipRawTextOf(chip);
+      showCtxMenu(e.clientX, e.clientY, [
+        ...(rawText !== null
+          ? [{
+              label: t("chat.chipRestoreText"),
+              action: () => {
+                restoreChipToText(chip);
+                updateHasText();
+                snapshotNow("edit");
+              },
+            }]
+          : []),
+        {
+          label: t("chat.chipDelete"),
+          action: () => {
+            chip.remove();
+            updateHasText();
+            snapshotNow("edit");
+          },
+        },
+      ]);
+    },
+    [snapshotNow, updateHasText],
+  );
+
   // 光标锚点更新：composer 处于 activeElement 时（聚焦态），selectionchange 随时记录偏移
   useEffect(() => {
     const onSelChange = () => {
@@ -368,23 +392,22 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
   }, []);
 
   // Handle plain-text insert (命令面板 atStart → 最前；其他 → 光标处)
+  //
+  // ⚠️ 光标一律走 setCaretWhenVisible：面板折叠时内容区是 display:none，
+  // focus() 不生效、选区渲染不出来；布局侧的「更新时自动展开」是随后异步完成的
+  //（用户实测回归：回复后文字预填了，光标却不在「」里）。
   useEventHandler<ChatInsertTextPayload>(Events.CHAT_INSERT_TEXT, ({ text: insertText, atStart, appendEnd, replySuffix, newlineBefore }) => {
     const el = divRef.current;
     if (!el) return;
     // 回复引用模式：若当前行有文字先换行，插入《选中文字》并把光标停在书名号中间
     if (replySuffix) {
-      el.focus();
+      el.focus(); // 可见时立即聚焦；折叠时是 no-op，由 setCaretWhenVisible 兜底
       if (newlineBefore && hasContent(el)) el.appendChild(document.createElement("br"));
       const prefix = document.createTextNode(insertText);          // 《选中文字
       el.appendChild(prefix);
       const suffix = document.createTextNode(replySuffix);         // 》
       el.appendChild(suffix);
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.setStart(prefix, prefix.length);                        // 光标停在 prefix 末尾（》前）
-      range.collapse(true);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
+      setCaretWhenVisible(el, prefix, prefix.length);              // 光标停在 prefix 末尾（》前）
       updateHasText();
       snapshotNow("edit");
       return;
@@ -395,30 +418,25 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
       // 插到最前面，光标移到插入文本末尾（便于继续输入参数）
       const node = document.createTextNode(insertText);
       el.insertBefore(node, el.firstChild);
-      const range = document.createRange();
-      range.setStart(node, node.length);
-      range.collapse(true);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
+      setCaretWhenVisible(el, node, node.length);
     } else if (appendEnd) {
       // 追加到末尾（划词/快捷提示多次发送层层追加）；focus() 会把选区塌缩到开头，
       // 若走光标分支会插到最前面造成倒序
       const node = document.createTextNode(insertText);
       el.appendChild(node);
-      const range = document.createRange();
-      range.setStart(node, node.length);
-      range.collapse(true);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
+      setCaretWhenVisible(el, node, node.length);
     } else if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
       const range = sel.getRangeAt(0);
       range.deleteContents();
-      range.insertNode(document.createTextNode(insertText));
+      const node = document.createTextNode(insertText);
+      range.insertNode(node);
       range.collapse(false);
       sel.removeAllRanges();
       sel.addRange(range);
     } else {
-      el.appendChild(document.createTextNode(insertText));
+      const node = document.createTextNode(insertText);
+      el.appendChild(node);
+      setCaretWhenVisible(el, node, node.length);
     }
     updateHasText();
     snapshotNow("edit");
@@ -441,7 +459,8 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
     const el = divRef.current;
     if (!el) return;
     const content = extractContent(el);
-    if (!content) return;
+    // 只有空白/零宽字符不算内容 —— 不能发出去一条看不见的消息
+    if (!hasContent(el)) return;
     onSend(content);
     el.innerHTML = "";
     setHasText(false);
@@ -598,7 +617,8 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
       if (decision.kind === "refs") {
         for (const r of decision.refs) {
           const refText = formatReference({ type: r.type, path: r.path, label: r.label });
-          insertChipAtCursor(el, refText, r.label, cursorOffsetRef.current);
+          // r.rawText 只有「文本转 chip」才有 —— 右键 chip 可还原成原文
+          insertChipAtCursor(el, refText, r.label, cursorOffsetRef.current, r.rawText);
         }
         updateHasText();
         snapshotNow("edit");
@@ -682,6 +702,7 @@ export function InputArea({ onSend, onInterrupt, streaming, topSlot, rightSlot, 
           // 布局侧据此判断「输入框有内容 → 阻止数据更新自动展开的收回」
           data-chat-input-has-content={hasText ? "1" : "0"}
           onClick={handleComposerClick}
+          onContextMenu={handleComposerContextMenu}
           onInput={handleInput}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}

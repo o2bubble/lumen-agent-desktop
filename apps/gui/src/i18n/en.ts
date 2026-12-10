@@ -422,6 +422,8 @@ const en: Locale = {
     disconnected: "Disconnected",
     streaming: "Thinking...",
     awaitingFirstChunk: "Waiting for model...",
+    chipRestoreText: "Restore as plain text",
+    chipDelete: "Remove reference",
     ready: "Ready",
     compacting: "Compacting...",
     streamStalled: "No response for {secs}s",
@@ -530,6 +532,7 @@ const en: Locale = {
     dockEmpty: "No minimized panels",
   },
   linkOpen: {
+    linkMenu: "Link",
     openWindow: "Open in Window",
     openBrowser: "Open in System Browser",
     copyLink: "Copy Link",

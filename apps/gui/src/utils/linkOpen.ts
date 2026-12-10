@@ -26,6 +26,34 @@ export function isExternalHttpUrl(href: string): boolean {
 }
 
 /**
+ * 文本中的 http(s) 链接片段（含起止偏移，供路径检测排除用）。
+ *
+ * 末尾的标点/引号/括号不属于链接 —— `见 https://a.com/x。` 的句号要剥掉，
+ * 否则会带进浏览器地址栏。中文标点与全角括号同样处理。
+ */
+// 中文字符/中文标点/全角字符不属于链接本体 —— 否则「https://a.com/x，然后」会把
+// 整句吞进去（URL 按理是 punycode / 百分号编码，不会裸着带中文）
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/gi;
+const URL_TRAILING_PUNCT = /[.,;:!?()\]}）】」』。，、！？；：]+$/;
+
+export function findExternalUrlSpans(text: string): { url: string; start: number; end: number }[] {
+  const out: { url: string; start: number; end: number }[] = [];
+  const re = new RegExp(URL_IN_TEXT.source, "gi");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const raw = m[0].replace(URL_TRAILING_PUNCT, "");
+    if (!isExternalHttpUrl(raw)) continue;
+    out.push({ url: raw, start: m.index, end: m.index + raw.length });
+  }
+  return out;
+}
+
+/** 文本里第一个 http(s) 链接（选区含链接时用它走链接动作）。 */
+export function findExternalUrl(text: string): string | null {
+  return findExternalUrlSpans(text)[0]?.url ?? null;
+}
+
+/**
  * 该 href 点击后是否会导致顶层导航（http(s) 或路径）。
  * 相对/绝对路径会解析到应用自身 origin → 必须 preventDefault，防主 GUI 被替换。
  * `mailto:`/`tel:`/`data:`/`javascript:`/`#`/空 不导航，交给浏览器默认。

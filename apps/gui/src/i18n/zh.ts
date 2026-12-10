@@ -422,6 +422,8 @@ const zh = {
     disconnected: "未连接",
     streaming: "思考中...",
     awaitingFirstChunk: "等待模型中...",
+    chipRestoreText: "还原为原始文本",
+    chipDelete: "删除引用",
     ready: "就绪",
     compacting: "压缩上下文中...",
     streamStalled: "已 {secs}s 无响应",
@@ -529,6 +531,7 @@ const zh = {
     dockEmpty: "没有最小化的面板",
   },
   linkOpen: {
+    linkMenu: "链接",
     openWindow: "内置窗口打开",
     openBrowser: "在系统浏览器打开",
     copyLink: "复制链接",
