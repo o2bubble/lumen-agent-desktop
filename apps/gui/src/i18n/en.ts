@@ -1197,6 +1197,7 @@ const en: Locale = {
     deliverCopyAll: "Copy all paths",
     deliverCopied: "Copied",
     deliverOpenExplorer: "Open in Explorer",
+    deliverOpenInExplorer: "Open containing folder",
     deliverCreated: "added",
     deliverModified: "changed",
     deliverDeleted: "deleted",

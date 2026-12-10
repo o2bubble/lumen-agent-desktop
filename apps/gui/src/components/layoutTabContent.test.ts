@@ -1233,14 +1233,16 @@ describe("悬停展开要还原「正常分配尺寸」而不是撑满", () => {
     }
   });
 
-  it("悬停的组不参与 centerIdx 的放大（它只要自己的比例）", () => {
+  it("悬停的组不参与空间吸收（它只要自己的比例）；相邻兄弟吸收折叠空间", () => {
     vi.stubGlobal("window", globalThis);
     setTree(collapsedInVertical());
     setHoverOpenGroup("hv");
     try {
       const html = render();
-      // 兄弟（索引 1，最大）是 centerIdx → 仍为 1 1 60%
-      expect(html).toMatch(/flex:1 1 60\.0%/);
+      // 兄弟是折叠组的相邻兄弟 → 吸收（grow 权重 = 折叠组尺寸 40），基础比例仍 60%
+      expect(html).toMatch(/flex:40\.0 1 60\.0%/);
+      // 悬停展开的组 wrapper 只拿回自己的比例，不带 grow
+      expect(html).toMatch(/flex:0 1 40\.0%/);
     } finally {
       setHoverOpenGroup(null);
     }

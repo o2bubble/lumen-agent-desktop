@@ -73,7 +73,7 @@ export function DeliverCard({ input }: { input: Record<string, unknown> | undefi
           />
           <IconBtn
             title={t("message.deliverOpenExplorer")}
-            onClick={() => openInExplorer(payload.items)}
+            onClick={() => openInExplorer(payload.items[0].path)}
             icon="explorer"
           />
         </span>
@@ -106,11 +106,17 @@ export function DeliverCard({ input }: { input: Record<string, unknown> | undefi
                 {item.note}
               </span>
             )}
-            <span style={{ marginLeft: "auto", flexShrink: 0, display: "flex" }}>
+            <span style={{ marginLeft: "auto", flexShrink: 0, display: "flex", alignItems: "center" }}>
               <IconBtn
                 title={t("message.deliverCopyPath")}
                 onClick={(e) => { e.stopPropagation(); copy(item.path, item.path); }}
                 active={copied === item.path}
+                small
+              />
+              <IconBtn
+                title={t("message.deliverOpenInExplorer")}
+                onClick={(e) => { e.stopPropagation(); openInExplorer(item.path); }}
+                icon="explorer"
                 small
               />
             </span>
@@ -185,15 +191,19 @@ function IconBtn({
   );
 }
 
-/** 在资源管理器里定位：取第一个条目所在目录（多文件时逐个打开会开一堆窗口）。 */
-async function openInExplorer(items: DeliverItem[]) {
-  const first = items[0];
-  if (!first) return;
+/**
+ * 在资源管理器里定位一个路径。
+ *
+ * 头部按钮传第一个条目（多文件时逐个打开会开一堆窗口）；每个子项右侧也有
+ * 自己的按钮 —— 交付里经常是「一个目录下多个文件」，打开哪一个要能点哪个。
+ */
+async function openInExplorer(path: string) {
+  if (!path) return;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("open_in_explorer", { path: first.path });
+    await invoke("open_in_explorer", { path });
   } catch {
-    addStatusMessage(t("message.deliverFailed", { path: first.path }), "error");
+    addStatusMessage(t("message.deliverFailed", { path }), "error");
   }
 }
 

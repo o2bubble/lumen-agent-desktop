@@ -1196,6 +1196,7 @@ const zh = {
     deliverCopyAll: "复制全部路径",
     deliverCopied: "已复制",
     deliverOpenExplorer: "在资源管理器中打开",
+    deliverOpenInExplorer: "打开所在文件夹",
     deliverCreated: "新增",
     deliverModified: "修改",
     deliverDeleted: "删除",

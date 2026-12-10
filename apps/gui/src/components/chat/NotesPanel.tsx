@@ -12,6 +12,7 @@ import { Events } from "../../services/events";
 import { windowBus } from "../../services/windowBus";
 import { showCtxMenu, type ContextMenuItem } from "../ContextMenu";
 import { NoteEditor, type NoteData, type SaveState } from "./NoteEditor";
+import { isNoteDirty } from "./noteDirty";
 
 // ─── Types ───
 
@@ -198,7 +199,8 @@ function ensureNotesStyles() {
 .ne-toolbar { display: flex; align-items: center; gap: 1px; padding: 4px 8px; border-bottom: 1px solid var(--border-light); background: var(--bg-surface); flex-shrink: 0; }
 .ne-sep { width: 1px; height: 16px; background: var(--border-light); margin: 0 4px; }
 .ne-tb { width: 26px; height: 24px; border-radius: 5px; border: none; background: transparent; color: var(--fg-secondary); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: all .12s ease; }
-.ne-tb:hover { background: var(--bg-hover); color: var(--fg-primary); }
+.ne-tb:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg-primary); }
+.ne-tb:disabled { opacity: .35; cursor: default; }
 .ne-mode { font-family: var(--font-mono); font-weight: 700; font-size: 10px; width: 30px; }
 .ne-mode.on { color: var(--accent); background: var(--accent-subtle); }
 .ne-tb-spacer { flex: 1; }
@@ -209,6 +211,10 @@ function ensureNotesStyles() {
 .ne-overflow-it svg { width: 14px; height: 14px; color: var(--fg-secondary); }
 .ne-table-pop { position: absolute; top: calc(100% + 4px); left: 8px; z-index: 70; min-width: 220px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: var(--shadow-md); padding: 10px; }
 .ne-scope-pop.fixed, .ne-overflow-pop.fixed, .ne-table-pop.fixed { position: fixed; z-index: 1000; }
+.ne-link-pop { position: absolute; top: calc(100% + 4px); left: 8px; z-index: 70; min-width: 240px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-radius: 8px; box-shadow: var(--shadow-md); padding: 10px; }
+.ne-link-pop.fixed { position: fixed; z-index: 1000; }
+.ne-link-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; font-size: 11px; color: var(--fg-secondary); }
+.ne-link-row input { font-size: 12px; font-family: inherit; padding: 4px 8px; border: 1px solid var(--border-light); border-radius: 4px; outline: none; background: var(--bg-root); color: var(--fg-primary); }
 .ne-table-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 11px; color: var(--fg-secondary); }
 .ne-table-row input { width: 44px; font-size: 12px; font-family: inherit; padding: 2px 6px; border: 1px solid var(--border-light); border-radius: 3px; outline: none; text-align: center; }
 .ne-table-acts { display: flex; gap: 6px; justify-content: flex-end; }
@@ -238,33 +244,33 @@ function ensureNotesStyles() {
 @keyframes np-blink { 50% { opacity: 0; } }
 
 /* Milkdown 正文样式 */
-#milkdown-editor, #milkdown-editor .milkdown, #milkdown-editor .editor { display: flex; flex-direction: column; flex: 1; }
-#milkdown-editor .ProseMirror { flex: 1; min-height: 100%; outline: none; font-size: calc(var(--font-scale, 1) * 14px); line-height: 1.7; color: var(--fg-primary); padding: 16px 20px; }
-#milkdown-editor .ProseMirror:focus { outline: none; }
-#milkdown-editor .ProseMirror p { margin: 0 0 0.75em 0; }
-#milkdown-editor .ProseMirror h1 { font-size: 1.6em; font-weight: 700; margin: 1.2em 0 0.4em; color: var(--fg-primary); border-bottom: 2px solid var(--border-medium); padding-bottom: 0.2em; }
-#milkdown-editor .ProseMirror h2 { font-size: 1.35em; font-weight: 600; margin: 1.1em 0 0.35em; color: var(--fg-primary); border-bottom: 1px solid var(--border-light); padding-bottom: 0.15em; }
-#milkdown-editor .ProseMirror h3 { font-size: 1.15em; font-weight: 600; margin: 1em 0 0.25em; color: var(--fg-primary); }
-#milkdown-editor .ProseMirror h4, #milkdown-editor .ProseMirror h5, #milkdown-editor .ProseMirror h6 { font-size: 1em; font-weight: 600; margin: 0.75em 0 0.25em; color: var(--fg-secondary); }
-#milkdown-editor .ProseMirror strong { font-weight: 700; color: var(--fg-primary); }
-#milkdown-editor .ProseMirror em { font-style: italic; }
-#milkdown-editor .ProseMirror s { text-decoration: line-through; color: var(--fg-muted); }
-#milkdown-editor .ProseMirror code { font-family: 'Cascadia Code','Fira Code',Consolas,monospace; font-size: 0.88em; padding: 1px 5px; border-radius: 3px; background: var(--bg-hover); color: var(--accent); }
-#milkdown-editor .ProseMirror a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-#milkdown-editor .ProseMirror ul, #milkdown-editor .ProseMirror ol { padding-left: 1.8em; margin: 0.5em 0; }
-#milkdown-editor .ProseMirror li { margin: 0.2em 0; }
-#milkdown-editor .ProseMirror li p { margin: 0; }
-#milkdown-editor .ProseMirror blockquote { margin: 0.75em 0; padding: 8px 16px; border-left: 3px solid var(--accent); background: var(--accent-subtle); border-radius: 0 4px 4px 0; color: var(--fg-secondary); }
-#milkdown-editor .ProseMirror blockquote p { margin: 0.3em 0; }
-#milkdown-editor .ProseMirror pre { margin: 0.75em 0; padding: 12px 16px; background: var(--bg-hover); border: 1px solid var(--border-light); border-radius: 6px; overflow-x: auto; }
-#milkdown-editor .ProseMirror pre code { font-family: 'Cascadia Code','Fira Code',Consolas,monospace; font-size: 0.85em; line-height: 1.5; background: none; padding: 0; color: var(--fg-primary); }
-#milkdown-editor .ProseMirror table { margin: 0.75em 0; border-collapse: collapse; width: 100%; }
-#milkdown-editor .ProseMirror th, #milkdown-editor .ProseMirror td { border: 1px solid var(--border-light); padding: 6px 12px; font-size: 0.92em; text-align: left; }
-#milkdown-editor .ProseMirror th { background: var(--bg-surface); font-weight: 600; }
-#milkdown-editor .ProseMirror tr:nth-child(even) td { background: var(--bg-hover); }
-#milkdown-editor .ProseMirror hr { margin: 1.5em 0; border: none; border-top: 1px solid var(--border-medium); }
-#milkdown-editor .ProseMirror img { max-width: 100%; border-radius: 4px; }
-#milkdown-editor .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--fg-muted); opacity: 0.5; pointer-events: none; float: left; height: 0; }
+.ne-content, .ne-content .milkdown, .ne-content .editor { display: flex; flex-direction: column; flex: 1; }
+.ne-content .ProseMirror { flex: 1; min-height: 100%; outline: none; font-size: calc(var(--font-scale, 1) * 14px); line-height: 1.7; color: var(--fg-primary); padding: 16px 20px; }
+.ne-content .ProseMirror:focus { outline: none; }
+.ne-content .ProseMirror p { margin: 0 0 0.75em 0; }
+.ne-content .ProseMirror h1 { font-size: 1.6em; font-weight: 700; margin: 1.2em 0 0.4em; color: var(--fg-primary); border-bottom: 2px solid var(--border-medium); padding-bottom: 0.2em; }
+.ne-content .ProseMirror h2 { font-size: 1.35em; font-weight: 600; margin: 1.1em 0 0.35em; color: var(--fg-primary); border-bottom: 1px solid var(--border-light); padding-bottom: 0.15em; }
+.ne-content .ProseMirror h3 { font-size: 1.15em; font-weight: 600; margin: 1em 0 0.25em; color: var(--fg-primary); }
+.ne-content .ProseMirror h4, .ne-content .ProseMirror h5, .ne-content .ProseMirror h6 { font-size: 1em; font-weight: 600; margin: 0.75em 0 0.25em; color: var(--fg-secondary); }
+.ne-content .ProseMirror strong { font-weight: 700; color: var(--fg-primary); }
+.ne-content .ProseMirror em { font-style: italic; }
+.ne-content .ProseMirror s { text-decoration: line-through; color: var(--fg-muted); }
+.ne-content .ProseMirror code { font-family: 'Cascadia Code','Fira Code',Consolas,monospace; font-size: 0.88em; padding: 1px 5px; border-radius: 3px; background: var(--bg-hover); color: var(--accent); }
+.ne-content .ProseMirror a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.ne-content .ProseMirror ul, .ne-content .ProseMirror ol { padding-left: 1.8em; margin: 0.5em 0; }
+.ne-content .ProseMirror li { margin: 0.2em 0; }
+.ne-content .ProseMirror li p { margin: 0; }
+.ne-content .ProseMirror blockquote { margin: 0.75em 0; padding: 8px 16px; border-left: 3px solid var(--accent); background: var(--accent-subtle); border-radius: 0 4px 4px 0; color: var(--fg-secondary); }
+.ne-content .ProseMirror blockquote p { margin: 0.3em 0; }
+.ne-content .ProseMirror pre { margin: 0.75em 0; padding: 12px 16px; background: var(--bg-hover); border: 1px solid var(--border-light); border-radius: 6px; overflow-x: auto; }
+.ne-content .ProseMirror pre code { font-family: 'Cascadia Code','Fira Code',Consolas,monospace; font-size: 0.85em; line-height: 1.5; background: none; padding: 0; color: var(--fg-primary); }
+.ne-content .ProseMirror table { margin: 0.75em 0; border-collapse: collapse; width: 100%; }
+.ne-content .ProseMirror th, .ne-content .ProseMirror td { border: 1px solid var(--border-light); padding: 6px 12px; font-size: 0.92em; text-align: left; }
+.ne-content .ProseMirror th { background: var(--bg-surface); font-weight: 600; }
+.ne-content .ProseMirror tr:nth-child(even) td { background: var(--bg-hover); }
+.ne-content .ProseMirror hr { margin: 1.5em 0; border: none; border-top: 1px solid var(--border-medium); }
+.ne-content .ProseMirror img { max-width: 100%; border-radius: 4px; }
+.ne-content .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--fg-muted); opacity: 0.5; pointer-events: none; float: left; height: 0; }
 `;
   document.head.appendChild(style);
 }
@@ -315,6 +321,11 @@ export default function NotesPanel() {
   const filterBtnRef = useRef<HTMLButtonElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout>>();
+  /** 已安排但尚未落盘的笔记（2s 防抖窗内）。切笔记 / 卸载时先冲掉它。 */
+  const pendingSaveRef = useRef<NoteData | null>(null);
+  /** 当前选中的 id —— 异步保存回来时判断要不要回写 UI（期间可能已切走）。 */
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
 
   // ── 窄屏检测（决定列表/编辑器单栏推入） ──
   useEffect(() => {
@@ -337,6 +348,9 @@ export default function NotesPanel() {
       let result: NoteSummary[];
       if (q) {
         result = await invoke<NoteSummary[]>("note_search", { query: q, scope, limit: 200 });
+        // note_search 不带 tag 参数 —— 搜索态下标签筛选在客户端补上，
+        // 否则筛选 chip 还挂着却不生效（列表与筛选条件不一致）
+        if (tagFilter) result = result.filter((n) => n.tags.includes(tagFilter));
       } else {
         result = await invoke<NoteSummary[]>("note_list", { scope, tag: tagFilter || undefined, limit: 200 });
       }
@@ -369,12 +383,16 @@ export default function NotesPanel() {
 
   useEventHandler(Events.NOTES_CHANGED, () => {
     loadList();
-    if (selectedId) {
-      invoke<NoteData>("note_get", { id: selectedId }).then((n) => {
-        setNote(n);
-        savedNoteRef.current = n;
-      }).catch(() => setNote(null));
-    }
+    if (!selectedId) return;
+    // 本地有未落盘的改动（正在输入，2s 防抖窗内）→ 不拿服务端快照覆盖编辑器。
+    // 覆盖会连带 Milkdown 重建（远端同步路径），把正在打的字整段吞掉；等本地
+    // 保存完成后（savedNoteRef 追上）下一轮同步自然会刷新。
+    const saved = savedNoteRef.current;
+    if (note && saved && note.id === selectedId && isNoteDirty(note, saved)) return;
+    invoke<NoteData>("note_get", { id: selectedId }).then((n) => {
+      setNote(n);
+      savedNoteRef.current = n;
+    }).catch(() => setNote(null));
   });
 
   // ── 载入选中笔记 ──
@@ -390,37 +408,73 @@ export default function NotesPanel() {
   }, [selectedId]);
 
   // ── 保存 ──
+  //
+  // 异步返回时只在「仍停在这篇笔记」才回写 UI —— 切笔记瞬间到达的保存响应
+  // 不能把刚切过去的另一篇覆盖回旧的（pendingSaveRef 冲刷也走这条路径）。
   const handleSave = useCallback(async (data: NoteData) => {
-    setSaveState("saving");
+    const isCurrent = () => selectedIdRef.current === data.id;
+    if (isCurrent()) setSaveState("saving");
     try {
+      const saved = savedNoteRef.current;
       const changed: Record<string, unknown> = {};
-      if (!savedNoteRef.current || data.title !== savedNoteRef.current.title) changed.title = data.title;
-      if (!savedNoteRef.current || data.content !== savedNoteRef.current.content) changed.content = data.content;
-      if (!savedNoteRef.current || data.scope !== savedNoteRef.current.scope) changed.scope = data.scope;
-      if (!savedNoteRef.current || JSON.stringify(data.tags) !== JSON.stringify(savedNoteRef.current.tags)) changed.tags = data.tags;
-      if (Object.keys(changed).length === 0) { setSaveState("saved"); return; }
+      if (!saved || data.title !== saved.title) changed.title = data.title;
+      if (!saved || data.content !== saved.content) changed.content = data.content;
+      if (!saved || data.scope !== saved.scope) changed.scope = data.scope;
+      if (!saved || JSON.stringify(data.tags) !== JSON.stringify(saved.tags)) changed.tags = data.tags;
+      if (Object.keys(changed).length === 0) { if (isCurrent()) setSaveState("saved"); return; }
       const updated = await invoke<NoteData>("note_update", { id: data.id, input: changed });
-      setNote(updated);
-      savedNoteRef.current = updated;
-      setSaveState("saved");
+      // savedNoteRef 只有当前笔记的才更新：留着另一篇的旧快照会把后续
+      // 「有改动吗」的判定带偏。
+      if (isCurrent()) {
+        setNote(updated);
+        savedNoteRef.current = updated;
+        setSaveState("saved");
+      }
     } catch (e: any) {
-      setSaveState("error");
+      if (isCurrent()) setSaveState("error");
       addStatusMessage(t("notes.saveFailed", { e: String(e) }), "error");
     }
   }, []);
 
   useEffect(() => {
     if (!note) return;
-    if (savedNoteRef.current?.id === note.id &&
-        savedNoteRef.current?.title === note.title &&
-        savedNoteRef.current?.content === note.content &&
-        savedNoteRef.current?.scope === note.scope &&
-        JSON.stringify(savedNoteRef.current?.tags) === JSON.stringify(note.tags)) return;
+    const saved = savedNoteRef.current;
+    if (saved && saved.id === note.id && !isNoteDirty(note, saved)) {
+      if (pendingSaveRef.current?.id === note.id) pendingSaveRef.current = null;
+      return;
+    }
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
-    autoSaveTimer.current = setTimeout(() => handleSave(note), 2000);
+    pendingSaveRef.current = note;
+    autoSaveTimer.current = setTimeout(() => {
+      pendingSaveRef.current = null;
+      void handleSave(note);
+    }, 2000);
     return () => { if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?.title, note?.content, note?.scope, note?.tags]);
+
+  // 切笔记：上一篇在防抖窗内的改动立即冲掉（否则静默丢失）
+  const prevNoteIdForFlushRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prevId = prevNoteIdForFlushRef.current;
+    const curId = note?.id ?? null;
+    prevNoteIdForFlushRef.current = curId;
+    if (!prevId || prevId === curId) return;
+    const pend = pendingSaveRef.current;
+    if (pend && pend.id === prevId) {
+      pendingSaveRef.current = null;
+      void handleSave(pend);
+    }
+  }, [note?.id, handleSave]);
+
+  // 面板卸载：同样冲一次（关面板/切工作区前的最后 2 秒不能白打）
+  useEffect(() => () => {
+    const pend = pendingSaveRef.current;
+    if (pend) { pendingSaveRef.current = null; void handleSave(pend); }
+  }, [handleSave]);
+
+  // 切笔记时把保存状态复位 —— 上一篇的 error 不该挂在新笔记头上
+  useEffect(() => { setSaveState("saved"); }, [selectedId]);
 
   // ── 增删 ──
   const handleCreate = async () => {
@@ -467,9 +521,11 @@ export default function NotesPanel() {
       addStatusMessage(t("notes.deletedBatch", { count: selectedIds.size }), "success");
       if (selectedId && selectedIds.has(selectedId)) { setSelectedId(null); setView("list"); }
       setSelectedIds(new Set());
-      await loadList();
     } catch (e: any) {
+      // 中途失败时前面的可能已删掉 —— 列表必须重拉，否则已删的行还留在界面上
       addStatusMessage(t("notes.batchDeleteFailed", { e: String(e) }), "error");
+    } finally {
+      await loadList();
     }
   };
 
@@ -528,6 +584,8 @@ export default function NotesPanel() {
   //    生效条件（面板内、非编辑态）由本组件负责 —— 注册表只管键位定义。 ──
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      // 输入法组词中的按键不算快捷键 —— 拼音确认用的回车/Esc 不能触发新建/清多选
+      if (e.isComposing || e.keyCode === 229) return;
       const target = e.target as HTMLElement;
       const inNotes = !!rootRef.current && rootRef.current.contains(target);
       const editingElsewhere = !!target.closest?.("input, textarea, [contenteditable='true'], .ProseMirror") && !inNotes;

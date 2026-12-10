@@ -33,6 +33,12 @@ vi.mock("../stores/layoutStore", () => ({
 }));
 vi.mock("../components/chat/useChatBridge", () => ({ switchSession: vi.fn() }));
 
+// 插件文件类型路由（Office 文档等）。默认 null = 没有插件接手。
+const findFileTypeHandler = vi.fn();
+vi.mock("./pluginFileTypes", () => ({
+  findFileTypeHandler: (...a: unknown[]) => findFileTypeHandler(...a),
+}));
+
 async function load() {
   vi.resetModules();
   return import("./referenceActions");
@@ -45,6 +51,30 @@ describe("openPathInEditor — 按类型分流", () => {
     readFile.mockClear();
     invoke.mockClear();
     addStatusMessage.mockClear();
+    findFileTypeHandler.mockReset();
+    findFileTypeHandler.mockReturnValue(null);
+  });
+
+  // 插件声明的文件类型（如装了 office-preview 的 docx）必须走预览，
+  // 不能"当文本读 → 失败 → 资源管理器"（2026-12-10 用户实测：交付卡片点 docx
+  // 明明装了插件却只弹资源管理器）。
+  it("插件接手的类型（docx）→ 走预览，不读文本、不弹资源管理器", async () => {
+    const { openPathInEditor } = await load();
+    findFileTypeHandler.mockReturnValue({ fullPanelId: "plugin:office-preview:preview" });
+    const ok = await openPathInEditor("C:/w/示例文档.docx");
+    expect(ok).toBe(true);
+    expect(openPreview).toHaveBeenCalledWith("C:/w/示例文档.docx", "示例文档.docx");
+    expect(readFile).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("open_in_explorer", expect.anything());
+  });
+
+  it("插件没接手时，二进制仍按原路回退资源管理器（不改变旧行为）", async () => {
+    const { openPathInEditor } = await load();
+    readFile.mockRejectedValue(new Error("binary"));
+    invoke.mockResolvedValue(undefined);
+    await openPathInEditor("C:/w/unknown.docx");
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("open_in_explorer", { path: "C:/w/unknown.docx" });
   });
 
   it("图片/PDF → 走预览（不当文本读，否则读出乱码）", async () => {

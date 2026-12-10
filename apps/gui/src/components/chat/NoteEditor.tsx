@@ -109,12 +109,22 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
   const [showTablePopover, setShowTablePopover] = useState(false);
   const [tableCols, setTableCols] = useState(3);
   const [tableRows, setTableRows] = useState(3);
+  const [showLinkPopover, setShowLinkPopover] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("https://");
   const [scopeDraft, setScopeDraft] = useState(note.scope);
   const [scopeFocused, setScopeFocused] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [assocOpen, setAssocOpen] = useState(true);
   const editorReady = useRef(false);
   const editorRef = useRef<any>(null);
+  // Milkdown 的 editorViewCtx（slice 名是 "editorView"）—— init 时缓存，
+  // 工具栏/右键菜单需要同步取 view。**不能**用字符串 "prosemirrorView"：
+  // 按名字查不到 slice 会直接 throw contextNotFound（早先 hr/链接按钮与
+  // 选中发送整个静默失效就是这个）。
+  const viewSliceRef = useRef<any>(null);
+  // 每实例独立的容器 —— 曾经用全局 id="milkdown-editor"，同一面板被浮动复用
+  // 时第二个编辑器会清空并渲染进第一个实例的容器。
+  const contentRef = useRef<HTMLDivElement>(null);
   const noteRef = useRef(note);
   useEffect(() => { noteRef.current = note; }, [note]);
   // Last markdown the Milkdown editor itself emitted. Used to tell a LOCAL
@@ -131,6 +141,22 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setScopeDraft(note.scope); }, [note.id, note.scope]);
+  // 切换笔记时清掉属于上一篇的输入态 —— 否则在标签输入框敲了一半切走，
+  // 回车会把半截文字（或拼音）加到下一篇笔记上。
+  useEffect(() => {
+    setTagInput("");
+    setOverflowOpen(false);
+    setShowTablePopover(false);
+    setShowLinkPopover(false);
+  }, [note.id]);
+
+  /** 取 ProseMirror view（编辑器未就绪 / 已销毁 → null）。 */
+  const getView = useCallback(() => {
+    const slice = viewSliceRef.current;
+    const ctx = editorRef.current?.ctx;
+    if (!slice || !ctx) return null;
+    try { return (ctx.get(slice) as any) ?? null; } catch { return null; }
+  }, []);
 
   const update = useCallback((patch: Partial<NoteData>) => {
     onChange({ ...note, ...patch });
@@ -155,17 +181,18 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
     if (rawMode) return;
     let cancelled = false;
     editorReady.current = false;
-    const container = document.getElementById("milkdown-editor");
+    const container = contentRef.current;
     if (!container) return;
     container.innerHTML = "";
 
     (async () => {
-      const { Editor, rootCtx, defaultValueCtx } = await import("@milkdown/kit/core");
+      const { Editor, rootCtx, defaultValueCtx, editorViewCtx } = await import("@milkdown/kit/core");
       const { commonmark } = await import("@milkdown/kit/preset/commonmark");
       const { gfm } = await import("@milkdown/kit/preset/gfm");
       const { history } = await import("@milkdown/kit/plugin/history");
       const { listener, listenerCtx } = await import("@milkdown/kit/plugin/listener");
       if (cancelled) return;
+      viewSliceRef.current = editorViewCtx;
       const editor = Editor.make()
         .config((ctx) => {
           ctx.set(rootCtx, container);
@@ -184,13 +211,21 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
         .use(listener)
         .create();
       const ed = await editor;
-      if (cancelled) { ed.destroy(); return; }
+      if (cancelled) { void ed.destroy(); return; }
       editorRef.current = ed;
       editorReady.current = true;
-      return () => { ed.destroy(); };
     })();
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      editorReady.current = false;
+      // **必须销毁旧编辑器**：切换笔记 / 切回 WYSIWYG / 远端同步都会重建，
+      // 早先这里只清 cancelled、把 destroy 写成了 async IIFE 的返回值（没人用），
+      // 每次切换泄漏一个 Editor（history 插件、DOM 监听都跟着留着）。
+      const ed = editorRef.current;
+      editorRef.current = null;
+      if (ed) { try { void Promise.resolve(ed.destroy()).catch(() => {}); } catch { /* 已销毁 */ } }
+    };
   }, [note.id, rawMode, onChange, reinitToken]); // re-init when switching notes, toggling raw mode, or a remote body sync
 
   // ── Remote body sync ──
@@ -200,8 +235,13 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
   // WITHOUT a local Milkdown edit (lastMdRef unchanged). Bump reinitToken so the
   // WYSIWYG editor re-creates with the new body. Local echoes are skipped.
   useEffect(() => {
-    if (rawMode) return;
     if (note.content === lastMdRef.current) return;
+    if (rawMode) {
+      // 原始模式里的编辑直接记入基线：切回 WYSIWYG 时 init 本来就会用最新
+      // content 重建，不必再经 reinitToken，否则来回切一次建两个编辑器。
+      lastMdRef.current = note.content;
+      return;
+    }
     setReinitToken((k) => k + 1);
     lastMdRef.current = note.content;
   }, [note.content, rawMode]);
@@ -212,11 +252,12 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
     if (!gfm) return;
     (gfm as any).insertTableCommand?.run({ row: tableRows, col: tableCols });
     setShowTablePopover(false);
-    const view: any = editorRef.current?.ctx?.get?.("prosemirrorView");
-    view?.focus();
-  }, [tableRows, tableCols]);
+    getView()?.focus();
+  }, [tableRows, tableCols, getView]);
 
   const toolAction = useCallback(async (action: string) => {
+    // 原始模式没有 ProseMirror —— 命令对象已随编辑器销毁，调用会抛
+    if (rawMode) return;
     if (action === "table") { setShowTablePopover(true); return; }
     const [cm, gfm] = await Promise.all([
       import("@milkdown/preset-commonmark"),
@@ -237,7 +278,7 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
         case "quote": cm.wrapInBlockquoteCommand.run(); break;
         case "codeblock": cm.createCodeBlockCommand.run(); break;
         case "hr": {
-          const view: any = editorRef.current?.ctx?.get?.("prosemirrorView");
+          const view = getView();
           if (view) {
             const hrType = view.state.schema.nodes.horizontal_rule;
             if (hrType) view.dispatch(view.state.tr.replaceSelectionWith(hrType.create()));
@@ -245,32 +286,47 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
           break;
         }
         case "link": {
-          const view: any = editorRef.current?.ctx?.get?.("prosemirrorView");
+          // 原生 prompt 在 WebView2 里静默失效（恒返回 null）——改走自绘输入弹层
+          const view = getView();
           if (view && view.state.selection.empty === false) {
-            const href = window.prompt(t("notes.linkUrl"), "https://");
-            if (href) view.dispatch(view.state.tr.addMark(view.state.selection.from, view.state.selection.to, view.state.schema.marks.link.create({ href })));
+            setLinkUrl("https://");
+            setShowLinkPopover(true);
           }
           break;
         }
       }
     } finally {
-      const view: any = editorRef.current?.ctx?.get?.("prosemirrorView");
-      view?.focus();
+      // 弹层模式下先把焦点留在弹层输入框
+      if (action !== "link") getView()?.focus();
     }
-  }, []);
+  }, [getView, rawMode]);
+
+  /** 把输入弹层里的链接以 mark 应用到打开弹层时的选区上 */
+  const applyLink = useCallback(() => {
+    const view = getView();
+    const href = linkUrl.trim();
+    setShowLinkPopover(false);
+    if (!view || !href) return;
+    const { from, to, empty } = view.state.selection;
+    const linkMark = view.state.schema.marks.link;
+    if (!empty && linkMark) {
+      view.dispatch(view.state.tr.addMark(from, to, linkMark.create({ href })));
+    }
+    view.focus();
+  }, [getView, linkUrl]);
 
   // ── 弹层点击外部关闭（溢出菜单 + 表格弹层） ──
   useEffect(() => {
-    if (!overflowOpen && !showTablePopover) return;
+    if (!overflowOpen && !showTablePopover && !showLinkPopover) return;
     const h = (e: MouseEvent) => {
       const el = e.target as HTMLElement;
       const inToolbar = toolbarRef.current?.contains(el);
-      const inPop = !!el.closest(".ne-overflow-pop") || !!el.closest(".ne-table-pop");
-      if (!inToolbar && !inPop) { setOverflowOpen(false); setShowTablePopover(false); }
+      const inPop = !!el.closest(".ne-overflow-pop") || !!el.closest(".ne-table-pop") || !!el.closest(".ne-link-pop");
+      if (!inToolbar && !inPop) { setOverflowOpen(false); setShowTablePopover(false); setShowLinkPopover(false); }
     };
     document.addEventListener("mousedown", h);
     return () => document.removeEventListener("mousedown", h);
-  }, [overflowOpen, showTablePopover]);
+  }, [overflowOpen, showTablePopover, showLinkPopover]);
 
   // ── Scope ──
   const scopeMatches = scopeOptions.filter((s) => s.toLowerCase().includes(scopeDraft.toLowerCase()));
@@ -288,6 +344,7 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
   const scopePos = useAnchored(scopeShow, scopeAnchorRef, { width: 200 });
   const overflowPos = useAnchored(overflowOpen, overflowWrapRef, { align: "right", width: 160 });
   const tablePos = useAnchored(showTablePopover, toolbarRef, { width: 220, gap: 4, offset: 8 });
+  const linkPos = useAnchored(showLinkPopover, toolbarRef, { width: 240, gap: 4, offset: 8 });
 
   // ── Tags ──
   const addTag = () => {
@@ -302,7 +359,7 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
     { label: t("notes.sendSelectionToChat"), action: () => windowBus.emit(Events.CHAT_ADD_REFERENCE, { reference: { type: "note", path: note.id, label: sel.slice(0, 60) } }) },
   ]);
   const getSelectionText = () => {
-    const view: any = editorRef.current?.ctx?.get?.("prosemirrorView");
+    const view = getView();
     if (view) {
       const { from, to } = view.state.selection;
       const txt = view.state.doc.textBetween(from, to);
@@ -329,7 +386,13 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
             onFocus={() => setScopeFocused(true)}
             onBlur={() => setScopeFocused(false)}
             onChange={(e) => setScopeDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitScope(scopeDraft); } if (e.key === "Escape") setScopeFocused(false); }}
+            onKeyDown={(e) => {
+              // 输入法组词中的回车/退格不是"确认" —— 否则拼音打到一半按回车就把半截拼音
+              // 提交成 scope 了（中文输入必现）
+              if (e.nativeEvent.isComposing || (e.nativeEvent as KeyboardEvent).keyCode === 229) return;
+              if (e.key === "Enter") { e.preventDefault(); commitScope(scopeDraft); }
+              if (e.key === "Escape") setScopeFocused(false);
+            }}
             placeholder={t("notes.scopePlaceholder")}
             spellCheck={false}
           />
@@ -344,7 +407,12 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
           className="ne-tag-input"
           value={tagInput}
           onChange={(e) => setTagInput(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") addTag(); if (e.key === "Escape") (e.target as HTMLInputElement).blur(); }}
+          onKeyDown={(e) => {
+            // 同 scope：输入法组词的回车不能当作"确认标签"（否则会把拼音加进 tags）
+            if (e.nativeEvent.isComposing || (e.nativeEvent as KeyboardEvent).keyCode === 229) return;
+            if (e.key === "Enter") addTag();
+            if (e.key === "Escape") (e.target as HTMLInputElement).blur();
+          }}
           placeholder={t("notes.tagPlaceholder")}
         />
       </div>
@@ -355,7 +423,7 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
           tool.sep ? (
             <span key={i} className="ne-sep" />
           ) : (
-            <button key={i} type="button" className="ne-tb" title={t("notes." + tool.title)} onClick={() => toolAction(tool.action!)}>
+            <button key={i} type="button" className="ne-tb" title={t("notes." + tool.title)} disabled={rawMode} onClick={() => toolAction(tool.action!)}>
               {tool.icon}
             </button>
           )
@@ -406,6 +474,29 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
         </div>,
         document.body
       )}
+      {showLinkPopover && linkPos && createPortal(
+        <div className="ne-link-pop fixed" style={{ left: linkPos.left, top: linkPos.top }} data-od-id="notes-link-pop">
+          <div className="ne-link-row">
+            <label>{t("notes.linkUrl")}</label>
+            <input
+              autoFocus
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || (e.nativeEvent as KeyboardEvent).keyCode === 229) return;
+                if (e.key === "Enter") { e.preventDefault(); applyLink(); }
+                if (e.key === "Escape") setShowLinkPopover(false);
+              }}
+              spellCheck={false}
+            />
+          </div>
+          <div className="ne-table-acts">
+            <button type="button" className="ne-btn-ghost" onClick={() => setShowLinkPopover(false)}>{t("notes.cancel")}</button>
+            <button type="button" className="ne-btn-primary" onClick={applyLink}>{t("notes.tableInsert")}</button>
+          </div>
+        </div>,
+        document.body
+      )}
 
       {/* 正文 */}
       {rawMode ? (
@@ -423,7 +514,7 @@ export function NoteEditor({ note, scopeOptions, saveState, onChange, onDelete, 
         />
       ) : (
         <div
-          id="milkdown-editor"
+          ref={contentRef}
           className="ne-content"
           onContextMenu={(e) => {
             const sel = getSelectionText();

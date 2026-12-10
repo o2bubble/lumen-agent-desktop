@@ -24,9 +24,15 @@ async function resolveOpenPath(path: string): Promise<string> {
 
 /**
  * 在编辑器里打开一个路径 —— **全应用唯一的入口**，按类型分流：
+ * - 插件声明的文件类型（Office 文档等，见 `pluginFileTypes`）→ `openPreview`，
+ *   由 PreviewSurface 路由到插件面板渲染（与文件树双击同一条路）
  * - 图片 / PDF（`isPreviewable`）→ `openPreview`（由 FilePreview 用 read_bytes 加载）
  * - 其它（文本）→ 读内容后 `openFile`
  * - 读失败（二进制 / 超大 / 特殊文件）→ **回退到资源管理器**并提示，不让用户"点了没反应"
+ *
+ * 插件类型必须**排在文本读取之前**：.docx 当文本读必然失败，最后落到
+ * 资源管理器兜底 —— 用户明明装了 office-preview、点交付卡片却只弹资源管理器
+ * （2026-12-10 用户实测）。文件树（FileBrowserPanel）早就走插件分流了，这里漏了。
  *
  * 抽成公开函数是因为这条分流逻辑被多处需要（消息里的路径链接、划词工具栏、
  * 引用跳转…）。各写一份的话，改了一处忘了另一处就会出现"这里能开、那里打不开"
@@ -45,7 +51,15 @@ export async function openPathInEditor(originalPath: string, opts?: {
   // 「打开成功 → 编辑 → 保存」会写到工作区下的错误位置（save_file 不解析）。
   const path = await resolveOpenPath(originalPath);
   const name = path.split(/[/\\]/).pop() || path;
-  if (isPreviewable(path)) {
+  // 插件声明的文件类型优先（与 FileBrowserPanel 的 openFileAt 同序）
+  let pluginHandled = false;
+  try {
+    const { findFileTypeHandler } = await import("./pluginFileTypes");
+    pluginHandled = !!findFileTypeHandler(path);
+  } catch {
+    pluginHandled = false; // 插件清单不可用 → 按原分流走
+  }
+  if (pluginHandled || isPreviewable(path)) {
     editorStore.openPreview(path, name);
     return true;
   }

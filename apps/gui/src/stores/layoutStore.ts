@@ -1716,6 +1716,21 @@ function setNodeVisibility(nodeId: string, v: Visibility) {
   );
 }
 
+/**
+ * 收回/归还空间时找**同方向相邻**的兄弟（离自己最近、尺寸 > 0 的那个）。
+ *
+ * 早先用「最大的兄弟」接空间 —— 收起一个组，涨大的可能是隔了两个位置的
+ * 另一个区域（用户实测：「其他跟他没关系的布局区域组件也会跳变」）。
+ * 相邻优先：先看后面（右/下），没有再看前面（左/上），与视觉方向一致。
+ */
+function adjacentSiblingIndex(sizes: number[], idx: number): number {
+  for (let d = 1; d < sizes.length; d++) {
+    if (idx + d < sizes.length && sizes[idx + d] > 0) return idx + d;
+    if (idx - d >= 0 && sizes[idx - d] > 0) return idx - d;
+  }
+  return -1;
+}
+
 function redistributeSizes(groupId: string, toZero: boolean) {
   const parent = findParentSplit(tree, groupId);
   if (!parent || parent.split.children.length <= 1) return;
@@ -1724,24 +1739,16 @@ function redistributeSizes(groupId: string, toZero: boolean) {
     if (sizes[parent.index] <= 0) return;
     const freed = sizes[parent.index];
     sizes[parent.index] = 0;
-    // Give all freed space to the largest visible sibling
-    let largest = -1;
-    let maxSize = 0;
-    for (let i = 0; i < sizes.length; i++) {
-      if (i !== parent.index && sizes[i] > maxSize) { maxSize = sizes[i]; largest = i; }
-    }
-    if (largest >= 0 && sizes[largest] > 0) {
-      sizes[largest] += freed;
-    }
+    // 收回的空间给相邻兄弟
+    const adj = adjacentSiblingIndex(sizes, parent.index);
+    if (adj >= 0) sizes[adj] += freed;
   } else {
     if (sizes[parent.index] > 0) return;
-    let takeFrom = 0;
-    let maxSize = 0;
-    for (let i = 0; i < sizes.length; i++) {
-      if (i !== parent.index && sizes[i] > maxSize) { maxSize = sizes[i]; takeFrom = i; }
-    }
+    // 从相邻兄弟那里取
+    const adj = adjacentSiblingIndex(sizes, parent.index);
+    if (adj < 0) return;
     const defaultSize = 25;
-    sizes[takeFrom] = Math.max(25, sizes[takeFrom] - defaultSize);
+    sizes[adj] = Math.max(25, sizes[adj] - defaultSize);
     sizes[parent.index] = defaultSize;
   }
   // 两种分支算出来的和都可能是 100 以外的数（例如兄弟只剩 10 时强给 25）。
@@ -1766,12 +1773,10 @@ function ensurePositiveSizesAlongPath(nodeId: string) {
     if (!p) break;
     if (p.split.sizes[p.index] <= 0 && p.split.children.length > 1) {
       const sizes = [...p.split.sizes];
-      let takeFrom = -1;
-      let maxSize = 0;
-      sizes.forEach((s, i) => {
-        if (i !== p.index && s > maxSize) { maxSize = s; takeFrom = i; }
-      });
-      if (takeFrom >= 0 && maxSize > 0) {
+      // 同样从**相邻**兄弟取（而不是最大兄弟）—— 恢复一列不该让远处的区域缩水
+      const takeFrom = adjacentSiblingIndex(sizes, p.index);
+      if (takeFrom >= 0) {
+        const maxSize = sizes[takeFrom];
         const give = Math.min(25, maxSize / 2);
         sizes[takeFrom] = maxSize - give;
         sizes[p.index] = give;

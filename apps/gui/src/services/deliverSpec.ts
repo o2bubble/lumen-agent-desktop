@@ -61,7 +61,7 @@ export const DELIVER_TOOL_DEF = {
   description:
     "Hand off finished work to the user: list the files you created, modified or deleted this turn so they appear as a clickable delivery card in the chat. " +
     "Use it once at the END of a turn that produced or changed files — not for files you merely read. " +
-    "Clicking an item opens it in the GUI (preview for images/PDF, editor for text); items that can't be opened fall back to the file explorer. " +
+    "Clicking an item opens it in the GUI (preview for images/PDF and plugin-handled documents such as Office files, editor for text); items that can't be opened fall back to the file explorer. " +
     "Relative paths resolve against the workspace root. Do not also paste the paths into your reply — the card already shows them.",
   inputSchema: {
     type: "object",

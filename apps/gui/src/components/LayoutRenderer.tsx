@@ -570,14 +570,22 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
     >
       {(() => {
       const anyCollapsed = node.children.some(c => getVis(c) === "collapsed");
-      // Find the "center" panel (largest) to give freed space when collapsed
-      let centerIdx = 0;
-      if (anyCollapsed) {
-        let maxS = 0;
-        node.children.forEach((c, i) => {
-          if (getVis(c) !== "collapsed" && node.sizes[i] > maxS) { maxS = node.sizes[i]; centerIdx = i; }
+      /**
+       * 折叠收回的空间由**同方向相邻**的兄弟吸收（用户实测：早先给「最大兄弟」，
+       * 收起一个组会让隔着好几个位置的另一个区域跳变）。
+       *
+       * absorb[i] = 相邻（优先后一个，否则前一个）折叠兄弟的尺寸之和；grow 权重
+       * 用它 —— 有多个吸收者时 flex-grow 按各自吸收量比例分配剩余空间。
+       */
+      const absorb: number[] = node.children.map((_, i) => {
+        let w = 0;
+        node.children.forEach((c, j) => {
+          if (getVis(c) !== "collapsed") return;
+          const adj = j + 1 < node.children.length ? j + 1 : j - 1;
+          if (adj === i) w += node.sizes[j] ?? 0;
         });
-      }
+        return w;
+      });
       // Normalize visible sizes to 100% when some children are hidden
       const visibleTotal = node.children.reduce((sum, c, i) =>
         getVis(c) !== "hidden" ? sum + node.sizes[i] : sum, 0
@@ -650,11 +658,9 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
                 : (collapsed && !hoverOpened) || stripOnly
                 ? { flex: "0 0 auto", overflow: "hidden", display: "flex" }
                 : ({
-                        // Only the center panel grows to fill freed space when collapsed.
-                        // （centerIdx 的判定要求「非 collapsed」，所以悬停展开的列
-                        //   天然不会当选 —— 它只需 wrapper 层拿回比例，见上。）
-                        flex: anyCollapsed && i === centerIdx
-                          ? `1 1 ${normPct.toFixed(1)}%`
+                        // 折叠收回的空间只由**相邻**兄弟吸收（absorb 见上）。
+                        flex: anyCollapsed && absorb[i] > 0
+                          ? `${absorb[i].toFixed(1)} 1 ${normPct.toFixed(1)}%`
                           : `0 1 ${normPct.toFixed(1)}%`,
                         overflow: "hidden",
                         display: "flex",
