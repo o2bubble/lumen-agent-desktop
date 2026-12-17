@@ -97,6 +97,10 @@ export interface AppSettings {
    *  老用户由启动期迁移 `migrate_message_timeline_default_on` 补写实值；
    *  用户手动关闭后写 false，迁移只补「字段缺失」故不会再翻回。 */
   messageTimeline?: boolean;
+  /** 消息面板底部「思考中」状态条开关(默认**开**，undefined 视为开)。
+   *  输入区折叠(hoverExpand)时状态条不可见，这条状态条补位；关掉后
+   *  消息面板底部不再显示任何状态条。 */
+  messageThinkingIndicator?: boolean;
   /** 窗口标题里的先后顺序（多实例时靠标题区分）。
    *  缺省 = "workspace-first"（工作区在前）。见 services/windowTitle.ts。
    *  ⚠️ **全局字段**：不进 Rust 的 merge_workspace_overrides 白名单，前端也固定写

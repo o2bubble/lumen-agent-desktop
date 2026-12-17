@@ -1,20 +1,23 @@
-// ── 消息面板底部的浮动「思考中」指示器 ──
+// ── 消息面板底部的「思考中」状态条 ──
 //
-// 背景（2026-12-09 用户要求）：推理引擎的思考状态原本只显示在输入区的状态条
-// （ChatStatusBar 的「思考中...」）。用了 hoverExpand（输入区折叠成条）的布局后，
-// 那条状态条被藏起来，用户看不到模型是否还在工作。
+// 背景（2026-12-09 用户要求；2026-12-17 反馈「不好看、遮挡消息」后重做）：
+// 推理引擎的思考状态原本只显示在输入区的状态条（ChatStatusBar）。用了
+// hoverExpand（输入区折叠成条）的布局后，那条状态条被藏起来，用户看不到模型
+// 是否还在工作。
 //
-// 这里在**消息面板**底部放一个浮动指示器：
-//  · 同一数据源 —— CHAT_STATE_CHANGED（chatStore 的 streaming / connected /
+// 现在在消息面板底部放一条**占布局高度**的细状态条（不是悬浮层 —— 之前是
+// absolute 居中的玻璃胶囊，会压在最后几条消息上，流光/光晕也太花）：
+//  · 同一数据源 —— CHAT_STATE_CHANGED（streaming / connected /
 //    awaitingFirstChunk / lastStreamEventAt），与状态条完全一致；
-//  · 半透明玻璃底 + 语义色标识（思考=琥珀、等待首包=琥珀、卡顿/断开=红）；
-//  · 丝滑动画：脉动圆点 + 流光扫过 + 呼吸光晕；出现/消失用透明度+位移过渡；
-//  · pointer-events: none —— 不挡消息选中/复制。
+//  · 样式沿用 ChatStatusBar：22px 高、11px 字号、语义色圆点，平时只有一个小
+//    脉动圆点 + 文案，安静不抢消息；
+//  · 设置 messageThinkingIndicator 可整体关闭（默认开）。
 
 import React, { useEffect, useRef, useState } from "react";
 import { useEvent } from "../../services/useService";
-import { Events, type ChatStateChangedPayload } from "../../services/events";
+import { Events, type ChatStateChangedPayload, type SettingsChangedPayload } from "../../services/events";
 import { getChatState, type ChatState } from "../../stores/chatStore";
+import { getSettings } from "../../stores/settingsStore";
 import { computeStreamStall } from "../../chat/chatReduce";
 import { ENTER_DECISION_SECS } from "../../utils/streamStallDecision";
 import { t } from "../../i18n";
@@ -24,7 +27,7 @@ export type ThinkingKind = "thinking" | "waiting" | "stalled" | "disconnected" |
 export interface ThinkingView {
   kind: ThinkingKind;
   label: string;
-  /** 语义色 token —— 半透明底色/边框/光晕都由它派生 */
+  /** 语义色 token —— 圆点用它；文字保持普通前景色，不抢消息 */
   color: string;
 }
 
@@ -59,25 +62,21 @@ export function resolveThinkingView(state: ThinkingState, now: number): Thinking
 
 const KEYFRAMES = `
 @keyframes cti-dot-pulse {
-  0%, 100% { opacity: .5; transform: scale(.8); }
-  50%      { opacity: 1;  transform: scale(1.15); }
-}
-@keyframes cti-halo {
-  0%, 100% { box-shadow: 0 6px 22px -8px color-mix(in srgb, var(--cti-color) 30%, transparent); }
-  50%      { box-shadow: 0 6px 30px -4px color-mix(in srgb, var(--cti-color) 55%, transparent); }
-}
-@keyframes cti-sheen {
-  0%        { transform: translateX(-140%) skewX(-16deg); }
-  55%, 100% { transform: translateX(260%) skewX(-16deg); }
+  0%, 100% { opacity: .45; transform: scale(.85); }
+  50%      { opacity: 1;   transform: scale(1.1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cti-animated * { animation: none !important; }
+  .cti-dot { animation: none !important; }
 }
 `;
 
 export function ChatThinkingIndicator() {
   const payload = useEvent<ChatStateChangedPayload>(Events.CHAT_STATE_CHANGED);
+  const settingsPayload = useEvent<SettingsChangedPayload>(Events.SETTINGS_CHANGED);
   const state = payload?.state ?? getChatState();
+  const enabled = settingsPayload?.settings?.messageThinkingIndicator
+    ?? getSettings().messageThinkingIndicator
+    ?? true;
   const [now, setNow] = useState(() => Date.now());
 
   // 启动瞬间 connected=false（后端还没连上）—— 这不是「断了」，别让红色
@@ -94,7 +93,8 @@ export function ChatThinkingIndicator() {
   }, [state.streaming]);
 
   const view = resolveThinkingView(state, now);
-  const visible = view.kind !== "idle"
+  const visible = enabled
+    && view.kind !== "idle"
     && !(view.kind === "disconnected" && !everConnectedRef.current);
 
   return (
@@ -103,72 +103,44 @@ export function ChatThinkingIndicator() {
       data-thinking-kind={view.kind}
       aria-live="polite"
       style={{
-        position: "absolute",
-        left: "50%",
-        bottom: 14,
-        zIndex: 9,
-        // 出现：淡入 + 上浮；消失：淡出 + 下坠。指针穿透，不挡选中文案。
-        transform: `translate(-50%, ${visible ? 0 : 10}px)`,
+        // 占布局高度（flexShrink:0）而不是 absolute 叠在消息上 —— 出现/消失
+        // 只改变滚动区高度，不遮住最后几条消息。
+        flexShrink: 0,
+        height: visible ? 22 : 0,
+        overflow: "hidden",
         opacity: visible ? 1 : 0,
-        transition: "opacity 280ms ease, transform 280ms cubic-bezier(.2,.8,.2,1)",
         pointerEvents: "none",
-        willChange: "opacity, transform",
+        transition: "height 160ms ease, opacity 160ms ease",
       }}
     >
       <div
-        className={"cti-animated" + (view.kind === "stalled" ? " cti-stalled" : "")}
         style={{
-          // 半透明玻璃胶囊：底色由语义色混出，保证暗/亮主题都吃语义色
-          position: "relative",
-          overflow: "hidden",
+          height: 22,
+          boxSizing: "border-box",
           display: "flex",
           alignItems: "center",
-          gap: 8,
-          padding: "6px 14px 6px 11px",
-          borderRadius: 999,
-          background: "color-mix(in srgb, var(--cti-color) 12%, rgba(20,22,30,0.28))",
-          backdropFilter: "blur(10px) saturate(1.25)",
-          WebkitBackdropFilter: "blur(10px) saturate(1.25)",
-          border: "1px solid color-mix(in srgb, var(--cti-color) 40%, transparent)",
-          animation: "cti-halo 2.6s ease-in-out infinite",
-          // 自定义属性供 keyframes 用
-          ["--cti-color" as string]: view.color,
-        } as React.CSSProperties}
+          gap: 6,
+          padding: "0 10px",
+          borderTop: "1px solid var(--border-light)",
+          backgroundColor: "var(--bg-surface)",
+          fontSize: "calc(var(--font-scale, 1) * 11px)",
+          fontFamily: "var(--font-sans)",
+          color: "var(--fg-secondary)",
+        }}
       >
-        {/* 脉动圆点 */}
         <span
+          className="cti-dot"
           style={{
-            width: 8, height: 8, borderRadius: "50%", flexShrink: 0,
-            backgroundColor: "var(--cti-color)",
-            boxShadow: "0 0 10px color-mix(in srgb, var(--cti-color) 65%, transparent)",
-            animation: `cti-dot-pulse ${view.kind === "stalled" ? "0.9s" : "1.5s"} ease-in-out infinite`,
+            width: 6, height: 6, borderRadius: "50%", flexShrink: 0,
+            backgroundColor: view.color,
+            animation: view.kind === "stalled"
+              ? "cti-dot-pulse 0.9s ease-in-out infinite"
+              : view.kind === "disconnected"
+              ? undefined
+              : "cti-dot-pulse 1.5s ease-in-out infinite",
           }}
         />
-        {/* 文字 */}
-        <span
-          style={{
-            fontSize: 12,
-            fontFamily: "var(--font-sans)",
-            letterSpacing: "0.2px",
-            color: "color-mix(in srgb, var(--cti-color) 62%, var(--fg-primary))",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {view.label}
-        </span>
-        {/* 流光扫过（装饰层） */}
-        <span
-          aria-hidden
-          style={{
-            position: "absolute",
-            top: 0, bottom: 0, left: 0,
-            width: "45%",
-            background:
-              "linear-gradient(100deg, transparent 15%, color-mix(in srgb, var(--cti-color) 24%, transparent) 50%, transparent 85%)",
-            animation: "cti-sheen 2.8s cubic-bezier(.4,0,.2,1) infinite",
-            pointerEvents: "none",
-          }}
-        />
+        <span style={{ whiteSpace: "nowrap" }}>{view.label}</span>
       </div>
       <style>{KEYFRAMES}</style>
     </div>

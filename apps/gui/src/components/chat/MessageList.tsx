@@ -264,7 +264,7 @@ export function MessageList({ messages, scrollTarget }: MessageListProps) {
         </button>
       )}
 
-      {/* 浮动思考状态指示器（输入区折叠时状态条不可见 —— 这里补一个） */}
+      {/* 思考状态条（输入区折叠时状态条不可见 —— 这里补一条；占布局高度不悬浮，设置可关） */}
       <ChatThinkingIndicator />
 
       <SelectionToolbar container={parentRef} />

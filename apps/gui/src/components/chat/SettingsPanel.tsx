@@ -639,6 +639,12 @@ function CategoryContent({ cat, settings, update, applyServer, applyWorkspaceOnl
               onChange={(v) => update({ messageTimeline: v })} />
             <FieldHint text={t("settings.messageTimelineDesc")} />
           </div>
+          <div>
+            <Label text={t("settings.messageThinkingIndicator")} />
+            <Toggle value={settings.messageThinkingIndicator ?? true}
+              onChange={(v) => update({ messageThinkingIndicator: v })} />
+            <FieldHint text={t("settings.messageThinkingIndicatorDesc")} />
+          </div>
           <div data-setting-field="contextWarningEnabled"
             style={{ ...S.fieldFlash(flashField === "contextWarningEnabled") }}>
             <Label text={t("settings.contextWarning")} />

@@ -28,6 +28,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
   // sticky 值跨用例残留 —— 不清的话上一用例的 connected=true 会在挂载时回放
   windowBus.clearSticky(Events.CHAT_STATE_CHANGED);
+  windowBus.clearSticky(Events.SETTINGS_CHANGED);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -116,5 +117,39 @@ describe("ChatThinkingIndicator", () => {
     act(() => { root.render(<ChatThinkingIndicator />); });
     emitState({ streaming: true, lastStreamEventAt: Date.now() });
     expect(indicator()!.style.pointerEvents).toBe("none");
+  });
+
+  it("占布局高度而非悬浮叠层：可见时高度 22px，隐藏时收成 0（不遮消息）", () => {
+    act(() => { root.render(<ChatThinkingIndicator />); });
+    emitState({ streaming: true, lastStreamEventAt: Date.now() });
+    expect(indicator()!.style.position).toBe("");
+    expect(indicator()!.style.height).toBe("22px");
+    emitState({ streaming: false });
+    expect(indicator()!.style.height).toBe("0px");
+  });
+
+  it("设置 messageThinkingIndicator=false → 流式中也隐藏（可整体关闭）", () => {
+    act(() => { root.render(<ChatThinkingIndicator />); });
+    act(() => {
+      windowBus.emit(
+        Events.SETTINGS_CHANGED,
+        { settings: { ...({} as any), messageThinkingIndicator: false } },
+        { sticky: true },
+      );
+    });
+    emitState({ streaming: true, lastStreamEventAt: Date.now() });
+    expect(indicator()!.dataset.thinkingIndicator).toBe("hidden");
+    expect(indicator()!.style.height).toBe("0px");
+
+    // 改回开启 → 立即恢复显示
+    act(() => {
+      windowBus.emit(
+        Events.SETTINGS_CHANGED,
+        { settings: { ...({} as any), messageThinkingIndicator: true } },
+        { sticky: true },
+      );
+    });
+    expect(indicator()!.dataset.thinkingIndicator).toBe("visible");
+    expect(indicator()!.style.height).toBe("22px");
   });
 });

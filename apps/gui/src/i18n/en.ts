@@ -204,6 +204,8 @@ const en: Locale = {
     msgSelectionToolbar: "Message Selection Toolbar",
     messageTimeline: "Message timeline",
     messageTimelineDesc: "Show a draggable timeline (collapsing idle gaps) on the left of the chat to jump to messages",
+    messageThinkingIndicator: "Message panel thinking indicator",
+    messageThinkingIndicatorDesc: "Show a thin status bar at the bottom of the chat panel (Thinking / Waiting for model / No response for Ns). Turn off to hide it completely (on by default)",
     contextWarning: "Context warning",
     contextWarningDesc: "Show a floating hint above the input panel when context usage reaches the threshold (on by default)",
     contextWarningPercent: "Warning threshold (%)",

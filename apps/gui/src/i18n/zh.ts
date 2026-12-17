@@ -204,6 +204,8 @@ const zh = {
     msgSelectionToolbar: "消息划词工具栏",
     messageTimeline: "消息时间线",
     messageTimelineDesc: "聊天左侧显示可拖动定位的时间线（右侧有滚动条，放左边避免误触）",
+    messageThinkingIndicator: "消息面板思考状态条",
+    messageThinkingIndicatorDesc: "聊天面板底部显示「思考中 / 等待模型 / 已 N 秒无响应」状态条；关闭后消息面板底部不再显示状态条（默认开启）",
     contextWarning: "上下文告警",
     contextWarningDesc: "上下文已用百分比达到阈值时，在输入面板弹出浮动提示（默认开启）",
     contextWarningPercent: "告警阈值 (%)",

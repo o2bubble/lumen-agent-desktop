@@ -175,6 +175,10 @@ pub struct AppSettings {
     pub session_folder_tree: Option<SessionFolderTree>,
     #[serde(rename = "messageTimeline", default)]
     pub message_timeline: Option<bool>,
+    /// 消息面板底部「思考中」状态条开关（缺省开，即 None 视为 true）。
+    /// 输入区折叠时输入区状态条不可见，这里补一条状态条；可整体关掉。
+    #[serde(rename = "messageThinkingIndicator", default)]
+    pub message_thinking_indicator: Option<bool>,
     /// 窗口标题里的先后顺序（多实例时靠标题区分）。
     /// `"workspace-first"`（缺省）→ `工作区 · 会话`；`"session-first"` → `会话 · 工作区`。
     ///
@@ -339,6 +343,7 @@ impl Default for AppSettings {
             session_folders: None,
             session_folder_tree: None,
             message_timeline: None,
+            message_thinking_indicator: None,
             window_title_order: None,
             hide_taskbar_icon: None,
             auto_restore_instances: None,
@@ -1153,6 +1158,7 @@ fn merge_workspace_overrides(base: &mut AppSettings, o: &AppSettings) {
     if o.session_folders.is_some() { base.session_folders = o.session_folders; }
     if o.session_folder_tree.is_some() { base.session_folder_tree = o.session_folder_tree.clone(); }
     if o.message_timeline.is_some() { base.message_timeline = o.message_timeline; }
+    if o.message_thinking_indicator.is_some() { base.message_thinking_indicator = o.message_thinking_indicator; }
     if o.stream_stall_wake_prompt.is_some() { base.stream_stall_wake_prompt = o.stream_stall_wake_prompt.clone(); }
     if o.window_width.is_some() { base.window_width = o.window_width; }
     if o.window_height.is_some() { base.window_height = o.window_height; }
@@ -1810,6 +1816,28 @@ mod tests {
         merge_workspace_overrides(&mut base, &ws);
         assert_eq!(base.msg_queue_position.as_deref(), Some("right"), "workspace msgQueuePosition must replace global");
         assert_eq!(base.msg_queue_max_items, Some(5), "workspace msgQueueMaxItems must replace global");
+    }
+
+    /// 消息面板思考状态条开关：缺省 None（视为开）；工作区覆盖必须赢过全局基线，
+    /// 且往返序列化不能丢（未建模字段会被静默丢弃 → 重启回退）。
+    #[test]
+    fn message_thinking_indicator_round_trips_and_merges() {
+        let def = AppSettings::default();
+        assert_eq!(def.message_thinking_indicator, None);
+
+        let mut s = AppSettings::default();
+        s.message_thinking_indicator = Some(false);
+        let gui = app_settings_to_gui(&s);
+        assert_eq!(gui["messageThinkingIndicator"], false);
+        let back = gui_to_app_settings(&gui);
+        assert_eq!(back.message_thinking_indicator, Some(false));
+
+        let mut base = AppSettings::default();
+        base.message_thinking_indicator = Some(true);
+        let mut ws = AppSettings::default();
+        ws.message_thinking_indicator = Some(false);
+        merge_workspace_overrides(&mut base, &ws);
+        assert_eq!(base.message_thinking_indicator, Some(false));
     }
 
     /// The selection-toolbar toggle is persisted as a regular AppSettings field;
