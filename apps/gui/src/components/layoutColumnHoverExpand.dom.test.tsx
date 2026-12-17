@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, beforeAll, afterEach, vi } from "vite
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import LayoutRenderer, { hoverExpandTargetId, HOVER_EXPAND_DELAY_MS, setHoverOpenGroup } from "./LayoutRenderer";
+import LayoutRenderer, { hoverExpandTargetId, HOVER_EXPAND_DELAY_MS, HOVER_COLLAPSE_DELAY_MS, setHoverOpenGroup } from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
 import { setTree, resetLayout } from "../stores/layoutStore";
 import { layoutMode } from "../stores/layoutMode";
@@ -193,8 +193,11 @@ describe("折叠侧边栏：悬停展开 / 移开收回（真 DOM）", () => {
     expect(wrapper.isConnected).toBe(true);
     expect(wrapper.style.flex).toContain("0 1");
 
-    // 移开 → 立即收回（不等延时）
+    // 移开 → 1.5s 宽限期后收回（用户要求：给菜单/对话框留反应时间）
     fireMouseout(barTarget);
+    act(() => { vi.advanceTimersByTime(HOVER_COLLAPSE_DELAY_MS - 1); });
+    expect(contentEl()!.style.display).not.toBe("none");
+    act(() => { vi.advanceTimersByTime(1); });
     expect(contentEl()!.style.display).toBe("none");
     expect(groupEl()).toBe(groupBefore);
     expect(mounts).toBe(1);

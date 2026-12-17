@@ -85,7 +85,7 @@ export function DeepseekFlashDialog({ profileId, fromModel, onClose }: Props) {
   };
 
   return (
-    <div style={S.overlay}>
+    <div style={S.overlay} data-modal-root="">
       <div style={S.card}>
         <div style={S.title}>{t("flashSuggest.title")}</div>
         <div style={S.body}>

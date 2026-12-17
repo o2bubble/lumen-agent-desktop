@@ -14,7 +14,7 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import LayoutRenderer, {
-  HOVER_EXPAND_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
+  HOVER_EXPAND_DELAY_MS, HOVER_COLLAPSE_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
   setHoverPinnedGroup, setHoverFocusGroup, isStripOnly,
 } from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
@@ -118,8 +118,9 @@ describe("输入中不收回（焦点 hold）", () => {
     advance(HOVER_EXPAND_DELAY_MS * 2);
     expect(contentVisible()).toBe(true);
 
-    // 用户点到别处失焦 → 指针也不在 → 收回
+    // 用户点到别处失焦 → 指针也不在 → 宽限期后收回
     act(() => { inputEl()!.blur(); });
+    advance(HOVER_COLLAPSE_DELAY_MS);
     expect(contentVisible()).toBe(false);
   });
 
@@ -172,6 +173,7 @@ describe("点击 = 暂时钉住", () => {
     expect(container.querySelector('[data-group-id="g"] [data-tab-strip="true"]')).toBeNull();
 
     hoverOut(groupEl()!);
+    advance(HOVER_COLLAPSE_DELAY_MS);
     expect(contentVisible()).toBe(false);
   });
 });

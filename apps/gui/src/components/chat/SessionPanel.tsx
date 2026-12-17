@@ -57,6 +57,7 @@ function ConfirmDialog({ count, title, onConfirm, onCancel }: {
   return (
     <div
       onClick={onCancel}
+      data-modal-root=""
       style={{
         position: "fixed", inset: 0, zIndex: 9999,
         display: "flex", alignItems: "center", justifyContent: "center",
@@ -128,6 +129,7 @@ function RenameDialog({ title, initial, onConfirm, onCancel }: {
     // （拦住底下的会话行，避免误触切会话）。
     <div
       onClick={(e) => e.stopPropagation()}
+      data-modal-root=""
       style={{
         position: "fixed", inset: 0, zIndex: 9999,
         display: "flex", alignItems: "center", justifyContent: "center",
@@ -1170,6 +1172,7 @@ function SessionPanelImpl() {
       {confirmOpenElsewhere && (
         <div
           onClick={() => setConfirmOpenElsewhere(null)}
+          data-modal-root=""
           style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
         >
           <div onClick={(e) => e.stopPropagation()} style={{ backgroundColor: "var(--bg-root)", borderRadius: 8, boxShadow: "0 8px 32px rgba(0,0,0,0.2)", padding: 20, minWidth: 280, maxWidth: 400, fontFamily: "var(--font-sans)" }}>
@@ -1198,6 +1201,7 @@ function SessionPanelImpl() {
       {terminateTarget && (
         <div
           onClick={() => setTerminateTarget(null)}
+          data-modal-root=""
           style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
         >
           <div onClick={(e) => e.stopPropagation()} style={{ backgroundColor: "var(--bg-root)", borderRadius: 8, boxShadow: "0 8px 32px rgba(0,0,0,0.2)", padding: 20, minWidth: 280, maxWidth: 400, fontFamily: "var(--font-sans)" }}>
@@ -1228,6 +1232,7 @@ function SessionPanelImpl() {
       {confirmBusySwitch && (
         <div
           onClick={() => setConfirmBusySwitch(null)}
+          data-modal-root=""
           style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
         >
           <div onClick={(e) => e.stopPropagation()} style={{ backgroundColor: "var(--bg-root)", borderRadius: 8, boxShadow: "0 8px 32px rgba(0,0,0,0.2)", padding: 20, minWidth: 280, maxWidth: 400, fontFamily: "var(--font-sans)" }}>
@@ -1543,6 +1548,7 @@ function SessionPanelImpl() {
       {/* 文件夹删除确认 */}
       {deleteFolderTarget && (
         <div
+          data-modal-root=""
           style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
           onClick={() => setDeleteFolderTarget(null)}
         >
@@ -1634,6 +1640,7 @@ function FolderReparentPicker({ folderNodes, movingId, onPick, onClose }: {
   );
   return (
     <div
+      data-modal-root=""
       style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
       onClick={onClose}
     >
@@ -1677,6 +1684,7 @@ function FolderPicker({ folderNodes, onPick, onClose }: {
   );
   return (
     <div
+      data-modal-root=""
       style={{ position: "fixed", inset: 0, zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.3)" }}
       onClick={onClose}
     >

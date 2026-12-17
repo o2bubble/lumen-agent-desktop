@@ -200,6 +200,9 @@ function _ContextMenu() {
   return (
     <div
       ref={menuRef}
+      // 布局侧据此判断「右键菜单开着 → 悬停展开的面板先别收回」
+      // （菜单渲染在 App 根、不在组的 DOM 里，不能靠指针/焦点判断）
+      data-ctx-menu=""
       role="menu"
       style={{
         position: "fixed",

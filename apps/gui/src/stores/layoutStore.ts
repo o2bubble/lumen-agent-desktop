@@ -2112,6 +2112,9 @@ const pendingAutoCollapse = new Set<string>();
  */
 function autoCollapseBlocked(groupId: string): boolean {
   if (typeof document === "undefined") return false;
+  // 正在交互的全局浮层（右键菜单 / 模态对话框）→ 不收（2026-12-17，与悬停收回
+  // 同一套判据：这两个渲染在 App 根或独立浮层里，不在组的 DOM 内，查不到组内标记）。
+  if (document.querySelector("[data-modal-root], [data-ctx-menu]")) return true;
   const el = document.querySelector(`[data-group-id="${groupId}"]`);
   if (!el) return false;
   return !!el.querySelector('[data-chat-input-has-content="1"], [data-permission-prompt]');

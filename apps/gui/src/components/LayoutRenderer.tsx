@@ -3,7 +3,7 @@ import { GripVertical, Split as SplitIcon, PictureInPicture2, X, MoreHorizontal,
 import type { LayoutNode, SplitNode, TabGroup as TabGroupType, FloatingWindow } from "../types/layout";
 import { isSubtreeHidden } from "../types/layout";
 import type { ContextMenuItem } from "./ContextMenu";
-import { showCtxMenu } from "./ContextMenu";
+import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
@@ -625,10 +625,11 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
         // 只剩折叠条的 split（布局调整后常见）→ 按内容收缩，回收它占着的高度/宽度
         const stripOnly = !collapsed && child.type === "split" && isStripOnly(child);
 
-        /** 折叠包装列的悬停监听：条上 300ms 触发、移开立即收回（同组内语义） */
+        /** 折叠包装列的悬停监听：条上 300ms 触发；移开走延时 + 交互阻塞（同组内语义） */
         const colHoverHandlers = hoverTargetId
           ? {
               onMouseEnter: () => {
+                cancelHoverCollapse(); // 指针回到列内 → 取消待执行的收回
                 const timers = colHoverTimers.current;
                 const prev = timers.get((child as SplitNode).id);
                 if (prev) clearTimeout(prev);
@@ -643,7 +644,11 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
                 const prev = timers.get((child as SplitNode).id);
                 if (prev) { clearTimeout(prev); timers.delete((child as SplitNode).id); }
                 clearHoverSuppression(hoverTargetId);
-                if (getHoverOpenGroupId() === hoverTargetId) setHoverOpenGroup(null);
+                if (getHoverOpenGroupId() === hoverTargetId) {
+                  // 延后收回（1.5s 宽限 + 菜单/对话框/焦点在组内则继续等）——
+                  // 侧边栏的标签/内容就在这列里，右键菜单和「编辑消息」弹窗都从这弹出。
+                  scheduleHoverCollapse(hoverTargetId, childRefs.current[i]);
+                }
               },
             }
           : {};
@@ -845,6 +850,81 @@ type DropTarget =
 export const HOVER_EXPAND_DELAY_MS = 300;
 
 /**
+ * 悬停展开收起的宽限期（用户要求 2026-12-17）。
+ *
+ * 指针离开组后等这么久才真正收回 —— 给「移到组外弹出的菜单 / 对话框」留反应时间。
+ * 期间指针回到组内立即取消；**交互阻塞**（见 `hoverCollapseBlocked`）时继续等。
+ */
+export const HOVER_COLLAPSE_DELAY_MS = 1500;
+/** 悬停收回被阻塞时，重新检查的间隔。 */
+export const HOVER_COLLAPSE_RECHECK_MS = 500;
+
+/**
+ * 悬停收回前的「正在交互」阻塞判定。
+ *
+ * 用户实测（2026-12-17）：在悬停展开的会话面板里右键开菜单、或打开「编辑消息」
+ * 对话框后，只要指针一离开组 DOM（菜单/对话框是 App 根或独立浮层，不在组 DOM 里），
+ * 旧逻辑立即收回 → 对话跟着 `display:none` 消失。
+ *
+ * 三道判据（任何一条成立都推迟收回）：
+ *  1. 右键菜单开着（`peekCtxMenu()` 非空 —— 菜单是 App 根渲染的，不在组的 DOM 里，
+ *     不能靠「指针是否在组内」判断）；
+ *  2. 有模态对话框开着（`[data-modal-root]` 元素存在 —— 各对话框根节点统一打的标记）；
+ *  3. 焦点仍在组的 DOM 里（输入框 / 弹层里的表单）。
+ */
+export function hoverCollapseBlocked(groupEl: Element | null): boolean {
+  if (typeof document === "undefined") return false;
+  if (peekCtxMenu() !== null) return true;
+  if (document.querySelector("[data-modal-root]")) return true;
+  return !!groupEl && groupEl.contains(document.activeElement);
+}
+
+/**
+ * 悬停展开的收回器：指针离开组后**延时** `HOVER_COLLAPSE_DELAY_MS` 再收，
+ * 期间有交互阻塞就继续等（每 `HOVER_COLLAPSE_RECHECK_MS` 重查）。
+ *
+ * 替代旧逻辑里「mouseleave 立即 `setHoverOpenGroup(null)`」—— 立即收把自己弹出
+ * 的菜单/对话框全连坐了。返回 `cancel()` 供「指针回到组内 / 钉住 / 手动点收」
+ * 取消等待。
+ *
+ * 模块级单例：同一时刻只有一个悬停展开的组（`hoverOpenGroupId`）。
+ */
+let hoverCollapseTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function cancelHoverCollapse() {
+  if (hoverCollapseTimer !== null) {
+    clearTimeout(hoverCollapseTimer);
+    hoverCollapseTimer = null;
+  }
+}
+
+/** 给某个组安排一次（延时的）悬停收回；`groupId` 已变化/不再展开时自然 no-op。 */
+export function scheduleHoverCollapse(groupId: string, groupEl: Element | null): void {
+  cancelHoverCollapse();
+  let wasBlocked = false;
+  const tick = () => {
+    // 已被别的组接管 / 已被钉住 / 已收 → 结束
+    if (getHoverOpenGroupId() !== groupId) { hoverCollapseTimer = null; return; }
+    if (isGroupHeldOpen(groupId)) { hoverCollapseTimer = null; return; }
+    if (hoverCollapseBlocked(groupEl)) {
+      // 正在交互（菜单/对话框开着/焦点在组内）→ 继续等，每 500ms 重查
+      wasBlocked = true;
+      hoverCollapseTimer = setTimeout(tick, HOVER_COLLAPSE_RECHECK_MS);
+      return;
+    }
+    if (wasBlocked) {
+      // 交互刚结束 → 重新给一个**完整**宽限期（「关掉菜单 1.5 秒后收回」）
+      wasBlocked = false;
+      hoverCollapseTimer = setTimeout(tick, HOVER_COLLAPSE_DELAY_MS);
+      return;
+    }
+    hoverCollapseTimer = null;
+    setHoverOpenGroup(null);
+  };
+  hoverCollapseTimer = setTimeout(tick, HOVER_COLLAPSE_DELAY_MS);
+}
+
+/**
  * 当前正被「悬停展开」的组 id（同一时刻至多一个）。
  *
  * 必须是**模块级**而不是 TabGroupView 的局部 state：悬停展开时，除了组内部
@@ -866,6 +946,7 @@ export function subscribeHoverOpen(fn: () => void) {
 
 /** 设置悬停展开的组（null = 全部收起）。测试导出以便直接驱动。 */
 export function setHoverOpenGroup(id: string | null) {
+  if (id !== null) cancelHoverCollapse(); // 重新打开 / 换了组 → 旧的收回计时作废
   if (hoverOpenGroupId === id) return;
   hoverOpenGroupId = id;
   hoverOpenListeners.forEach((fn) => fn());
@@ -2212,6 +2293,7 @@ function TabGroupView({ node, probe, scope }: {
   const pointerInsideRef = useRef(false);
   const onHoverEnter = useCallback(() => {
     cancelHoverTimer();
+    cancelHoverCollapse(); // 指针回到组内 → 取消待执行的收回
     pointerInsideRef.current = true;
     // 刚点了「收起」→ 鼠标还压在条上时不再预览，等真正离开后重新生效
     if (isHoverExpandSuppressed(node.id)) return;
@@ -2227,7 +2309,11 @@ function TabGroupView({ node, probe, scope }: {
     // hold（钉住 / 正在组内输入）→ 移开也保持展开。用户要求：开了悬停展开时
     // 点击图标 = 暂时钉住；输入法组合/打字时也不许自己收缩。
     if (isGroupHeldOpen(node.id) || containerRef.current?.contains(document.activeElement)) return;
-    if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
+    // 延时收回（1.5s 宽限）：给「移到组外的右键菜单 / 对话框」留反应时间；
+    // 菜单/对话框开着（hoverCollapseBlocked）时继续等，不会连坐。
+    if (getHoverOpenGroupId() === node.id) {
+      scheduleHoverCollapse(node.id, containerRef.current);
+    }
   }, [cancelHoverTimer, node.id]);
   useEffect(() => cancelHoverTimer, [cancelHoverTimer]);
   // 组件卸载时清掉悬停抑制/焦点 hold —— 否则组被移出树/重建后，同 id 的组会
@@ -2239,15 +2325,16 @@ function TabGroupView({ node, probe, scope }: {
   }, [node.id]);
 
   // 焦点在组内 = hold：输入框获得焦点（打字、输入法组合）期间鼠标怎么动都不收
-  const onFocusCapture = useCallback(() => { setHoverFocusGroup(node.id); }, [node.id]);
+  const onFocusCapture = useCallback(() => { setHoverFocusGroup(node.id); cancelHoverCollapse(); }, [node.id]);
   const onBlurCapture = useCallback((e: React.FocusEvent) => {
     const next = e.relatedTarget as Node | null;
     if (next && e.currentTarget.contains(next)) return; // 焦点仍在组内（子元素间移动）
     if (getHoverFocusGroupId() === node.id) setHoverFocusGroup(null);
-    // 焦点离开后：「仅靠焦点保持」的展开若无悬停也应收起
+    // 焦点离开后：「仅靠焦点保持」的展开若无悬停也应收起 —— 同样走延时+阻塞
+    // （焦点可能只是落到刚弹出的菜单/对话框上）。
     if (!pointerInsideRef.current && getHoverOpenGroupId() === node.id
       && getHoverPinnedGroupId() !== node.id) {
-      setHoverOpenGroup(null);
+      scheduleHoverCollapse(node.id, containerRef.current);
     }
   }, [node.id]);
 
@@ -2287,6 +2374,7 @@ function TabGroupView({ node, probe, scope }: {
    */
   const collapseFromShown = () => {
     cancelHoverTimer();
+    cancelHoverCollapse();
     if (persistentlyCollapsed) {
       if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
       if (getHoverFocusGroupId() === node.id) setHoverFocusGroup(null);

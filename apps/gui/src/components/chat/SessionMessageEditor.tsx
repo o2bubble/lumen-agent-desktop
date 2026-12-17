@@ -134,7 +134,7 @@ export function SessionMessageEditor({ sessionId, sessionTitle, onClose }: Props
   }, [selected, busy, sessionId]);
 
   return (
-    <div style={S.backdrop} onClick={onClose}>
+    <div style={S.backdrop} onClick={onClose} data-modal-root="">
       <div style={S.dialog} onClick={(e) => e.stopPropagation()}>
         <div style={S.header}>
           <div style={{ minWidth: 0 }}>

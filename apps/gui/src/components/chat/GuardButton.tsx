@@ -86,6 +86,7 @@ export function GuardConfirmDialog({ open, onClose }: { open: boolean; onClose: 
   if (!open) return null;
   return (
     <div
+      data-modal-root=""
       style={{
         position: "fixed",
         inset: 0,

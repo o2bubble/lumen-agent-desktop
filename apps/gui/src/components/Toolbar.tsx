@@ -1054,6 +1054,7 @@ function RestoreGlobalDialog({ open, onClose }: { open: boolean; onClose: () => 
   return (
     <div
       {...DROPDOWN_MENU_ATTRS}
+      data-modal-root=""
       style={{
         position: "fixed", inset: 0, background: "rgba(0,0,0,0.35)",
         zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center",
@@ -1179,6 +1180,7 @@ function PresetConfirmDialog({
   return (
     <div
       {...DROPDOWN_MENU_ATTRS}
+      data-modal-root=""
       style={{
         position: "fixed",
         inset: 0,
@@ -1323,6 +1325,7 @@ export function PresetPickerModal({ open, onClose }: { open: boolean; onClose: (
     <>
       <div
         {...DROPDOWN_MENU_ATTRS}
+        data-modal-root=""
         style={{
           position: "fixed",
           inset: 0,

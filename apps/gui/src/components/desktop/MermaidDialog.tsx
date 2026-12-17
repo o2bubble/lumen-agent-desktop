@@ -16,6 +16,7 @@ export function MermaidDialog({ title, initial, onConfirm, onClose }: MermaidDia
 
   return (
     <div
+      data-modal-root=""
       style={{
         position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", zIndex: 1000,
         display: "flex", alignItems: "center", justifyContent: "center",

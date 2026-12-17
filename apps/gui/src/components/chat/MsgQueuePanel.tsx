@@ -160,7 +160,7 @@ export function MsgQueuePanel({ pos, bare, display, onToggle }: {
 
       {/* 编辑弹窗 */}
       {editing !== null && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+        <div data-modal-root="" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.4)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
           onMouseDown={(e) => { if (e.target === e.currentTarget) setEditing(null); }}>
           <div style={{ width: 480, maxWidth: "90vw", background: "var(--bg-surface)", border: "1px solid var(--border-medium)", borderRadius: "var(--radius-lg)", boxShadow: "var(--shadow-lg)", padding: 16, fontFamily: "var(--font-sans)" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>

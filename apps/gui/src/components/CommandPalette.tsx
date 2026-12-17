@@ -64,6 +64,7 @@ export default function CommandPalette({ open, onClose, items, editorFocused = f
   return (
     <div
       data-od-id="command-palette"
+      data-modal-root=""
       style={{
         position: "fixed",
         inset: 0,

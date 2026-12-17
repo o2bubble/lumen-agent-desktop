@@ -16,7 +16,7 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import LayoutRenderer, {
-  HOVER_EXPAND_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
+  HOVER_EXPAND_DELAY_MS, HOVER_COLLAPSE_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
   setHoverPinnedGroup, setHoverFocusGroup,
 } from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
@@ -128,7 +128,8 @@ describe("单标签 + hoverExpand：展开态也必须保留可点的 bar", () =
     expect(barEl()).toBeNull();     // 预览中无 bar（没有钉住，无需解除入口）
 
     hoverOut(groupEl()!);
-    expect(contentVisible()).toBe(false);   // 移开即收回 → 不可能锁死
+    advance(HOVER_COLLAPSE_DELAY_MS);
+    expect(contentVisible()).toBe(false);   // 宽限期后收回 → 不可能锁死
     expect(barEl()).not.toBeNull();         // 条回来了
   });
 
@@ -156,6 +157,7 @@ describe("单标签 + hoverExpand：展开态也必须保留可点的 bar", () =
     expect(barEl()).toBeNull();      // 预览无 bar
 
     hoverOut(groupEl()!);
+    advance(HOVER_COLLAPSE_DELAY_MS);
     expect(contentVisible()).toBe(false);
     click(tabItem()!);               // 折叠条上点击 = 钉住
     expect(contentVisible()).toBe(true);

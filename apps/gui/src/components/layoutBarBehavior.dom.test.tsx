@@ -20,7 +20,7 @@ import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
 import LayoutRenderer, {
-  HOVER_EXPAND_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
+  HOVER_EXPAND_DELAY_MS, HOVER_COLLAPSE_DELAY_MS, setHoverOpenGroup, clearHoverSuppression,
   setHoverPinnedGroup, setHoverFocusGroup,
 } from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
@@ -114,7 +114,7 @@ function hoverOut(el: Element) {
 function advance(ms: number) { act(() => { vi.advanceTimersByTime(ms); }); }
 
 describe("activity bar：悬停展开后必须能收回（回归）", () => {
-  it("hover 300ms 展开 → 移开鼠标立即收回，且面板不重挂", () => {
+  it("hover 300ms 展开 → 移开鼠标等宽限期（1500ms）后收回，且面板不重挂", () => {
     act(() => setTree(treeWith(activityGroup({ collapsed: true, hover: true }))));
     render();
     expect(isCollapsedStrip()).toBe(true);
@@ -128,7 +128,11 @@ describe("activity bar：悬停展开后必须能收回（回归）", () => {
     expect(groupOf("g").visibility).toBe("collapsed"); // 只是预览，不写持久态
 
     hoverOut(groupEl()!);
-    expect(contentVisible()).toBe(false);     // 移开立即收回（此前这里卡住）
+    // 收回有 1.5s 宽限期（用户要求）：期满前仍在
+    advance(HOVER_COLLAPSE_DELAY_MS - 1);
+    expect(contentVisible()).toBe(true);
+    advance(1);
+    expect(contentVisible()).toBe(false);     // 期满收回
     expect(groupOf("g").visibility).toBe("collapsed");
   });
 });
@@ -184,8 +188,8 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     expect(contentVisible()).toBe(true);               // 亮成预览
 
     hoverOut(groupEl()!);                              // 移开
-    advance(HOVER_EXPAND_DELAY_MS * 2);
-    expect(contentVisible()).toBe(false);              // 没有钉住 → 收回
+    advance(HOVER_COLLAPSE_DELAY_MS);
+    expect(contentVisible()).toBe(false);              // 没有钉住 → 宽限期后收回
   });
 
   it("折叠条上点**活动**图标 → 展开并钉住；移开不回", () => {
@@ -225,6 +229,7 @@ describe("activity bar：点击活动图标 = 收起（含悬停预览态）", (
     click(tabItem("t-bp-b")!);                         // 预览态点非活动项
     expect(groupOf("g").activeTabId).toBe("t-bp-b");
     hoverOut(groupEl()!);
+    advance(HOVER_COLLAPSE_DELAY_MS);
     expect(contentVisible()).toBe(false);              // 预览态不受影响 → 移开收回
   });
 

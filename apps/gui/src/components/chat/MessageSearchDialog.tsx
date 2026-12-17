@@ -41,6 +41,7 @@ export function MessageSearchDialog({ messages, onJump, onClose }: Props) {
   return createPortal(
     <div
       data-od-id="message-search-dialog"
+      data-modal-root=""
       style={{
         position: "fixed", top: "10vh", left: "50%", transform: "translateX(-50%)",
         zIndex: 100000, width: 480, maxWidth: "calc(100vw - 48px)",

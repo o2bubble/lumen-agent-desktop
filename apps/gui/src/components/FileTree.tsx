@@ -25,7 +25,7 @@ function ConfirmOverlay({ title, message, confirmLabel, onConfirm, onCancel }: {
   }, [onCancel]);
 
   return (
-    <div onClick={onCancel} style={{
+    <div onClick={onCancel} data-modal-root="" style={{
       position: "fixed", inset: 0, zIndex: 9999,
       display: "flex", alignItems: "center", justifyContent: "center",
       backgroundColor: "rgba(0,0,0,0.3)",

@@ -137,6 +137,7 @@ export default function IconPicker() {
 
   return (
     <div
+      data-modal-root=""
       // 背板：点空白处关闭
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) closeIconPicker();
