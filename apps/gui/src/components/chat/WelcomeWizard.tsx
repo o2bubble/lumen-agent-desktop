@@ -331,7 +331,7 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
   const [profiles, setProfiles] = useState<Array<{ id: string; label: string; model: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<"select" | "create">("select");
-  const [provider, setProvider] = useState<"deepseek" | "qwen" | "custom">("deepseek");
+  const [provider, setProvider] = useState<"deepseek" | "aliyun" | "custom">("deepseek");
 
   // Create form state
   const [profileName, setProfileName] = useState("");
@@ -365,15 +365,23 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const extraVars: Record<string, string> = {};
-      // 预设模板（与 ProfileDialog 对齐）
-      // DeepSeek 现只提供两个模型名（旧的 v4-flash / vision-exp 已下线）
+      // 预设模板（与 ProfileDialog 对齐）。DeepSeek 官方只有两个模型名；
+      // 阿里云分组（原 Qwen 分组）里除 Qwen 还有网关上的 DeepSeek 旧模型
+      // —— 1017 官方已路由到 1214，这是仍能拿到 1017 的唯一入口。
+      // 网关地址因租户而异，用占位；创建后到「编辑」改成自己的实例地址。
       const TEMPLATES: Record<string, { baseUrl: string; model: string; label: string }> = {
         "deepseek-flash": { baseUrl: "https://api.deepseek.com/anthropic", model: "deepseek-flash", label: "DeepSeek Flash" },
         "deepseek-v4-pro": { baseUrl: "https://api.deepseek.com/anthropic", model: "deepseek-v4-pro", label: "DeepSeek v4 Pro" },
         "qwen-3.6-plus": { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-plus", label: "Qwen 3.6 Plus" },
+        // 阿里云企业网关上的 DeepSeek 旧模型（1017；官方已路由到 1214，只有网关还有）
+        "deepseek-v4.1-flash-1017": {
+          baseUrl: "https://ws-<你的实例>.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+          model: "deepseek-v4.1-flash-1017",
+          label: "DeepSeek V4.1 Flash 1017",
+        },
       };
 
-      if (provider === "deepseek" || provider === "qwen") {
+      if (provider === "deepseek" || provider === "aliyun") {
         if (!authToken.trim()) { setCreateError(t("profile.enterApiKey")); setCreating(false); return; }
         for (const id of selectedModels) {
           const cfg = TEMPLATES[id];
@@ -430,7 +438,7 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
   // Preset model options per provider
   const getPresetModels = () => {
     if (provider === "deepseek") return ["deepseek-flash", "deepseek-v4-pro"];
-    if (provider === "qwen") return ["qwen-3.6-plus"];
+    if (provider === "aliyun") return ["qwen-3.6-plus", "deepseek-v4.1-flash-1017"];
     return [];
   };
   const getPresetLabels = (id: string) => {
@@ -438,6 +446,7 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
       "deepseek-flash": "DeepSeek Flash",
       "deepseek-v4-pro": "DeepSeek v4 Pro",
       "qwen-3.6-plus": "Qwen 3.6 Plus",
+      "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017（阿里云网关）",
     };
     return labels[id] || id;
   };
@@ -529,7 +538,7 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {/* Provider tabs */}
           <div style={{ display: "flex", gap: 8 }}>
-            {(["deepseek", "qwen", "custom"] as const).map((p) => (
+            {(["deepseek", "aliyun", "custom"] as const).map((p) => (
               <button
                 key={p}
                 onClick={() => { setProvider(p); setCreateError(""); }}
@@ -543,12 +552,12 @@ function StepProfile({ value, onChange }: { value: string | null; onChange: (id:
                   color: "var(--fg-primary)",
                 }}
               >
-                {p === "deepseek" ? "DeepSeek" : p === "qwen" ? "Qwen" : "Custom"}
+                {p === "deepseek" ? "DeepSeek" : p === "aliyun" ? t("profile.providerAliyun") : t("profile.custom")}
               </button>
             ))}
           </div>
 
-          {(provider === "deepseek" || provider === "qwen") ? (
+          {(provider === "deepseek" || provider === "aliyun") ? (
             <>
               <div>
                 <div style={{ fontSize: "calc(var(--font-scale, 1) * 11px)", color: "var(--fg-secondary)", marginBottom: 4 }}>

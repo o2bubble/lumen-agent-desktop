@@ -65,9 +65,18 @@ const QWEN_CAP_VARS = {
   ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES: "effort,max_effort,thinking",
   ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: "effort,max_effort,thinking",
 };
-function capabilityVarsFor(provider: "deepseek" | "qwen" | "custom"): Record<string, string> {
+/**
+ * 阿里云（DashScope 兼容模式 / 百炼 MaaS）分组的能力集。
+ *
+ * 这个分组**不只放 Qwen**：同一个平台上还跑着带版本号的 DeepSeek 旧模型
+ * （1017/1214/0813…）。两者都走 Claude 原生 thinking 块 + budget，
+ * 所以用同一套能力集；DeepSeek 官方口径的 output_config.effort 只在
+ * api.deepseek.com 上成立（见 DEEPSEEK_CAP_VARS 的注释）。
+ */
+const ALIYUN_CAP_VARS = QWEN_CAP_VARS;
+function capabilityVarsFor(provider: "deepseek" | "aliyun" | "custom"): Record<string, string> {
   if (provider === "deepseek") return DEEPSEEK_CAP_VARS;
-  if (provider === "qwen") return QWEN_CAP_VARS;
+  if (provider === "aliyun") return ALIYUN_CAP_VARS;
   return {};
 }
 
@@ -97,65 +106,73 @@ function parseCapabilities(str?: string): Set<string> {
   return new Set(str.split(",").map((x) => x.trim()).filter(Boolean));
 }
 
-// DeepSeek 现只提供两个模型名：deepseek-flash 与 deepseek-v4-pro。
-// 旧的 deepseek-v4-flash / deepseek-v4-flash-vision-exp 已下线（官方路由到 V4.1-Flash），
-// 已有 profile 由 Rust 侧 migrate_deepseek_profiles 自动合并迁移。
+// DeepSeek 有两类来源，模型名不通用：
+//
+//  · **官方 API**（api.deepseek.com）：只提供 `deepseek-flash` 与 `deepseek-v4-pro`
+//    两个模型名（官方 /models 文档，2026-12 核对）。旧的 v4-flash/vision-exp 已下线。
+//  · **企业网关 / 阿里云百炼 MaaS**（`*.maas.aliyuncs.com/apps/anthropic`）：
+//    模型名是带版本号的 `deepseek-v4.1-flash-1017` 这类；官方两个名字在网关上
+//    **不存在**（实测 `deepseek-flash` → Model not exist）。老模型实测可用的有：
+//    1214 / 1017 / v4-pro-0813 / v4-pro（以百炼控制台「快照版本」列表为准）。
+//
+// 网关地址随企业租户不同（ws-xxxx.cn-beijing.maas.aliyuncs.com），模板里留占位，
+// 用户创建后到「编辑」里改成自己的实例地址。
+const GATEWAY_BASE_URL = "https://ws-<你的实例>.cn-beijing.maas.aliyuncs.com/apps/anthropic";
+
+/** 生成一个 tier 全用同一模型的 DeepSeek 模板。 */
+function deepseekTemplate(
+  label: string,
+  profileName: string,
+  model: string,
+  baseUrl: string,
+  maxContext = "1000000",
+): PresetTemplate {
+  return {
+    label,
+    profileName,
+    vars: {
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_MODEL: model,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: maxContext,
+    },
+    requiresToken: true,
+  };
+}
+
 const DEEPSEEK_TEMPLATES: PresetTemplate[] = [
-  {
-    label: "DeepSeek Flash",
-    profileName: "deepseek-flash",
-    vars: {
-      ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
-      ANTHROPIC_MODEL: "deepseek-flash",
-      ANTHROPIC_DEFAULT_SONNET_MODEL: "deepseek-flash",
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "deepseek-flash",
-      ANTHROPIC_DEFAULT_OPUS_MODEL: "deepseek-flash",
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1000000",
-    },
-    requiresToken: true,
-  },
-  {
-    label: "DeepSeek v4 Pro",
-    profileName: "deepseek-v4-pro",
-    vars: {
-      ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
-      ANTHROPIC_MODEL: "deepseek-v4-pro",
-      ANTHROPIC_DEFAULT_SONNET_MODEL: "deepseek-v4-pro",
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "deepseek-v4-pro",
-      ANTHROPIC_DEFAULT_OPUS_MODEL: "deepseek-v4-pro",
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1000000",
-    },
-    requiresToken: true,
-  },
+  // 官方 API —— 只认官方两个模型名（/models 文档确认，2026-12 核对）
+  deepseekTemplate("DeepSeek Flash（官方）", "deepseek-flash", "deepseek-flash", "https://api.deepseek.com/anthropic"),
+  deepseekTemplate("DeepSeek v4 Pro（官方）", "deepseek-v4-pro", "deepseek-v4-pro", "https://api.deepseek.com/anthropic"),
 ];
 
-const QWEN_TEMPLATES: PresetTemplate[] = [
-  {
-    label: "Qwen 3.7 Plus",
-    profileName: "qwen-3.7-plus",
-    vars: {
-      ANTHROPIC_BASE_URL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      ANTHROPIC_MODEL: "qwen3.7-plus",
-      ANTHROPIC_DEFAULT_SONNET_MODEL: "qwen3.7-plus",
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen3.7-plus",
-      ANTHROPIC_DEFAULT_OPUS_MODEL: "qwen3.7-plus",
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "256000",
-    },
-    requiresToken: true,
-  },
-  {
-    label: "Qwen 3.8 Flash",
-    profileName: "qwen-3.8-flash",
-    vars: {
-      ANTHROPIC_BASE_URL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      ANTHROPIC_MODEL: "qwen3.8-flash",
-      ANTHROPIC_DEFAULT_SONNET_MODEL: "qwen3.8-flash",
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen3.8-flash",
-      ANTHROPIC_DEFAULT_OPUS_MODEL: "qwen3.8-flash",
-      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "256000",
-    },
-    requiresToken: true,
-  },
+/** 阿里云 DashScope 公共端点（qwen 系列走这里）。 */
+const DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+
+/**
+ * 阿里云分组 —— 平台上跑的**所有模型**，不只是 Qwen。
+ *
+ * 带版本号的 DeepSeek 旧模型（1017 / 1214 / 0813 …）只在阿里云这边有；
+ * 官方 api.deepseek.com 已把 flash 路由到 V4.1-Flash-1214，拿不到 1017。
+ * 企业网关（百炼 MaaS，`*.maas.aliyuncs.com/apps/anthropic`）地址随租户
+ * 不同 → 用占位，创建后到「编辑」里改成自己的实例；公共 DashScope 端点
+ * 可直接用。
+ */
+const ALIYUN_TEMPLATES: PresetTemplate[] = [
+  // DeepSeek —— 严格对齐百炼控制台的「快照版本」列表与顺序
+  // （1214 New / 1017 / v4-pro-0813 / v4-pro；0731 用户要求去掉、
+  //   r1-distill-qwen-1.5b 即将下线，都不列）。
+  // 不带日期的 `deepseek-v4.1-flash` **不在**官方列表里，不要加。
+  deepseekTemplate("DeepSeek V4.1 Flash 1214（阿里云）", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1214", GATEWAY_BASE_URL),
+  deepseekTemplate("DeepSeek V4.1 Flash 1017（阿里云）", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017", GATEWAY_BASE_URL),
+  deepseekTemplate("DeepSeek V4 Pro 0813（阿里云）", "deepseek-v4-pro-0813", "deepseek-v4-pro-0813", GATEWAY_BASE_URL),
+  // profile 名与官方 API 的 deepseek-v4-pro 区分开，避免两者互相覆盖
+  deepseekTemplate("DeepSeek V4 Pro（阿里云）", "aliyun-deepseek-v4-pro", "deepseek-v4-pro", GATEWAY_BASE_URL),
+  // Qwen 系列（公共 DashScope）
+  deepseekTemplate("Qwen 3.7 Plus", "qwen-3.7-plus", "qwen3.7-plus", DASHSCOPE_BASE_URL, "256000"),
+  deepseekTemplate("Qwen 3.8 Flash", "qwen-3.8-flash", "qwen3.8-flash", DASHSCOPE_BASE_URL, "256000"),
 ];
 
 // ── OptionSelector: preset chips + custom input ──
@@ -246,7 +263,7 @@ export default function ProfileDialog() {
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
   // ── Create form state ──
-  const [provider, setProvider] = useState<"deepseek" | "qwen" | "custom">("deepseek");
+  const [provider, setProvider] = useState<"deepseek" | "aliyun" | "custom">("deepseek");
   const [createMsg, setCreateMsg] = useState<{ text: string; ok: boolean } | null>(null);
   // Preset
   const [selectedModels, setSelectedModels] = useState<Set<string>>(new Set());
@@ -354,7 +371,7 @@ export default function ProfileDialog() {
   // ── Create ──
   const getTemplates = (): PresetTemplate[] => {
     if (provider === "deepseek") return DEEPSEEK_TEMPLATES;
-    if (provider === "qwen") return QWEN_TEMPLATES;
+    if (provider === "aliyun") return ALIYUN_TEMPLATES;
     return [];
   };
 
@@ -412,24 +429,37 @@ export default function ProfileDialog() {
     const templates = getTemplates().filter((tpl) => selectedModels.has(tpl.profileName));
     try {
       const { invoke } = await import("@tauri-apps/api/core");
+      const created: string[] = [];
+      const skipped: string[] = [];
+      const failed: string[] = [];
       for (const tpl of templates) {
+        // Skip if already exists (don't overwrite silently)
+        const existing = profiles.find((p) => p.id === tpl.profileName);
+        if (existing) { skipped.push(tpl.profileName); continue; }
         const vars: Record<string, string> = {
           ...tpl.vars,
           ...capabilityVarsFor(provider),
           ANTHROPIC_AUTH_TOKEN: authToken.trim(),
           ...extra,
         };
-        // Skip if already exists (don't overwrite silently)
-        const existing = profiles.find((p) => p.id === tpl.profileName);
-        if (existing) {
-          setCreateMsg({ text: t("profile.exists", { name: tpl.profileName }), ok: false });
-          continue;
+        try {
+          await invoke("create_profile", { profileName: tpl.profileName, envVars: vars });
+          created.push(tpl.profileName);
+        } catch (e: any) {
+          failed.push(`${tpl.profileName}: ${String(e)}`);
         }
-        await invoke("create_profile", { profileName: tpl.profileName, envVars: vars });
       }
-      setCreateMsg({ text: t("profile.created"), ok: true });
+      // 逐条报告真实结果 —— 早先只要循环没抛异常就报「创建成功」，
+      // 全部被跳过（已存在）时也一样，用户以为建好了其实一个都没有。
+      const parts: string[] = [];
+      if (created.length) parts.push(t("profile.createdCount", { n: created.length }));
+      if (skipped.length) parts.push(t("profile.skippedExisting", { names: skipped.join(", ") }));
+      if (failed.length) parts.push(t("profile.failedCount", { n: failed.length, errs: failed.join("; ") }));
+      setCreateMsg({ text: parts.join("；"), ok: failed.length === 0 && created.length > 0 });
       refresh();
-      setTimeout(() => { setView("list"); resetCreateForm(); }, 800);
+      if (created.length > 0) {
+        setTimeout(() => { setView("list"); resetCreateForm(); }, 800);
+      }
     } catch (e: any) {
       setCreateMsg({ text: String(e), ok: false });
     }
@@ -540,10 +570,10 @@ export default function ProfileDialog() {
                 <div style={{ fontSize: 16, marginBottom: 2 }}>🆕</div>
                 <div>DeepSeek</div>
               </div>
-              <div onClick={() => { setProvider("qwen"); setCreateMsg(null); }}
-                style={S.providerBtn(provider === "qwen")}>
+              <div onClick={() => { setProvider("aliyun"); setCreateMsg(null); }}
+                style={S.providerBtn(provider === "aliyun")}>
                 <div style={{ fontSize: 16, marginBottom: 2 }}>☁️</div>
-                <div>Qwen</div>
+                <div>{t("profile.providerAliyun")}</div>
               </div>
               <div onClick={() => { setProvider("custom"); setCreateMsg(null); }}
                 style={S.providerBtn(provider === "custom")}>

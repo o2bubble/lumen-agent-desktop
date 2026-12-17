@@ -3007,45 +3007,78 @@ fn ensure_profiles_dir() -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
+/// 某个 tier 模型键对应的能力 env 名。
+///
+/// tier 键本身已以 `_MODEL` 结尾，所以拼出来是
+/// `ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES` —— 与前端
+/// ProfileDialog 的 `*_MODEL_SUPPORTED_CAPABILITIES` 是同一个字符串。
+/// 收敛到一处只是避免调用点各拼各的。
+pub(crate) fn capability_env_key(tier_model_key: &str) -> String {
+    format!("{}_SUPPORTED_CAPABILITIES", tier_model_key)
+}
+
+/// DeepSeek 官方口径的能力集：思考走 `thinking.type`，档位走 `output_config.effort`；
+/// `reasoning:{effort}` 官方明确忽略（见 ProfileDialog 的 DEEPSEEK_CAP_VARS）。
+pub(crate) const DEEPSEEK_CAPS: &str = "thinking,effort,max_effort,output_config_effort";
+/// Qwen（DashScope 兼容模式）：Claude 原生 thinking 块 + 预算。
+pub(crate) const QWEN_CAPS: &str = "effort,max_effort,thinking";
+
+/// 按 base URL 判断该用哪套能力集。
+///
+/// ⚠️ DeepSeek **必须排在 aliyuncs 之前** 判断：企业网关上的 DeepSeek
+/// （`*.maas.aliyuncs.com/apps/anthropic`）host 里同时含 `aliyuncs`，先判
+/// aliyuncs 会把它当 Qwen 补，少掉 `output_config_effort`（用户实测的
+/// deepseek-v4.1-flash-1017 profile 正是这条路径）。更可靠的信号是模型名。
+pub(crate) fn caps_for_profile(base_url: &str, model: &str) -> Option<&'static str> {
+    let b = base_url.to_ascii_lowercase();
+    let m = model.to_ascii_lowercase();
+    if m.contains("deepseek") || b.contains("api.deepseek.com") {
+        return Some(DEEPSEEK_CAPS);
+    }
+    if b.contains("aliyuncs") || b.contains("dashscope") {
+        return Some(QWEN_CAPS);
+    }
+    None
+}
+
 /// 为旧 profile 自动补能力 env（ANTHROPIC_DEFAULT_*_MODEL_SUPPORTED_CAPABILITIES）。
-/// 幂等：已含 `*_SUPPORTED_CAPABILITIES` 或未知 provider 时不动。
-/// 依据 ANTHROPIC_BASE_URL 推断：deepseek → thinking+reasoning（用 reasoning 字段控思考）；
-/// dashscope/aliyun（Qwen）→ thinking（Claude 原生 thinking 块）。其他 provider 不迁移
-/// （无法推断用什么字段，留给用户在 GUI 配置）。切换到旧 profile 时自动落盘，无需重建。
+/// 幂等：三个 tier 的能力 env 都已存在或未知 provider 时不动。
+/// 判定见 [`caps_for_profile`]；其他 provider 不迁移（无法推断用什么字段，
+/// 留给用户在 GUI 配置）。切换到旧 profile 时自动落盘，无需重建。
 fn ensure_profile_capability_env(path: &std::path::Path) -> bool {
     let Ok(content) = std::fs::read_to_string(path) else {
         return false;
     };
-    if content.contains("_SUPPORTED_CAPABILITIES") {
-        return false;
-    }
     let vars = parse_env_file(&content);
-    let base_url = vars
+    let get = |k: &str| vars.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
+    let base_url = get("ANTHROPIC_BASE_URL").unwrap_or("");
+    // 任一 tier 模型名即可判 provider（DeepSeek on 企业网关时 host 是 aliyuncs）
+    let any_model = ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"]
         .iter()
-        .find(|(k, _)| k == "ANTHROPIC_BASE_URL")
-        .map(|(_, v)| v.as_str())
+        .find_map(|k| get(k))
         .unwrap_or("");
-    let caps = if base_url.contains("deepseek") {
-        "effort,max_effort,thinking,reasoning"
-    } else if base_url.contains("aliyuncs") || base_url.contains("dashscope") {
-        "effort,max_effort,thinking"
-    } else {
+    let Some(base_caps) = caps_for_profile(base_url, any_model) else {
         return false; // 未知 provider，不迁移
     };
 
-    // 只为已设定 tier model 的层补能力 env（否则 get3PModelCapabilityOverride 匹配不到）
+    // 「缺了才补」而不是「文件里出现任何 *_SUPPORTED_CAPABILITIES 就整体跳过」：
+    // GUI 建的自定义 profile 常常只声明了 thinking（没勾 effort 相关），旧逻辑
+    // 会让这些 profile 永远拿不到 DeepSeek 需要的 output_config_effort。
+    // 已有值**不覆盖** —— 用户在自定义表单里勾的就是最终意愿。
     let mut additions = String::new();
     for model_key in [
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
         "ANTHROPIC_DEFAULT_SONNET_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     ] {
-        if vars.iter().any(|(k, _)| k == model_key) {
-            additions.push_str(&format!("{}_SUPPORTED_CAPABILITIES={}\n", model_key, caps));
+        let cap_key = capability_env_key(model_key);
+        if get(model_key).is_some() && get(&cap_key).is_none() {
+            additions.push_str(&format!("{}={}\n", cap_key, base_caps));
         }
     }
     if additions.is_empty() {
-        return false; // 未设任何 DEFAULT_*_MODEL，能力 env 无效
+        return false; // 未设任何 DEFAULT_*_MODEL 或已全部补齐
     }
 
     let mut new_content = content;
@@ -3133,7 +3166,11 @@ fn delete_profile(profile_name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_default_profile(profile_name: String) -> Result<(), String> {
+fn set_default_profile(
+    app: tauri::AppHandle,
+    state: tauri::State<Mutex<backend::BackendState>>,
+    profile_name: String,
+) -> Result<(), String> {
     let dir = find_profiles_dir()
         .ok_or_else(|| "Cannot find .env.profiles directory".to_string())?;
     let path = dir.join(format!("{}.env", profile_name));
@@ -3144,9 +3181,7 @@ fn set_default_profile(profile_name: String) -> Result<(), String> {
         .map_err(|e| format!("Cannot read profile: {}", e))?;
     let env_vars = parse_env_file(&content);
 
-    // Write to user-level engine settings (~/.claude/settings.json env section)
-    // plus profile.env (launcher --env-file) and the user active marker, so
-    // the CLI, launchers, and engine all see the same user default.
+    // 1) 用户级：引擎设置 env + launcher --env-file + 用户标记（CLI/引擎的「默认」）
     let claude_dir = user_claude_dir();
     std::fs::create_dir_all(&claude_dir).ok();
 
@@ -3171,7 +3206,38 @@ fn set_default_profile(profile_name: String) -> Result<(), String> {
 
     write_user_marker(&profile_name);
 
-    log::info!("Default profile set: {}", profile_name);
+    // 2) **当前工作区**也切过去。
+    //
+    // 早先「设为默认」只写用户级三件套，而列表上的「当前使用」读的是工作区的
+    // `.claude/active-profile` —— 点了星标，界面上的圆点纹丝不动、后端也没重启，
+    // 用户会以为没生效。工作区覆盖优先级高于用户标记，所以两处必须同时写，
+    // 否则「设为默认」和「当前使用」永远是两套答案。
+    let workspace = std::path::PathBuf::from(&settings::load_settings().work_dir);
+    if !workspace.as_os_str().is_empty() {
+        let ws_claude = workspace.join(".claude");
+        std::fs::create_dir_all(&ws_claude).ok();
+        let local_settings_path = ws_claude.join("settings.local.json");
+        let mut local_settings: serde_json::Value = if local_settings_path.exists() {
+            std::fs::read_to_string(&local_settings_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_else(|| serde_json::json!({}))
+        } else {
+            serde_json::json!({})
+        };
+        apply_profile_env_to_settings(&mut local_settings, &env_vars);
+        if let Err(e) = std::fs::write(
+            &local_settings_path,
+            serde_json::to_string_pretty(&local_settings).unwrap_or_default(),
+        ) {
+            log::warn!("[profile] set_default: 写工作区 settings.local.json 失败: {}", e);
+        }
+        let _ = std::fs::write(ws_claude.join("active-profile"), &profile_name);
+    }
+
+    // 3) 重启 IDE 后端 —— 与「切换」一致，新 env 立刻生效
+    restart_ide_backend(app, state)?;
+    log::info!("Default profile set + activated: {}", profile_name);
     Ok(())
 }
 
@@ -5111,11 +5177,16 @@ pub(crate) fn resolve_active_profile() -> Option<(String, &'static str)> {
         }
     }
     if active_id.is_none() {
-        active_id = std::fs::read_dir(&profiles_dir).ok()?.flatten()
-            .find(|e| e.path().extension().map_or(false, |ext| ext == "env"))
-            .and_then(|e| e.path().file_stem().map(|s| s.to_string_lossy().to_string()));
-        if active_id.is_some() {
-            source = "兜底（第一个 profile）";
+        // 兜底不能取 read_dir 的第一个 —— 文件系统顺序不保证稳定，列表高亮会在
+        // 两次刷新之间跳来跳去。改成字典序第一个（确定性，至少不乱跳）。
+        let mut ids: Vec<String> = std::fs::read_dir(&profiles_dir).ok()?.flatten()
+            .filter(|e| e.path().extension().map_or(false, |ext| ext == "env"))
+            .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().to_string()))
+            .collect();
+        ids.sort();
+        if let Some(first) = ids.into_iter().next() {
+            active_id = Some(first);
+            source = "兜底（字典序第一个 profile）";
         }
     }
 
@@ -7244,6 +7315,68 @@ async fn note_get_all_tag_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Profile 能力判定（ensure_profile_capability_env 的核心） ──
+
+    /// DeepSeek 跑在企业网关上时 host 是 `*.maas.aliyuncs.com` ——
+    /// 先判 aliyuncs 会把它当 Qwen 补，少掉 output_config_effort（用户实测）。
+    #[test]
+    fn caps_for_profile_prefers_deepseek_over_aliyuncs() {
+        let base = "https://ws-xmr1kg61ohpftb1x.cn-beijing.maas.aliyuncs.com/apps/anthropic";
+        assert_eq!(caps_for_profile(base, "deepseek-v4.1-flash-1017"), Some(DEEPSEEK_CAPS));
+        // 官方端点
+        assert_eq!(caps_for_profile("https://api.deepseek.com/anthropic", "deepseek-flash"), Some(DEEPSEEK_CAPS));
+        // 纯 Qwen
+        assert_eq!(caps_for_profile("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.7-plus"), Some(QWEN_CAPS));
+        // 未知 provider → 不迁移
+        assert_eq!(caps_for_profile("https://api.example.com/v1", "some-model"), None);
+    }
+
+    /// 能力 env 的键名必须与前端 ProfileDialog 写的一致（tier 键已带 `_MODEL`）。
+    #[test]
+    fn capability_env_key_matches_frontend_contract() {
+        assert_eq!(
+            capability_env_key("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+            "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES"
+        );
+    }
+
+    /// 「缺了才补」：用户自定义 profile 只声明了 thinking，补齐后要带上
+    /// DeepSeek 需要的 output_config_effort；已有值的层不被覆盖。
+    #[test]
+    fn ensure_profile_capability_env_fills_missing_only() {
+        let dir = std::env::temp_dir().join(format!("gui-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tmp-profile.env");
+        std::fs::write(
+            &path,
+            "ANTHROPIC_BASE_URL=https://ws-x.maas.aliyuncs.com/apps/anthropic\n\
+             ANTHROPIC_MODEL=deepseek-v4.1-flash-1017\n\
+             ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek-v4.1-flash-1017\n\
+             ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-v4.1-flash-1017\n\
+             ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES=thinking\n",
+        )
+        .unwrap();
+
+        assert!(ensure_profile_capability_env(&path));
+        let content = std::fs::read_to_string(&path).unwrap();
+        let vars = parse_env_file(&content);
+        let get = |k: &str| vars.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
+
+        // Sonnet 已有值 → 原样保留（用户勾选即最终意愿）
+        assert_eq!(get("ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES").as_deref(), Some("thinking"));
+        // Haiku 缺失 → 补成 DeepSeek 口径
+        assert_eq!(
+            get("ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES").as_deref(),
+            Some(DEEPSEEK_CAPS)
+        );
+        // 幂等：再跑一次不再改动
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(!ensure_profile_capability_env(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // ── .mcp.json 的 GUI server 条目 ──
 

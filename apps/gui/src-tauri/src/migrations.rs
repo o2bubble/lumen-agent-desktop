@@ -487,12 +487,16 @@ pub(crate) fn migrate_deepseek_profiles_in(
                 None => merged.push((key.to_string(), target_id.clone())),
             }
         }
-        // DeepSeek 能力 env（与 GUI 预设一致：用 reasoning 字段控思考）
+        // DeepSeek 能力 env —— 与 GUI 预设（ProfileDialog 的 DEEPSEEK_CAP_VARS）
+        // 和 ensure_profile_capability_env 用**同一套**口径：思考走 thinking.type，
+        // 档位走 output_config.effort。早先这里写的是 `...,reasoning`：官方明确
+        // 忽略 reasoning:{effort}，而声明 reasoning 会让后端把思考开关也交给它，
+        // 结果在 DeepSeek 上等于关不掉思考。
         for mk in ["ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"] {
-            let key = format!("{}_SUPPORTED_CAPABILITIES", mk);
+            let key = crate::capability_env_key(mk);
             match merged.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, v)) => *v = "effort,max_effort,thinking,reasoning".to_string(),
-                None => merged.push((key, "effort,max_effort,thinking,reasoning".to_string())),
+                Some((_, v)) => *v = crate::DEEPSEEK_CAPS.to_string(),
+                None => merged.push((key, crate::DEEPSEEK_CAPS.to_string())),
             }
         }
 
@@ -1060,9 +1064,12 @@ mod tests {
         assert_eq!(env_get(&vars, "ANTHROPIC_MODEL").as_deref(), Some("deepseek-flash"));
         assert_eq!(env_get(&vars, "ANTHROPIC_DEFAULT_OPUS_MODEL").as_deref(), Some("deepseek-flash"));
         assert_eq!(env_get(&vars, "ANTHROPIC_AUTH_TOKEN").as_deref(), Some("sk-same"), "key 保留");
+        // 必须与 GUI 预设 / ensure_profile_capability_env 同一口径（DEEPSEEK_CAPS）：
+        // 思考开关走 thinking.type，档位走 output_config.effort；reasoning 官方忽略
+        // 且会让后端把思考开关也交给它（等于关不掉思考）。
         assert_eq!(
             env_get(&vars, "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES").as_deref(),
-            Some("effort,max_effort,thinking,reasoning"),
+            Some(crate::DEEPSEEK_CAPS),
             "能力 env 补齐"
         );
 
