@@ -841,7 +841,7 @@ function rootKindOfId(id: string): LayoutRootKind | null {
  * across-roots 版的 findGroup：在所有根中找组。
  * 纯函数 `findGroup(root, id)` 保留签名与语义（只处理传入 root）。
  */
-function findGroupAnyRoot(groupId: string): TabGroup | null {
+export function findGroupAnyRoot(groupId: string): TabGroup | null {
   for (const root of allLayoutRoots()) {
     const g = findGroup(root, groupId);
     if (g) return g;
@@ -871,10 +871,20 @@ function changeGroupAcrossRoots(groupId: string, fn: (g: TabGroup) => LayoutNode
   return true;
 }
 
-/** across-roots 版的 findSplit。 */
+/**
+ * across-roots 版的 findSplit：在所有根中找 split（含各根 tab.layout 里的 split）。
+ * 纯函数 `findSplit(root, id)` 保留签名与语义（只处理传入 root）。
+ */
+export function findSplitAnyRoot(splitId: string): SplitNode | null {
+  for (const root of allLayoutRoots()) {
+    const s = findSplit(root, splitId);
+    if (s) return s;
+  }
+  return null;
+}
 
 /** across-roots 版的 findParentSplit：返回父 split 与目标在它 children 里的下标。 */
-function findParentSplitAnyRoot(targetId: string): { split: SplitNode; index: number } | null {
+export function findParentSplitAnyRoot(targetId: string): { split: SplitNode; index: number } | null {
   for (const root of allLayoutRoots()) {
     const p = findParentSplit(root, targetId);
     if (p) return p;
@@ -2391,6 +2401,19 @@ export function isRightmostColumn(root: LayoutNode, groupId: string): boolean {
 }
 
 /**
+ * across-roots 版的 isRightmostColumn：找到所属根 → 用该 root 调 isRightmostColumn。
+ *
+ * 浮窗/原生窗口的组本身是根 → 沿父链走不到任何横向 split → false（浮窗里没有
+ * 「右侧边」概念，这也是可接受的结果）。
+ */
+export function isRightmostColumnAnyRoot(groupId: string): boolean {
+  for (const root of allLayoutRoots()) {
+    if (findGroup(root, groupId)) return isRightmostColumn(root, groupId);
+  }
+  return false;
+}
+
+/**
  * 设置标签标题/图标的来源。
  *
  * `undefined` = 回到默认（本标签自己的面板）；`"active"` = 跟随当前活动内层面板；
@@ -2893,6 +2916,18 @@ export function findOwnerOfInnerGroup(
 }
 
 /**
+ * across-roots 版的 findOwnerOfInnerGroup：浮窗/原生窗口里的内部布局也能找到 owner。
+ * 纯函数 `findOwnerOfInnerGroup(root, id)` 保留签名与语义（只处理传入 root）。
+ */
+export function findOwnerOfInnerGroupAnyRoot(groupId: string): { groupId: string; tabId: string } | null {
+  for (const root of allLayoutRoots()) {
+    const f = findOwnerOfInnerGroup(root, groupId);
+    if (f) return f;
+  }
+  return null;
+}
+
+/**
  * 内部组换了活动标签后，把它所属外层标签的 title/icon 同步过来。
  *
  * **panelId 不动**（原因见 mirrorInnerMeta）。不是内部组 → 原样返回（零成本）。
@@ -3137,6 +3172,18 @@ export function findOuterGroupOfTabId(root: LayoutNode, tabId: string): { groupI
   // 只在**顶层组**里找带 layout 的那一份（内部布局里的副本不算）
   const tab = root.tabs.find((t) => t.id === tabId && !!t.layout);
   return tab ? { groupId: root.id, tab } : null;
+}
+
+/**
+ * across-roots 版的 findOuterGroupOfTabId：浮窗/原生窗口里的外层标签也能找到。
+ * 纯函数 `findOuterGroupOfTabId(root, id)` 保留签名与语义（只处理传入 root）。
+ */
+export function findOuterGroupOfTabIdAnyRoot(tabId: string): { groupId: string; tab: TabInstance } | null {
+  for (const root of allLayoutRoots()) {
+    const f = findOuterGroupOfTabId(root, tabId);
+    if (f) return f;
+  }
+  return null;
 }
 
 /** 在某个标签的内容区里创建一个浮窗。返回新浮窗 id；标签不存在时返回 null。 */

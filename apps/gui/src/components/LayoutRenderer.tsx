@@ -7,7 +7,7 @@ import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup } from "../stores/layoutStore";
+import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -269,9 +269,10 @@ function useSplitResize(
     const totalSize = direction === "horizontal" ? container.offsetWidth : container.offsetHeight;
     if (totalSize <= 0) return;
 
-    // 用 layoutStore 的 findSplit —— 它会递归进 tab.layout，内部布局的分隔条才认得到
+    // 用 layoutStore 的 findSplitAnyRoot —— 跨根查找并递归进 tab.layout，
+    // 内部布局（含浮窗/原生窗口里的）分隔条才认得到
     // （本地那份只走 split.children，导致内部布局的分隔条拖不动）。
-    const split = findSplit(getTree(), splitId);
+    const split = findSplitAnyRoot(splitId);
     if (!split) return;
 
     const elA = childRefs.current[dividerIndex];
@@ -826,7 +827,7 @@ export function prepareDrag(groupId: string, tab: TabInstance, x: number, y: num
   dragState.compoundParentId = compoundParentId ?? null;
   // 来源作用域由**源组属于哪棵树**反查 —— 不能读渲染栈（子先于父入栈、
   // 隐藏的挂载层也会入栈，栈顶恒为 root，两个方向的跨层都会被判反）。
-  const owner = sourceFloatingId ? null : findOwnerOfInnerGroup(getTree(), groupId);
+  const owner = sourceFloatingId ? null : findOwnerOfInnerGroupAnyRoot(groupId);
   dragState.sourceScope = resolveSourceScope(owner?.tabId ?? null, !!sourceFloatingId);
 }
 
@@ -1331,7 +1332,7 @@ function executeDrop(explicitTarget?: DropTarget) {
     const ownerTabId = dragState.sourceScope?.startsWith("tab:")
       ? dragState.sourceScope.slice("tab:".length)
       : null;
-    const owner = ownerTabId ? findOuterGroupOfTabId(getTree(), ownerTabId) : null;
+    const owner = ownerTabId ? findOuterGroupOfTabIdAnyRoot(ownerTabId) : null;
     const hostEl = ownerTabId
       ? (document.querySelector(`[data-tab-layout="${ownerTabId}"]`) as HTMLElement | null)
       : null;
@@ -1456,7 +1457,7 @@ function executeDrop(explicitTarget?: DropTarget) {
       if (dragState.compoundParentId) {
         cleanSource();
       } else {
-        const liveActiveTabId = findGroup(getTree(), groupId)?.activeTabId;
+        const liveActiveTabId = findGroupAnyRoot(groupId)?.activeTabId;
         if (tab.id !== (liveActiveTabId ?? "") && liveActiveTabId) {
           mergeIntoTab(groupId, liveActiveTabId, dragState.sourceGroupId, tab.id);
         }
@@ -1684,7 +1685,7 @@ function TabLayoutBadge() {
 
 /** 标签右键菜单。导出供测试直接断言菜单数据（渲染细节不做单测）。 */
 export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
-  const group = findGroup(getTree(), groupId);
+  const group = findGroupAnyRoot(groupId);
   const tabCount = group?.tabs.length ?? 0;
   const isPinned = PINNED_GROUPS.has(groupId);
   const isCompoundChild = !!compoundParentId;
@@ -1738,7 +1739,7 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 内部布局里的标签：额外给一个「浮到本标签内」。内部布局的 split 铺满内容区、
   // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
   // （owner 是它所属的外层标签，浮窗挂在那里、跟着那个标签一起隐藏/恢复。）
-  const owner = tabInGroup ? null : findOwnerOfInnerGroup(getTree(), groupId);
+  const owner = tabInGroup ? null : findOwnerOfInnerGroupAnyRoot(groupId);
   // ⚠️ 「浮到本标签内」的语义是「从内部布局搬进浮窗」—— 内部布局只剩 1 个标签时
   // 搬走会让内部布局清空：`removeTab` 的「最后内部标签保护」会拦下它，但浮窗已经
   // 建好了 → 同一面板同时出现在内部布局和浮窗里（票 14：实测 floats=1 且 inner-a
@@ -1773,7 +1774,7 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 「面板更新时自动展开」—— 组级开关，但入口放标签菜单里（用户要求）：
   // 它只对**支持发送 PANEL_UPDATED 的面板**有效，放在标签上能顺带说明「这是哪个面板」。
   const autoExpandOnUpdate = group?.autoExpandOnUpdate === true;
-  const canAutoExpand = findParentSplit(getTree(), groupId) !== null;
+  const canAutoExpand = findParentSplitAnyRoot(groupId) !== null;
   const primaryPanelItems: ContextMenuItem[] = titleSourceCandidates.length > 1
     ? [{
         label: t("layout.primaryPanel"),
@@ -1863,12 +1864,12 @@ export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
   isPinned: boolean;
   singleTab?: TabInstance;
 }): ContextMenuItem[] {
-  const group = findGroup(getTree(), groupId);
-  const hasParentSplit = findParentSplit(getTree(), groupId) !== null;
+  const group = findGroupAnyRoot(groupId);
+  const hasParentSplit = findParentSplitAnyRoot(groupId) !== null;
   const collapsed = group?.visibility === "collapsed";
   const barVertical = isGroupBarVertical(groupId);
   const barOnRight = group?.tabStyle === "activity-right";
-  const atRightEdge = isRightmostColumn(getTree(), groupId);
+  const atRightEdge = isRightmostColumnAnyRoot(groupId);
   const alwaysBar = group?.alwaysShowTabBar === true;
   const hoverExpand = group?.hoverExpand === true;
 
@@ -1928,7 +1929,7 @@ export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
 }
 
 function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuItem[] {
-  const group = findGroup(getTree(), groupId);
+  const group = findGroupAnyRoot(groupId);
   const tabCount = group?.tabs.length ?? 0;
   const isPinned = PINNED_GROUPS.has(groupId);
 
@@ -2186,7 +2187,7 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
     // 在这里「浮到窗口」的语义应该是「浮到这个标签内部」，而不是飞到全局。
     if (scope !== ROOT_SCOPE) {
       const hostTabId = scope.slice("tab:".length);
-      const owner = findOuterGroupOfTabId(getTree(), hostTabId);
+      const owner = findOuterGroupOfTabIdAnyRoot(hostTabId);
       if (owner) {
         // 票 14：先判再建 —— 内部布局只剩 1 个标签时，`removeTab` 的保护会拦下移除，
         // 但浮窗已经建好了 → 复制一份。这里提前拒绝，不建浮窗、不调 removeTab。
@@ -2233,16 +2234,17 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
       >
         <SplitIcon size={13} />
       </button>
-      <button type="button" className="lm-chip-btn" title={t("layout.floatPanel")} onClick={floatAction}>
+      <button type="button" className="lm-chip-btn" title={t("layout.floatPanel")} data-od-id="lm-chip-float" onClick={floatAction}>
         <PictureInPicture2 size={13} />
       </button>
-      <button type="button" className="lm-chip-btn" title={isPinned ? t("layout.hide") : t("layout.closeGroup")} onClick={closeAction}>
+      <button type="button" className="lm-chip-btn" title={isPinned ? t("layout.hide") : t("layout.closeGroup")} data-od-id="lm-chip-close" onClick={closeAction}>
         <X size={13} />
       </button>
       <button
         type="button"
         className="lm-chip-btn"
         title={t("layout.morePanel")}
+        data-od-id="lm-chip-more"
         onClick={togglePop("more")}
       >
         <MoreHorizontal size={13} />
@@ -2844,7 +2846,7 @@ function TabGroupView({ node, probe, scope }: {
   }
 
   // 有父 split 才有「折叠」的意义：根组折叠后没有兄弟可让空间。
-  const hasParentSplit = findParentSplit(getTree(), node.id) !== null;
+  const hasParentSplit = findParentSplitAnyRoot(node.id) !== null;
 
   // ── 默认 tabs 风格 ──
 
