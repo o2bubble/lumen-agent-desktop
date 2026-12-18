@@ -261,6 +261,8 @@ function filterEphemeralTabInstance(t: TabInstance): TabInstance {
  *  · 有标签的 hidden 组照旧保留（那是用户隐藏的面板）；
  *  · 清空的 split 递归移除，剩余子节点的 sizes 重新归一；
  *  · 标签内部布局同样清理；内部布局根若整棵被清空，保留原样（不让标签失去 layout）。
+ *  · 标签内部浮窗（`tab.floats`，票 40）同样递归：内部浮窗自身是 hidden 空组（或整棵被清空）
+ *    → 丢弃该 float；floats 被丢光 → 删 `floats` 字段（与 removeTabFloat 一致）。
  */
 export function pruneEmptyGroups(node: LayoutNode): LayoutNode | null {
   if (node.type === "group") {
@@ -268,14 +270,46 @@ export function pruneEmptyGroups(node: LayoutNode): LayoutNode | null {
       && !PINNED_GROUPS.has(node.id)) {
       return null;
     }
-    if (!node.tabs.some((t) => t.layout)) return node;
+    if (!node.tabs.some((t) => t.layout || t.floats?.length)) return node;
     let changed = false;
     const tabs = node.tabs.map((t) => {
-      if (!t.layout) return t;
-      const pruned = pruneEmptyGroups(t.layout);
-      if (pruned === null || pruned === t.layout) return t;
-      changed = true;
-      return { ...t, layout: pruned };
+      let out = t;
+      if (t.layout) {
+        const pruned = pruneEmptyGroups(t.layout);
+        if (pruned !== null && pruned !== t.layout) {
+          out = { ...out, layout: pruned };
+          changed = true;
+        }
+      }
+      if (t.floats?.length) {
+        const floats: TabFloatingWindow[] = [];
+        let floatsChanged = false;
+        for (const fp of t.floats) {
+          const pruned = pruneEmptyGroups(fp.group as LayoutNode);
+          // 内部浮窗为空壳（null）或（group 且）标签被清空 → 丢弃该 float（同 filterEphemeralTabInstance）
+          if (pruned === null || (pruned.type === "group" && pruned.tabs.length === 0)) {
+            floatsChanged = true;
+            continue;
+          }
+          if (pruned === fp.group) floats.push(fp);
+          else {
+            floatsChanged = true;
+            floats.push({ ...fp, group: pruned as WindowTabGroup });
+          }
+        }
+        if (floatsChanged) {
+          changed = true;
+          if (floats.length) {
+            out = { ...out, floats };
+          } else {
+            // 删光 → 把键去掉，不留 undefined（与 removeTabFloat 一致）
+            const { floats: _drop, ...rest } = out;
+            void _drop;
+            out = rest;
+          }
+        }
+      }
+      return out;
     });
     return changed ? { ...node, tabs } : node;
   }
@@ -684,20 +718,38 @@ function refreshTitles(node: LayoutNode): LayoutNode {
       const title = activeChild?.title ?? getPanel(t.panelId)?.title ?? t.title;
       // 标签自带布局：内部标题同样刷新
       const layout = t.layout ? refreshTitles(t.layout) : undefined;
+      // 标签内部浮窗（票 39）：每个 fp.group 的标题同样刷新；引用没变的保留原 fp
+      let floats: TabFloatingWindow[] | undefined;
+      let floatsChanged = false;
+      if (t.floats?.length) {
+        floats = t.floats.map((fp) => {
+          const g = refreshTitles(fp.group as LayoutNode);
+          if (g === fp.group) return fp;
+          floatsChanged = true;
+          return { ...fp, group: g as unknown as WindowTabGroup };
+        });
+      }
       if (layout && !children) {
         // 带布局的标签：title/icon 跟随当前活动的内部面板（panelId 不动，理由见 mirrorInnerMeta）。
         // 已经一致时返回原对象 —— refreshTitles 应幂等，避免每次刷新都造新引用。
         const m = mirrorInnerMeta({ ...t, layout });
-        if (m.title === title && m.icon === t.icon) {
-          return { ...t, title, layout };
+        if (m.title === title && m.icon === t.icon && layout === t.layout && !floatsChanged) {
+          return t;
         }
-        return { ...t, title: m.title, icon: m.icon, layout };
+        return {
+          ...t,
+          title: m.title,
+          icon: m.icon,
+          layout,
+          ...(floats ? { floats } : {}),
+        };
       }
-      // 幂等：title / children / layout 全都没变 → 返回原对象，不造新引用
+      // 幂等：title / children / layout / floats 全都没变 → 返回原对象，不造新引用
       if (
         title === t.title &&
         (children === undefined ? t.children === undefined : !!t.children && children.every((c, i) => c === t.children![i])) &&
-        layout === t.layout
+        layout === t.layout &&
+        !floatsChanged
       ) {
         return t;
       }
@@ -706,12 +758,17 @@ function refreshTitles(node: LayoutNode): LayoutNode {
         title,
         ...(children ? { children } : {}),
         ...(layout ? { layout } : {}),
+        ...(floats ? { floats } : {}),
       };
     });
+    // 幂等：全部 tab 引用没变 → 返回原节点，不造新引用
+    if (tabs.every((t, i) => t === node.tabs[i])) return node;
     return { ...node, tabs };
   }
-  // SplitNode
-  return { ...node, children: node.children.map(refreshTitles) };
+  // SplitNode — 幂等：children 引用全没变 → 返回原节点
+  const children = node.children.map(refreshTitles);
+  if (children.every((c, i) => c === node.children[i])) return node;
+  return { ...node, children };
 }
 
 /** Atomic restore on startup — applies layout + floatingPanels, skips save */
