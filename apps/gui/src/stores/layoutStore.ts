@@ -2302,9 +2302,20 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     if (!group || group.autoExpandOnUpdate !== true) continue;
     if ((group.visibility || "expanded") !== "collapsed") continue;
 
-    // 展开 + 激活（与「点图标展开」同一语义）
+    // 展开 + 激活（与「点图标展开」同一语义；顺序与 revealTreeLocation 一致：外层先、内层后）
+    //  · 内部布局命中：外层标签不是当前标签时，内层子树是 display:none —— 先展开外层组并切到
+    //    外层标签，内层激活才落在用户看得见的那一块上。
+    //  · 复合子标签命中：located.tabId 是父标签、located.childTabId 才是子项 —— 切到父标签后
+    //    还要 setActiveChild，否则组展开后仍停在旧的 activeChildId。
+    if ("outerTabId" in located) {
+      ensureGroupVisible(located.outerGroupId);
+      setActiveTab(located.outerGroupId, located.outerTabId);
+    }
     ensureGroupVisible(group.id);
     setActiveTab(group.id, located.tabId);
+    if (located.childTabId) {
+      setActiveChild(group.id, located.tabId, located.childTabId);
+    }
 
     // 简单提示「数据有变动，预览 5 秒」—— success 级才会进 Toast（info 只进历史）；
     // 3 秒自动消失，正好引导用户在这段窗口里看预览。

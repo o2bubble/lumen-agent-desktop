@@ -1212,6 +1212,82 @@ describe("autoExpandOnUpdate —— 面板更新时自动展开、5 秒后收回
     const after = buildTabMenu("ag", findGroup(getTree(), "ag")!.tabs[0]);
     expect(after.find((i) => (i.label ?? "").includes("面板更新时自动展开"))!.label!.startsWith("✓ ")).toBe(true);
   });
+
+  // ── Ticket 21：命中复合子标签时切到对应 activeChildId ──
+  const mkCompound = (activeChildId: string): TabGroup => ({
+    type: "group", id: "cg", visibility: "collapsed", activeTabId: "cmp",
+    autoExpandOnUpdate: true,
+    tabs: [{
+      id: "cmp", panelId: "", title: "复合标签",
+      children: [tab("sk-a", "c-a"), tab("sk-b", "c-b")],
+      activeChildId,
+    }],
+  });
+  const wrapCompound = (activeChildId: string): LayoutNode =>
+    ({ type: "split", id: "root", direction: "vertical", sizes: [50, 50],
+       children: [mkCompound(activeChildId),
+                  { type: "group", id: "sib", tabs: [tab("sk-a", "s1")], activeTabId: "s1" }] });
+  const activeChildOf = (): string | null | undefined =>
+    findGroup(getTree(), "cg")!.tabs[0].activeChildId;
+
+  it("复合子标签：命中的不是当前 activeChildId 子项 → 展开 + activeChildId 切到命中子项", () => {
+    setTree(wrapCompound("c-a"));
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    const g = findGroup(getTree(), "cg")!;
+    expect(g.visibility ?? "expanded").toBe("expanded");
+    expect(g.activeTabId).toBe("cmp");
+    expect(activeChildOf()).toBe("c-b");
+    cancelAutoCollapse("cg");
+  });
+
+  it("复合子标签：命中就是当前 activeChildId → 同样展开、activeChildId 不变", () => {
+    setTree(wrapCompound("c-b"));
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    const g = findGroup(getTree(), "cg")!;
+    expect(g.visibility ?? "expanded").toBe("expanded");
+    expect(g.activeTabId).toBe("cmp");
+    expect(activeChildOf()).toBe("c-b");
+    cancelAutoCollapse("cg");
+  });
+
+  // ── Ticket 22：命中内部布局的折叠组时把外层标签也激活 ──
+  const mkOuter = (outerActiveId: string): LayoutNode => ({
+    type: "group", id: "outer", tabs: [
+      tab("sk-a", "other-tab"),
+      {
+        ...tab("sk-a", "host-tab"),
+        layout: {
+          type: "split", id: "inner-root", direction: "horizontal", sizes: [50, 50],
+          children: [
+            { type: "group", id: "ig-top", tabs: [tab("sk-b", "in-top")], activeTabId: "in-top" },
+            { type: "group", id: "ig-bottom", visibility: "collapsed", autoExpandOnUpdate: true,
+              tabs: [tab("sk-a", "in-a"), tab("sk-b", "in-b")], activeTabId: "in-a" },
+          ],
+        },
+      },
+    ],
+    activeTabId: outerActiveId,
+  });
+
+  it("内部布局命中 + 外层标签未激活 → 外层切到 host-tab 且内层折叠组展开", () => {
+    setTree(mkOuter("other-tab"));
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    expect(findGroup(getTree(), "outer")!.activeTabId).toBe("host-tab");
+    const ig = findGroup(getTree(), "ig-bottom")!;
+    expect(ig.visibility ?? "expanded").toBe("expanded");
+    expect(ig.activeTabId).toBe("in-b");
+    cancelAutoCollapse("ig-bottom");
+  });
+
+  it("内部布局命中 + 外层标签已在 host-tab → 行为不变（不回归）", () => {
+    setTree(mkOuter("host-tab"));
+    expect(handlePanelDataUpdate("sk-b")).toBe(true);
+    expect(findGroup(getTree(), "outer")!.activeTabId).toBe("host-tab");
+    const ig = findGroup(getTree(), "ig-bottom")!;
+    expect(ig.visibility ?? "expanded").toBe("expanded");
+    expect(ig.activeTabId).toBe("in-b");
+    cancelAutoCollapse("ig-bottom");
+  });
 });
 
 describe("悬停展开要还原「正常分配尺寸」而不是撑满", () => {
