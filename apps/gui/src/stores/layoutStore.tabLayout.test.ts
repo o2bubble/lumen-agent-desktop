@@ -285,6 +285,38 @@ describe("getTabLayoutTabCount — 最后一组保护", () => {
     removeTab(GID, "t-sessions");
     expect(getGroup().tabs).toEqual([]);
   });
+
+  // ── 票 04：「最后一个内部标签」保护只拦内部布局里的组，不拦外层标签 ──
+  it("外层标签带单标签内部布局 → removeTab 能正常移除整个外层标签（不被最后标签保护拦）", () => {
+    makeTree([tab("t-sessions", "sessions")]);
+    createTabLayout(GID, "t-sessions", "files");
+    // 拆掉左组 → 内部布局只剩右组 1 个标签
+    const left = (getSingleLayout("t-sessions") as SplitNode).children[0] as TabGroup;
+    closeGroup(left.id);
+    expect(getTabLayoutTabCount(GID, "t-sessions")).toBe(1);
+
+    // 外层标签（连带内部布局）整块拿掉 —— 不该被拦截
+    const before = getTree();
+    removeTab(GID, "t-sessions");
+    expect(getTree()).not.toBe(before);
+    expect(getGroup().tabs.find((t) => t.id === "t-sessions")).toBeUndefined();
+    // 拒绝提示一次都没出
+    expect(getStatusMessages().some((m) => /最后一个/.test(m.text))).toBe(false);
+  });
+
+  it("内部布局只剩 1 个内层标签 → removeTab 仍被拦截、树不变、有提示", () => {
+    makeTree([tab("t-sessions", "sessions"), tab("t-other", "plan")]);
+    createTabLayout(GID, "t-sessions", "files");
+    const left = (getSingleLayout("t-sessions") as SplitNode).children[0] as TabGroup;
+    closeGroup(left.id);
+    const sole = getSingleLayout("t-sessions") as TabGroup;
+    expect(sole.tabs).toHaveLength(1);
+
+    const before = getTree();
+    removeTab(sole.id, sole.tabs[0].id);
+    expect(getTree()).toBe(before);
+    expect(getStatusMessages().some((m) => /最后一个/.test(m.text))).toBe(true);
+  });
 });
 
 /** 读取标签的 layout（测试辅助，避免非空断言的重复样板） */

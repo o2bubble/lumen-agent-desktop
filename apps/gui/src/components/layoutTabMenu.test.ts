@@ -132,6 +132,22 @@ describe("buildTabMenu — 在标签内新建布局", () => {
     const menu = buildTabMenu(left.id, left.tabs[0]);
     expect(findItem(menu, "关闭标签")!.disabled).toBeFalsy();
   });
+
+  it("外层标签带单标签内部布局：「关闭标签」**不**禁用（票 04）", () => {
+    // 旧判据拿 getInnerLayoutTabCount 直接拦 → 外层标签也被禁用（关不掉）。
+    // 保护只适用于内部布局里的标签。
+    // 注意：GID="sidebar-left" 是 PINNED_GROUPS 成员，单标签时会被 pinned 规则拦；
+    // 这里用**非 pinned 组**隔离 lastInnerTab 判据。
+    const ngid = "g-outer-not-pinned";
+    setTree({ type: "group", id: ngid, tabs: [tab("t-sessions", "sessions")], activeTabId: "t-sessions" });
+    createTabLayout(ngid, "t-sessions", "files");
+    const layout = findGroup(getTree(), ngid)!.tabs[0].layout as SplitNode;
+    const right = layout.children[1] as TabGroup;
+    closeGroup(right.id); // 内部布局只剩 1 个内层标签
+    const outerTab = findGroup(getTree(), ngid)!.tabs[0];
+    const menu = buildTabMenu(ngid, outerTab);
+    expect(findItem(menu, "关闭标签")!.disabled).toBeFalsy();
+  });
 });
 
 // ── 更换图标：带内部布局的标签也必须有入口 ──

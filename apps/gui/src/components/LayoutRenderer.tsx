@@ -8,7 +8,7 @@ import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -576,13 +576,35 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
        *
        * absorb[i] = 相邻（优先后一个，否则前一个）折叠兄弟的尺寸之和；grow 权重
        * 用它 —— 有多个吸收者时 flex-grow 按各自吸收量比例分配剩余空间。
+       *
+       * 2026-12-18 修复：吸收者不能是 **hidden** 兄弟，也不能是另一个**折叠条**
+       * （它没有可涨的空间）—— 否则折叠收回的空间没人接，界面出空白。
+       * 朝右逐格找最近的「非 hidden 且非折叠（含 hover 打开的判定）」兄弟；
+       * 右边找不到再朝左找；都没有就不计（不配给折叠条自己）。
        */
+      // 一个子节点此刻是否「可展开」（hidden 不算；折叠态除非正被 hover 打开也不算）
+      const canAbsorb = (c: LayoutNode): boolean => {
+        const v = getVis(c);
+        if (v === "hidden") return false;
+        if (v !== "collapsed") return true;
+        return isChildHoverOpened(c);
+      };
       const absorb: number[] = node.children.map((_, i) => {
         let w = 0;
         node.children.forEach((c, j) => {
           if (getVis(c) !== "collapsed") return;
-          const adj = j + 1 < node.children.length ? j + 1 : j - 1;
-          if (adj === i) w += node.sizes[j] ?? 0;
+          // 朝右找最近的可吸收兄弟
+          let target = -1;
+          for (let k = j + 1; k < node.children.length; k++) {
+            if (canAbsorb(node.children[k])) { target = k; break; }
+          }
+          // 右边没有 → 朝左找
+          if (target === -1) {
+            for (let k = j - 1; k >= 0; k--) {
+              if (canAbsorb(node.children[k])) { target = k; break; }
+            }
+          }
+          if (target === i) w += node.sizes[j] ?? 0;
         });
         return w;
       });
@@ -629,7 +651,11 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
         const colHoverHandlers = hoverTargetId
           ? {
               onMouseEnter: () => {
-                cancelHoverCollapse(); // 指针回到列内 → 取消待执行的收回
+                // 指针回到列内 → 取消待执行的收回。
+                // ⚠️ 只在**本列的悬停目标就是当前悬停展开的组**时取消 —— 鼠标扫过
+                // 别的折叠列（不到 300ms 不会展开）不该把那个组的收回计时器清掉，
+                // 否则它永远卡在展开态（2026-12-18 自省修复）。
+                if (getHoverOpenGroupId() === hoverTargetId) cancelHoverCollapse();
                 const timers = colHoverTimers.current;
                 const prev = timers.get((child as SplitNode).id);
                 if (prev) clearTimeout(prev);
@@ -1651,8 +1677,13 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
 
   // 内部布局里最后一个标签不能被关闭（否则内部布局变空）。
   // 内部布局的根可能直接是一个组（split 收起后），所以按「所属外层标签」统计。
+  //
+  // ⚠️ 保护只适用于**内部布局里的**标签（所在组是内层组 → `!tabInGroup`）。
+  // 外层标签自己带内部布局时，`getInnerLayoutTabCount` 也会返回内层数量，
+  // 但如果拿它来拦外层标签，就会出现「内部只剩 1 个标签 → 外层标签也关不掉」
+  // （用户实测：关外层标签是整块拿掉，不该被拦）。
   const innerCount = getInnerLayoutTabCount(groupId, tab.id);
-  const lastInnerTab = innerCount !== null && innerCount <= 1;
+  const lastInnerTab = !tabInGroup && innerCount !== null && innerCount <= 1;
 
   // 内部布局里的标签：额外给一个「浮到本标签内」。内部布局的 split 铺满内容区、
   // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
@@ -1923,7 +1954,7 @@ function IconBtn({ groupId, tab, indicatorStyle, isDropIcon, isActiveTab, scope,
 
 // ── Activity bar 图标溢出 ──
 // 图标不再因空间不足而压缩间距(flexShrink:0)；放不下的 tab 收进末尾"…"菜单(点击切过去)。
-function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope, onItemClick }: {
+function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDropTabId, dropIsReorder, dropReorderBeforeTabId, scope, onItemClick, side = "left" }: {
   node: TabGroupType;
   barStyle: React.CSSProperties;
   indicator: React.CSSProperties;
@@ -1934,6 +1965,13 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
   scope: DragScope;
   /** 见 IconBtn.onItemClick */
   onItemClick: (tabId: string) => void;
+  /**
+   * 图标条贴在哪一侧 —— 决定溢出的「…」菜单向哪边展开。
+   * "left"（默认：左侧/底部活动栏）：弹层从条右侧 `left: 52` 向右展开；
+   * "right"（activity-right 右侧栏）：弹层在条的左侧 `right: 52` 向左展开，
+   *          否则弹层会越出窗口右缘被裁掉。
+   */
+  side?: "left" | "right";
 }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [vis, setVis] = useState<{ n: number; over: boolean }>({ n: node.tabs.length, over: false });
@@ -1981,7 +2019,11 @@ function IconOverflowBar({ node, barStyle, indicator, isActivityBottom, iconDrop
           position: "absolute", zIndex: 60, minWidth: 150, maxHeight: 300, overflow: "auto",
           background: "var(--bg-surface)", border: "1px solid var(--border-medium)",
           borderRadius: 8, boxShadow: "var(--shadow-md)", padding: 4, display: "flex", flexDirection: "column", gap: 2,
-          ...(isActivityBottom ? { bottom: 40, right: 4 } : { left: 52, top: Math.min(200, vis.n * 38 + 4) }),
+          ...(isActivityBottom
+            ? { bottom: 40, right: 4 }
+            : side === "right"
+              ? { right: 52, top: Math.min(200, vis.n * 38 + 4) }
+              : { left: 52, top: Math.min(200, vis.n * 38 + 4) }),
         } as React.CSSProperties}>
           {hidden.map((tab) => (
             <button key={tab.id} type="button"
@@ -2261,8 +2303,56 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
           onMinimize={() => updateTabFloat(groupId, tab.id, fp.id, { minimized: true })}
           onEdgeChange={(edge) => updateTabFloat(groupId, tab.id, fp.id, { edge })}
           onTogglePin={(pinned2) => updateTabFloat(groupId, tab.id, fp.id, { pinned: pinned2 })}
+          onBringToFront={() => bringTabFloatToFront(groupId, tab.id, fp.id)}
         />
       ))}
+      {/* 最小化的内部浮窗还原入口 —— 最小化是「只藏不卸」（浮窗仍在 DOM 里
+          但 display:none），没有这个入口就再也点不回来（用户实测）。
+          放左下角，避开右下角的 LayoutChip（布局模式胶囊）。 */}
+      {tab.floats?.filter((fp) => fp.minimized === true).map((fp) => {
+        const fg = fp.group;
+        const ft = fg.tabs.find((t) => t.id === fg.activeTabId) ?? fg.tabs[0];
+        return (
+          <button
+            key={`min-${fp.id}`}
+            type="button"
+            data-tab-float-minimized={fp.id}
+            title={`${t("floating.restore")} · ${ft?.title ?? ""}`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              updateTabFloat(groupId, tab.id, fp.id, { minimized: false });
+              bringTabFloatToFront(groupId, tab.id, fp.id);
+            }}
+            style={{
+              position: "absolute",
+              left: 8,
+              bottom: 8,
+              zIndex: 12,
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              maxWidth: "60%",
+              padding: "3px 8px",
+              border: "1px solid var(--border-medium)",
+              borderRadius: 999,
+              background: "var(--bg-surface)",
+              color: "var(--fg-primary)",
+              fontFamily: "inherit",
+              fontSize: 11,
+              cursor: "pointer",
+              boxShadow: "var(--shadow-md, 0 2px 6px rgba(0,0,0,0.2))",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span style={{ display: "inline-flex", flexShrink: 0 }}>{iconFor(ft?.icon)}</span>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{ft?.title ?? ""}</span>
+            <span style={{ color: "var(--accent)", flexShrink: 0 }}>{t("floating.restore")}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -2293,7 +2383,9 @@ function TabGroupView({ node, probe, scope }: {
   const pointerInsideRef = useRef(false);
   const onHoverEnter = useCallback(() => {
     cancelHoverTimer();
-    cancelHoverCollapse(); // 指针回到组内 → 取消待执行的收回
+    // 指针回到组内 → 取消待执行的收回。只在**本组就是当前悬停展开的组**时取消：
+    // 鼠标扫过别的折叠条不该把那个组的收回计时器清掉（会永久卡展开）。
+    if (getHoverOpenGroupId() === node.id) cancelHoverCollapse();
     pointerInsideRef.current = true;
     // 刚点了「收起」→ 鼠标还压在条上时不再预览，等真正离开后重新生效
     if (isHoverExpandSuppressed(node.id)) return;
@@ -2355,6 +2447,9 @@ function TabGroupView({ node, probe, scope }: {
     if (!persistentlyCollapsed || node.hoverExpand !== true) {
       clearHoverSuppression(node.id);
       if (getHoverPinnedGroupId() === node.id) setHoverPinnedGroup(null);
+      // 持久展开 / 关掉悬停展开后残留的「悬停展开」态也要清掉 —— 否则再折叠时
+      // resolveCollapsedView 仍认为它被悬停打开，直接显示成展开而不是折叠条。
+      if (getHoverOpenGroupId() === node.id) setHoverOpenGroup(null);
     }
   }, [persistentlyCollapsed, node.hoverExpand, node.id]);
   const hoverExpandable = node.hoverExpand === true && persistentlyCollapsed;
@@ -2665,18 +2760,13 @@ function TabGroupView({ node, probe, scope }: {
           )}
         </div>
         {isActivityRight && showIconBar && (
-          <div data-tab-strip="true" style={{
-            ...ICON_BAR_BASE,
-            backgroundColor: iconBarHighlight ?? "var(--bg-hover)",
-            ...iconBar,
-          } as React.CSSProperties}>
-            {node.tabs.flatMap((tab, i) => [
-              <ReorderHandle key={`rh-before-${tab.id}`} groupId={node.id} beforeTabId={tab.id}
-                isActive={dropIsReorder && dropReorderBeforeTabId === tab.id} scope={scope} />,
-              <IconBtn key={tab.id} groupId={node.id} tab={tab} indicatorStyle={indicator} isDropIcon={iconDropTabId === tab.id} isActiveTab={tab.id === node.activeTabId} scope={scope} onItemClick={onItemClick} />,
-            ])}
-            <ReorderHandle key="rh-end" groupId={node.id} beforeTabId={null}
-              isActive={dropIsReorder && dropReorderBeforeTabId === undefined} scope={scope} />
+          <div data-tab-strip="true" style={{ display: "contents" }}>
+            <IconOverflowBar node={node}
+              barStyle={{ ...ICON_BAR_BASE, backgroundColor: iconBarHighlight ?? "var(--bg-hover)", ...iconBar }}
+              indicator={indicator} isActivityBottom={stripHorizontal}
+              side="right"
+              onItemClick={onItemClick}
+              iconDropTabId={iconDropTabId} dropIsReorder={dropIsReorder} dropReorderBeforeTabId={dropReorderBeforeTabId} scope={scope} />
           </div>
         )}
       </div>
@@ -2854,7 +2944,7 @@ function TabGroupView({ node, probe, scope }: {
                     borderBottom: childActive ? "2px solid var(--accent)" : "none",
                   }}
                 >
-                  {ct.icon && <span>{ct.icon}</span>}
+                  <span>{iconFor(ct.icon)}</span>
                   <span>{ct.title}</span>
                 </div>
               );

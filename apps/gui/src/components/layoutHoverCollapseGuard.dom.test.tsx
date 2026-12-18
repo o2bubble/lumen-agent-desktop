@@ -23,6 +23,7 @@ import { act } from "react-dom/test-utils";
 import LayoutRenderer, {
   HOVER_EXPAND_DELAY_MS, HOVER_COLLAPSE_DELAY_MS, HOVER_COLLAPSE_RECHECK_MS, setHoverOpenGroup,
   setHoverPinnedGroup, setHoverFocusGroup, clearHoverSuppression, cancelHoverCollapse,
+  getHoverOpenGroupId,
 } from "./LayoutRenderer";
 import { registerPanel } from "../stores/panelRegistry";
 import { setTree, resetLayout, findGroup, getTree } from "../stores/layoutStore";
@@ -211,5 +212,116 @@ describe("悬停收回：交互进行中不收回", () => {
     act(() => { input.blur(); });
     advance(HOVER_COLLAPSE_RECHECK_MS + HOVER_COLLAPSE_DELAY_MS);
     expect(groupEl()!.hasAttribute("data-collapsed-strip")).toBe(true);
+  });
+});
+
+// ── 收回计时器的归属（票 05 / 2026-12-18 自省修复）──
+//
+// 旧逻辑：任何组的 onMouseEnter / 折叠列的 onMouseEnter 都调 `cancelHoverCollapse()`。
+// 于是鼠标离开 A（安排了 1.5s 收回）后 300ms 内扫过相邻的 B（B 还没到 300ms 展开阈值）
+// → B 的 onMouseEnter 把 A 的收回计时器清掉 → A 永远卡在展开态。
+// 修复：只有「本组就是当前悬停展开的组」时才取消收回计时器。
+//
+// 另：悬停展开过的组切回持久展开（或关掉 hoverExpand）→ 必须清掉残留的悬停态，
+// 否则再折叠时 resolveCollapsedView 仍按「悬停打开」渲染成展开而不是折叠条。
+
+const tabG = (panelId: string, id: string): TabInstance => ({ id, panelId, title: id, icon: "default" });
+
+/** 两个并排的折叠组（都开了悬停展开）：A 与 B。 */
+const twoCollapsedGroups = (): LayoutNode => ({
+  type: "split", id: "root2", direction: "horizontal", sizes: [50, 50],
+  children: [
+    {
+      type: "group", id: "ga", tabStyle: "activity", visibility: "collapsed", hoverExpand: true,
+      activeTabId: "ta", tabs: [tabG("hcg-panel", "ta")],
+    } as TabGroup,
+    {
+      type: "group", id: "gb", tabStyle: "activity", visibility: "collapsed", hoverExpand: true,
+      activeTabId: "tb", tabs: [tabG("hcg-sib", "tb")],
+    } as TabGroup,
+  ],
+});
+
+const elOf = (id: string) => container.querySelector(`[data-group-id="${id}"]`) as HTMLElement | null;
+/** 折叠组自身元素（mouseover 监听挂在组根上）—— 它此刻应呈现折叠条 */
+const isStrip = (id: string) => elOf(id)!.hasAttribute("data-collapsed-strip");
+
+describe("悬停收回：计时器只归属当前悬停组（扫过相邻组不能取消）", () => {
+  it("悬停 B 展开 → 离开 B → 300ms 内扫过 A 并离开 → 2s 后 B 仍必须收回", () => {
+    act(() => setTree(twoCollapsedGroups()));
+    act(() => { root.render(<LayoutRenderer />); });
+
+    // 悬停 B 满 300ms → B 展开
+    fireOver(elOf("gb")!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    expect(isStrip("gb")).toBe(false);
+    expect(isStrip("ga")).toBe(true); // A 还没悬停
+
+    // 离开 B：安排 1.5s 收回（宽限期）
+    fireOut(elOf("gb")!);
+    // 300ms 内鼠标扫过 A（< 300ms，A 不展开）并离开
+    advance(100);
+    fireOver(elOf("ga")!);
+    expect(isStrip("ga")).toBe(true); // A 没展开
+    advance(200);
+    expect(isStrip("ga")).toBe(true);
+    fireOut(elOf("ga")!);
+
+    // 原先 B 的收回计时器被 A 的 hover 取消 → B 永远展开。
+    // 修复后 A 不取消 B 的计时器 → 再过 2s B 收回。
+    advance(2000);
+    expect(isStrip("gb")).toBe(true);
+  });
+
+  it("真正的宽限期归属不变：离开 B 后回到 B 本身仍会取消收回", () => {
+    act(() => setTree(twoCollapsedGroups()));
+    act(() => { root.render(<LayoutRenderer />); });
+
+    fireOver(elOf("gb")!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    fireOut(elOf("gb")!);
+    advance(500);
+    fireOver(elOf("gb")!); // 指针回到 B 本组 → 取消 B 的收回
+    advance(HOVER_COLLAPSE_DELAY_MS * 2);
+    expect(isStrip("gb")).toBe(false);
+  });
+});
+
+describe("悬停展开 → 持久展开 → 再折叠：残留悬停态被清掉", () => {
+  it("持久展开（切走 hover 态）后 setHoverOpenGroup(null)；再折叠正常显示折叠条", () => {
+    act(() => setTree(twoCollapsedGroups()));
+    act(() => { root.render(<LayoutRenderer />); });
+
+    // 悬停展开 B（临时的，只影响渲染、不写 store）
+    fireOver(elOf("gb")!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    expect(isStrip("gb")).toBe(false);
+
+    // 用户把 B 切回持久展开（真实路径：点图标/「打开面板」）
+    act(() => { setTree({ ...twoCollapsedGroups(), type: "split", children: [
+      (twoCollapsedGroups() as any).children[0],
+      { ...(twoCollapsedGroups() as any).children[1], visibility: "expanded" },
+    ] } as LayoutNode); });
+    expect(getHoverOpenGroupId()).toBe(null); // 残留悬停态已清
+
+    // 再持久折叠 → 应正常显示成折叠条（而不是残留 hover 态把它渲染成展开）
+    act(() => { setTree(twoCollapsedGroups()); });
+    expect(isStrip("gb")).toBe(true);
+  });
+
+  it("关掉 hoverExpand → 残留悬停态被清掉（即使仍折叠）", () => {
+    act(() => setTree(twoCollapsedGroups()));
+    act(() => { root.render(<LayoutRenderer />); });
+
+    fireOver(elOf("gb")!);
+    advance(HOVER_EXPAND_DELAY_MS);
+    expect(isStrip("gb")).toBe(false);
+
+    // 关掉 hoverExpand（组仍是 collapsed）→ resolveCollapsedView 强制折叠
+    const t = twoCollapsedGroups();
+    (t as any).children[1].hoverExpand = false;
+    act(() => { setTree(t); });
+    expect(getHoverOpenGroupId()).not.toBe("gb");
+    expect(isStrip("gb")).toBe(true);
   });
 });

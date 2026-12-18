@@ -187,6 +187,38 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
 // ── 悬浮面板视图 ──
 
 /**
+ * 把一次缩放的 `{x, y, width, height}` 夹进容器（仅 `anchor="container"` 用）。
+ *
+ * 用户要求（2026-12-18）：缩放内部浮窗不能超出所属标签的内容区 —— 否则会被
+ * `overflow:hidden` 裁掉边和手柄，拖不回来。规则：
+ *  - 右/下边不超出容器：`x + w <= area.width`、`y + h <= area.height`
+ *  - 左/上边不小于 0：`x >= 0`、`y >= 0`
+ *  - 尺寸不超过容器；最小尺寸 200×150 与容器尺寸取小者（容器比最小尺寸还小
+ *    时不能要求比容器大 —— 那必然出界）
+ *
+ * 纯函数，导出供单测直接覆盖几何数学。
+ */
+export function clampContainerResize(
+  rect: { x: number; y: number; width: number; height: number },
+  area: { width: number; height: number },
+): { x: number; y: number; width: number; height: number } {
+  const minW = Math.min(200, area.width);
+  const minH = Math.min(150, area.height);
+  const maxW = Math.max(0, area.width);
+  const maxH = Math.max(0, area.height);
+  const w = Math.max(minW, Math.min(maxW, rect.width));
+  const h = Math.max(minH, Math.min(maxH, rect.height));
+  const maxX = Math.max(0, area.width - w);
+  const maxY = Math.max(0, area.height - h);
+  return {
+    x: Math.max(0, Math.min(maxX, rect.x)),
+    y: Math.max(0, Math.min(maxY, rect.y)),
+    width: w,
+    height: h,
+  };
+}
+
+/**
  * 浮窗视图。
  *
  * `anchor` 决定坐标系：
@@ -194,7 +226,7 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
  *  - `"container"`：`position: absolute`，x/y 是**所属容器**（标签内容区）坐标，
  *    拖动/缩放结果都被夹在容器内 —— 内部浮窗不能露出标签范围。
  */
-export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange, onTogglePin }: {
+export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange, onTogglePin, onBringToFront }: {
   panel: FloatingWindow | TabFloatingWindow;
   anchor?: "viewport" | "container";
   /** 容器尺寸（仅 anchor="container" 时需要，用于夹取） */
@@ -213,6 +245,11 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   onEdgeChange?: (edge: EdgeSide | undefined) => void;
   /** 固定/取消固定（位置与尺寸锁定）。不传则全局浮窗走 updateFloatingPanel。 */
   onTogglePin?: (pinned: boolean) => void;
+  /**
+   * 「置顶」回调（仅 anchor="container"）。点中浮窗 → 把它提到最前。
+   * 不传时该浮窗在容器内无法置顶（全局浮窗走 bringFloatingToFront）。
+   */
+  onBringToFront?: () => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   /** 右键 capture 阶段记下的菜单版本号 —— 面板自己开了菜单就不再顶替（见根节点 onContextMenu） */
@@ -266,6 +303,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     if (pinned) return;
     e.preventDefault();
     if (anchor === "viewport") bringFloatingToFront(panel.id);
+    else onBringToFront?.(); // 容器浮窗：交给所属标签的 store 置顶
     dragRef.current = {
       type: "move",
       sx: e.clientX, sy: e.clientY,
@@ -321,7 +359,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y, anchor, containerSize, onUpdate, onEdgeChange, pinned]);
+  }, [panel.id, panel.x, panel.y, anchor, containerSize, onUpdate, onEdgeChange, pinned, onBringToFront]);
 
   // ── Resize 把手拖拽 ──
 
@@ -332,6 +370,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     e.preventDefault();
     e.stopPropagation();
     if (anchor === "viewport") bringFloatingToFront(panel.id);
+    else onBringToFront?.(); // 容器浮窗：交给所属标签的 store 置顶
     dragRef.current = {
       type: "resize", dir,
       sx: e.clientX, sy: e.clientY,
@@ -357,6 +396,13 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       if (d.includes("s")) h = Math.max(150, dragRef.current.ih + dy);
       if (d.includes("n")) { h = Math.max(150, dragRef.current.ih - dy); y = dragRef.current.iy + dy; }
 
+      // 容器内的浮窗：缩放结果夹进容器（不越右/下、不越左/上 0、尺寸不超容器）。
+      // 否则会被内容区 overflow:hidden 裁掉边和手柄（用户实测拖不回来）。
+      if (anchor === "container" && containerSize) {
+        const c = clampContainerResize({ x, y, width: w, height: h }, containerSize);
+        x = c.x; y = c.y; w = c.width; h = c.height;
+      }
+
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
       el.style.left = `${x}px`;
@@ -381,7 +427,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     }
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [panel.id, panel.x, panel.y, panel.width, panel.height, anchor, onUpdate, pinned]);
+  }, [panel.id, panel.x, panel.y, panel.width, panel.height, anchor, containerSize, onUpdate, pinned, onBringToFront]);
 
   const cursorMap: Record<string, string> = {
     n: "n-resize", ne: "ne-resize", e: "e-resize", se: "se-resize",
@@ -414,7 +460,9 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       ref={panelRef}
       data-floating-id={panel.id}
       onMouseDown={(e) => {
-        bringFloatingToFront(panel.id);
+        // 置顶：全局浮窗走 store；容器浮窗交给所属标签的 onBringToFront。
+        if (anchor === "viewport") bringFloatingToFront(panel.id);
+        else onBringToFront?.();
         // 拖拽入口委托：命中 data-float-drag 才启动移动。标题栏自带该标记；
         // 无标题栏时由注册方在自己的内容里标。标题栏内的 tab / dock 手柄各有
         // stopPropagation，不会串到这里。没标任何元素 = 该浮窗不可拖动。

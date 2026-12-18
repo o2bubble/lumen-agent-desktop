@@ -7,11 +7,11 @@
 // 顶掉。浮窗根节点原本对所有右键兜底开管理菜单，且面板处理器不一定
 // stopPropagation —— 必须显式让位。
 
-import { describe, it, expect, beforeEach, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, beforeAll, afterEach, vi } from "vitest";
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react-dom/test-utils";
-import { FloatingPanelView } from "./FloatingRenderer";
+import { FloatingPanelView, clampContainerResize } from "./FloatingRenderer";
 import { registerPanel } from "../stores/panelRegistry";
 import { showCtxMenu, hideCtxMenu, peekCtxMenu } from "./ContextMenu";
 import type { TabFloatingWindow } from "../types/layout";
@@ -131,5 +131,71 @@ describe("浮窗右键：面板自己的菜单优先", () => {
     fireContextMenu(container.querySelector("[data-test-item]")!);
     fireContextMenu(container.querySelector("[data-test-empty]")!);
     expect(isFloatingMenu(peekCtxMenu()!.items)).toBe(true);
+  });
+});
+
+// ── 票 07：容器浮窗的置顶 + 缩放夹取（2026-12-18）──
+
+describe("FloatingPanelView（anchor=container）— onBringToFront", () => {
+  it("根节点 mousedown → 调 onBringToFront（容器浮窗由所属标签的 store 置顶）", () => {
+    const onBringToFront = vi.fn();
+    act(() => {
+      root.render(
+        <FloatingPanelView panel={floatPanel()} anchor="container"
+          onUpdate={() => {}} onClose={() => {}} onMinimize={() => {}}
+          onBringToFront={onBringToFront} />,
+      );
+    });
+    const rootEl = container.querySelector('[data-floating-id="f1"]')!;
+    act(() => { rootEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); });
+    expect(onBringToFront).toHaveBeenCalledTimes(1);
+
+    // 缩放手柄的 mousedown 也要置顶（拖动/缩放开始路径）
+    onBringToFront.mockClear();
+    const handle = container.querySelector('[data-float-resize="se"]')!;
+    act(() => { handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); });
+    expect(onBringToFront).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("clampContainerResize — 纯函数", () => {
+  const area = { width: 1000, height: 800 };
+
+  it("向右/右下拉出边界 → 尺寸夹回容器（右/下边不越界）", () => {
+    // 从 (100,100) 宽 900 高 700 再拉大 → 不能超过容器
+    const r = clampContainerResize({ x: 100, y: 100, width: 1200, height: 900 }, area);
+    expect(r.width).toBeLessThanOrEqual(area.width);
+    expect(r.height).toBeLessThanOrEqual(area.height);
+    expect(r.x + r.width).toBeLessThanOrEqual(area.width);
+    expect(r.y + r.height).toBeLessThanOrEqual(area.height);
+  });
+
+  it("向左/上拉出边界 → x/y 不小于 0（左/上边不越界）", () => {
+    const r = clampContainerResize({ x: -40, y: -30, width: 300, height: 200 }, area);
+    expect(r.x).toBe(0);
+    expect(r.y).toBe(0);
+    expect(r.width).toBe(300);
+    expect(r.height).toBe(200);
+  });
+
+  it("浮窗比容器大 → 尺寸夹到容器尺寸，位置贴左上", () => {
+    const small = { width: 150, height: 100 };
+    const r = clampContainerResize({ x: 10, y: 10, width: 400, height: 300 }, small);
+    expect(r.width).toBe(150);
+    expect(r.height).toBe(100);
+    expect(r.x).toBe(0);
+    expect(r.y).toBe(0);
+  });
+
+  it("最小尺寸 200×150 与容器取小者（容器比最小尺寸小时不苛求 200×150）", () => {
+    const tiny = { width: 120, height: 90 };
+    const r = clampContainerResize({ x: 0, y: 0, width: 50, height: 40 }, tiny);
+    expect(r.width).toBe(120);
+    expect(r.height).toBe(90);
+  });
+
+  it("完全在容器内的合法矩形原样保留", () => {
+    const r = clampContainerResize({ x: 50, y: 60, width: 300, height: 200 }, area);
+    expect(r).toEqual({ x: 50, y: 60, width: 300, height: 200 });
   });
 });

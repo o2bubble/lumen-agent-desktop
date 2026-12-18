@@ -649,6 +649,35 @@ describe("单标签是否显示标签栏（用户可控）", () => {
   });
 });
 
+describe("最小化的标签内部浮窗：还原入口（票 07 / 2026-12-18）", () => {
+  // 最小化 = 只藏不卸（浮窗仍在 DOM 但 display:none）。没有还原入口就再也点不回来。
+  const hostWithFloat = (minimized: boolean): TabInstance => ({
+    id: "host-min", panelId: "sk-host", title: "host",
+    layout: { type: "group", id: "inner-min", tabs: [tab("sk-a", "ia")], activeTabId: "ia" },
+    floats: [{
+      type: "floating" as const, id: "fp-min", x: 10, y: 10, width: 200, height: 150, zIndex: 11,
+      group: { type: "group" as const, id: "fg-min", activeTabId: "ft-min",
+        tabs: [{ id: "ft-min", panelId: "sk-a", title: "a-panel" }] },
+      ...(minimized ? { minimized: true } : {}),
+    }],
+  });
+
+  it("有 minimized 浮窗 → 渲染 data-tab-float-minimized 还原入口（图标+标题）", () => {
+    const { tree } = outerTree([hostWithFloat(true)], "host-min");
+    setTree(tree);
+    const html = render();
+    expect(html).toContain("data-tab-float-minimized=");
+    expect(html).toContain('data-tab-float-minimized="fp-min"');
+    expect(html).toContain("a-panel"); // 标题
+  });
+
+  it("浮窗未最小化 → 不渲染还原入口", () => {
+    const { tree } = outerTree([hostWithFloat(false)], "host-min");
+    setTree(tree);
+    expect(render()).not.toContain("data-tab-float-minimized=");
+  });
+});
+
 describe("折叠不应把整列收成空白（用户实测）", () => {
   it("横排标签组折叠：只把自己收成横条，**不连带收起外层列**", () => {
     const chat: TabGroup = {
@@ -1246,5 +1275,51 @@ describe("悬停展开要还原「正常分配尺寸」而不是撑满", () => {
     } finally {
       setHoverOpenGroup(null);
     }
+  });
+});
+
+describe("默认 tabs 风格的复合子标签条：图标走 iconFor 而不是字面字符串（票 08 / 2026-12-18）", () => {
+  // 复合组展开的「子标签条」里 `{ct.icon && <span>{ct.icon}</span>}` 直接把 IconKey
+  // 渲染成文字 → DOM 出现字面量 `<span>plan</span>` / `<span>files</span>`。
+  // activity 分支（同文件）与浮窗都用 iconFor()，只有默认 tabs 分支漏了。
+  const compound = (): TabInstance => ({
+    id: "cmp-icon", panelId: "", title: "compound",
+    children: [
+      { id: "c-plan", panelId: "sk-a", title: "子计划", icon: "plan" },
+      { id: "c-files", panelId: "sk-b", title: "子文件", icon: "files" },
+    ],
+    activeChildId: "c-plan",
+  });
+
+  it("复合子标签条里出现 SVG 图标（含 <svg），不是字面量图标键文本", () => {
+    const { tree } = outerTree([compound()], "cmp-icon");
+    setTree(tree);
+    const html = render();
+    // 定位到子标签条（data-compound-bar）那一段，只看它
+    const barStart = html.indexOf("data-compound-bar");
+    expect(barStart).toBeGreaterThan(-1);
+    const bar = html.slice(barStart);
+    expect(bar).toContain("<svg");
+    // 图标键不再作为独立文本节点出现（`<span>plan</span>` / `<span>files</span>`）
+    expect(bar).not.toContain("<span>plan</span>");
+    expect(bar).not.toContain("<span>files</span>");
+    // 标题文本保留
+    expect(bar).toContain("子计划");
+    expect(bar).toContain("子文件");
+  });
+
+  it("`iconFor` 产物在子标签条里：icon 键为未知值时也不渲染字面量（回退 default 图标）", () => {
+    const c: TabInstance = {
+      id: "cmp-unknown", panelId: "", title: "compound",
+      children: [{ id: "c-x", panelId: "sk-a", title: "未知图标", icon: "not-an-icon" as any }],
+      activeChildId: "c-x",
+    };
+    const { tree } = outerTree([c], "cmp-unknown");
+    setTree(tree);
+    const html = render();
+    const bar = html.slice(html.indexOf("data-compound-bar"));
+    expect(bar).not.toContain("<span>not-an-icon</span>");
+    expect(bar).toContain("<svg"); // 回退到 default 图标
+    expect(bar).toContain("未知图标");
   });
 });

@@ -864,28 +864,48 @@ export function setActiveTabInFloating(floatingId: string, tabId: string) {
   notifyFloatingChange();
 }
 
+/**
+ * 从复合父 tab 中**摘掉**一个子项，剩 ≤1 个子面板时自动解散为剩余子面板。
+ *
+ * 三处（树内 `removeChildFromCompound` / 浮窗 `removeChildFromFloatingTab` /
+ * 原生窗口 `closePanelLocation` 的 tauri 分支）的语义完全一致，只是容器不同
+ * （树是 setTree 不可变更新；浮窗/原生窗口直接改对象）。这里抽成对象级辅助，
+ * 三处共用以免再出现「一边回退 panelId 一边只清 children」的分叉。
+ *
+ * 返回是否真的改动了子项：`false` = 父 tab 不存在 / 没有 children / 找不到该 childId。
+ * 调用方据此决定要不要通知变更。
+ */
+function removeChildFromCompoundTab(
+  parentTab: TabInstance | undefined,
+  childId: string,
+): boolean {
+  if (!parentTab?.children) return false;
+  const removed = parentTab.children.find((c) => c.id === childId);
+  if (!removed) return false;
+  const remain = parentTab.children.filter((c) => c.id !== childId);
+  if (remain.length <= 1) {
+    // 剩 ≤1 个子面板 → 复合组自动解散：图标/标题回归剩余子面板本身
+    // （没有剩余时退回被移除的子面板），而不是保留 compoundGroup(layers) 图标
+    const last = remain[0] ?? removed;
+    parentTab.panelId = last.panelId;
+    parentTab.title = last.title;
+    parentTab.icon = last.icon ?? "default";
+    parentTab.children = undefined;
+    parentTab.activeChildId = undefined;
+    return true;
+  }
+  parentTab.children = remain;
+  if (parentTab.activeChildId === childId) parentTab.activeChildId = remain[0]?.id ?? null;
+  return true;
+}
+
 /** 从浮窗的复合父 tab 中移除一个子 tab，collapsing 逻辑与 removeChildFromCompound 一致 */
 export function removeChildFromFloatingTab(floatingId: string, parentTabId: string, childId: string) {
   const fp = floatingPanels.find((fp) => fp.id === floatingId);
   if (!fp) return;
   const parentTab = fp.group.tabs.find((t) => t.id === parentTabId);
   if (!parentTab?.children) return;
-  const removed = parentTab.children.find((c) => c.id === childId);
-  const remain = parentTab.children.filter((c) => c.id !== childId);
-  if (remain.length <= 1) {
-    // 剩 1 个子面板 → 复合组自动解散，图标/标题回归该子面板本身
-    const last = remain[0] ?? removed;
-    if (last) {
-      parentTab.panelId = last.panelId;
-      parentTab.title = last.title;
-      parentTab.icon = last.icon ?? "default";
-    }
-    parentTab.children = undefined;
-    parentTab.activeChildId = undefined;
-  } else {
-    parentTab.children = remain;
-    if (parentTab.activeChildId === childId) parentTab.activeChildId = remain[0]?.id ?? null;
-  }
+  removeChildFromCompoundTab(parentTab, childId);
   notifyFloatingChange();
 }
 
@@ -1113,14 +1133,39 @@ function* locateAllTabsInTree(
   }
 }
 
+/**
+ * 节点（group/split）自身或其祖先 split 是否有 hidden。
+ *
+ * hidden 是**整列隐藏**（`setNodeVisibility` 写 split.visibility —— 左栏/拆分列），
+ * 早先 `toTreeLocation` 只看命中所在的组 / 外层组自身，而「整列隐藏」往往挂在
+ * 祖先 split 上（root → col(hidden) → group）：于是隐藏整列里的面板被当成「已打开」，
+ * 点「打开面板」没反应，「切换面板」反而把标签删掉。
+ *
+ * 沿 `findParentSplit` 链向上逐层查。内部布局根 split 没有父 split（父是祖先组），
+ * 这条链查到的就是内部布局内的祖先 split；外层组及其祖先由调用方另行传入
+ * （见 `toTreeLocation`）。
+ */
+function isHiddenWithAncestors(nodeId: string): boolean {
+  const g = findGroup(tree, nodeId);
+  if (g && g.visibility === "hidden") return true;
+  let cursor: string = nodeId;
+  for (;;) {
+    const p = findParentSplit(tree, cursor);
+    if (!p) break;
+    if (p.split.visibility === "hidden") return true;
+    cursor = p.split.id;
+  }
+  return false;
+}
+
 /** 树内命中 → 对外位置（算 hidden、挂 onReveal）。 */
 function toTreeLocation(inTree: LocatedTab): PanelLocation {
-  const g = findGroup(tree, inTree.groupId);
-  // 隐藏判据 = **命中所在的组**是否 hidden，与外层标签此刻是否激活无关。
-  // 外层组也隐藏时当然算隐藏。内部布局根是 split（整列收起）或更深的祖先 split
-  // 不在此判 —— activateLocation 会经 ensureGroupVisible（连带包装列）展开。
-  const outerG = "outerGroupId" in inTree ? findGroup(tree, inTree.outerGroupId) : null;
-  const hidden = (g ? g.visibility === "hidden" : false) || (outerG ? outerG.visibility === "hidden" : false);
+  // 隐藏判据 = **命中所在的组**（或内部布局命中的外层组）自身，**或其祖先 split**
+  // 是否 hidden —— 与外层标签此刻是否激活无关。隐藏一定义在外层组以外的祖先
+  // split（整列隐藏）上时，命中所在组自己仍是 expanded，只看自身会漏。
+  const hidden =
+    isHiddenWithAncestors(inTree.groupId) ||
+    ("outerGroupId" in inTree ? isHiddenWithAncestors(inTree.outerGroupId) : false);
   return {
     where: "tree",
     groupId: inTree.groupId,
@@ -1303,17 +1348,10 @@ export function closePanelLocation(loc: PanelLocation): void {
   if (loc.childTabId) {
     const tw = tauriWindows.find((w) => w.label === loc.label);
     const parent = tw?.group.tabs.find((t) => t.id === loc.tabId);
-    if (parent?.children) {
-      const remain = parent.children.filter((c) => c.id !== loc.childTabId);
-      if (remain.length <= 1) {
-        parent.children = undefined;
-        parent.activeChildId = undefined;
-      } else {
-        parent.children = remain;
-        if (parent.activeChildId === loc.childTabId) parent.activeChildId = remain[0]?.id ?? null;
-      }
-      notifyTauriWindowsChange();
-    }
+    // 与浮窗/树内同语义：剩 ≤1 个子项时解散并把父标签 panelId/title/icon 回退到
+    // 剩余子面板 —— 早先这里只清 children/activeChildId 不回退，父标签 panelId
+    // 变成空串 → resolveTabRender 返回 undefined → 内容区白屏。
+    if (removeChildFromCompoundTab(parent, loc.childTabId)) notifyTauriWindowsChange();
     return;
   }
   removeTauriWindow(loc.label);
@@ -1791,19 +1829,31 @@ function ensurePositiveSizesAlongPath(nodeId: string) {
 }
 
 /**
- * 把 group → 根路径上**所有折叠的祖先 split** 还原成展开。
+ * 把 group → 根路径上**所有折叠或隐藏的祖先 split** 还原成展开。
  *
  * 不能只用 findCollapsibleWrapper（它只认「挂在水平父级下的顶层列」）：
  * 包装列可能嵌在多级垂直 split 里 —— 点图标时只展开顶层列、真正的折叠
  * split 没动 → 面板永远打不开（用户实测：右边栏 activity bar 点图标没反应）。
+ *
+ * **hidden 同样要清**：整列隐藏（`toggleGroupHidden`/`toggleLeftColumn`）挂在
+ * 祖先 split 上，被隐藏整列里的面板点「打开面板」/ 激活时必须真的把那列恢复可见，
+ * 而不是只把组自己 expanded（组自己早就是 expanded）。尺寸归还由调用方
+ * `ensurePositiveSizesAlongPath` 负责。
  */
 function expandCollapsedAncestors(groupId: string) {
   let cursor: string = groupId;
   for (;;) {
     const p = findParentSplit(tree, cursor);
     if (!p) break;
-    if ((p.split.visibility || "expanded") === "collapsed") {
+    const vis = p.split.visibility || "expanded";
+    if (vis === "collapsed" || vis === "hidden") {
+      const wasHidden = vis === "hidden";
       setNodeVisibility(p.split.id, "expanded");
+      // hidden 祖先被隐藏时槽位被 redistributeSizes 收成了 0；恢复可见后要把
+      // 空间还回来（与 applyVisibility 的 hidden→可见 分支一致）。只靠
+      // ensurePositiveSizesAlongPath 不够 —— 它跳过 sizes<=0 的父级为单子的槽位，
+      // 隐藏列若恰好是唯一子节点（常见：toggleLeftColumn 收成 0 后）就得靠这里。
+      if (wasHidden) redistributeSizes(p.split.id, false);
     }
     cursor = p.split.id;
   }
@@ -1885,32 +1935,23 @@ export function setActiveChild(groupId: string, tabId: string, childId: string) 
   ));
 }
 
-/** 从复合组中拆出一个子 tab 为独立 tab */
+/**
+ * 从复合组中**移除**一个子 tab（纯移除，与 `removeChildFromFloatingTab` 对齐）。
+ *
+ * 早先这里会把被移除的子项 `result.push` 成一个新的独立 tab（注释写「拆出」）——
+ * 但所有调用点（标签右键「关闭标签」、拖出建浮窗 cleanSource、`closePanelLocation`
+ * 子标签、跨组拖动子标签）都是**关闭/移除**语义；拆出一个独立 tab 会让用户点「关闭」
+ * 反而多出一个重复标签。整组拆出走 `dissolveCompoundGroup`，不在此保留。
+ */
 export function removeChildFromCompound(groupId: string, parentTabId: string, childId: string) {
   setTree(
     mapGroup(tree, groupId, (g) => ({
       ...g,
-      tabs: g.tabs.flatMap((t) => {
-        if (t.id !== parentTabId || !t.children) return [t];
-        const childIdx = t.children.findIndex((c) => c.id === childId);
-        if (childIdx === -1) return [t];
-        const removed = t.children[childIdx];
-        const remain = t.children.filter((_, i) => i !== childIdx);
-        const result: TabInstance[] = [];
-        // 添加拆分出的独立 tab
-        if (removed) {
-          result.push({ id: `tab-${removed.panelId}-${crypto.randomUUID().slice(0, 8)}`, panelId: removed.panelId, title: removed.title, icon: removed.icon ?? "default" });
-        }
-        // 处理父 tab
-        if (remain.length <= 1) {
-          // 剩 1 个子面板 → 复合组自动解散：图标/标题回归该子面板本身，
-          // 而不是保留 compoundGroup(layers) 图标
-          const last = remain[0] ?? removed;
-          result.push({ ...t, panelId: last.panelId, title: last.title, icon: last.icon ?? "default", children: undefined, activeChildId: undefined });
-        } else {
-          result.push({ ...t, children: remain, activeChildId: t.activeChildId === childId ? (remain[0]?.id ?? null) : t.activeChildId });
-        }
-        return result;
+      tabs: g.tabs.map((t) => {
+        if (t.id !== parentTabId || !t.children) return t;
+        // setTree 不可变更新：在浅拷贝上摘子项/解散，原节点不动
+        const next = { ...t };
+        return removeChildFromCompoundTab(next, childId) ? next : t;
       }),
     }))
   );
@@ -2264,8 +2305,14 @@ export function moveChild(groupId: string, parentTabId: string, childId: string,
   );
 }
 
-/** 从复合 tab 中拖一个子 tab 到同组另一个 tab 的 children 中（或图标上） */
+/** 从复合 tab 中拖一个子 tab 到同组另一个 tab 的 children 中（或图标上）
+ *
+ *  互斥守卫：**目标 tab 带内部布局（`layout`）时不改树、直接返回** —— 合并会把
+ *  `children` 加到带 `layout` 的标签上，破坏「children 与 layout 不并存」不变量，
+ *  重启反序列化时 layout 被丢弃。守卫必须在移除源之前完成。 */
 export function moveChildBetweenTabs(groupId: string, sourceParentId: string, childId: string, targetTabId: string) {
+  const targetTab = findGroup(tree, groupId)?.tabs.find((t) => t.id === targetTabId);
+  if (targetTab?.layout) return;
   setTree(
     mapGroup(tree, groupId, (g) => {
       // 在 map 外部先找到要移动的 child，避免闭包作用域问题
@@ -2312,21 +2359,27 @@ export function moveChildBetweenTabs(groupId: string, sourceParentId: string, ch
   );
 }
 
-/** 将 source 标签合并为 target 标签的复合子组 */
+/** 将 source 标签合并为 target 标签的复合子组
+ *
+ *  互斥守卫：**目标标签或来源标签带内部布局（`layout`）时整次调用不改树、直接返回**。
+ *  · 目标带 layout：合并会把 children 加到带 layout 的标签上，破坏互斥不变量；
+ *  · 来源带 layout：把来源整个并进别人的 children 会丢掉它自己的内部布局。
+ *  守卫必须在**移除来源之前**完成 —— 早先先 `mapGroup` 摘掉来源、再回头合并，
+ *  拒绝路径下源已被摘掉，树被破坏。 */
 export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId: string, sourceTabId: string) {
-  let sourceTab: TabInstance | null = null;
+  const targetTab = findGroup(tree, groupId)?.tabs.find((t) => t.id === targetTabId);
+  const sourceTab = findGroup(tree, sourceGroupId)?.tabs.find((t) => t.id === sourceTabId);
+  if (targetTab?.layout || sourceTab?.layout) return;
+  if (!sourceTab) return;
 
   // 从源组取出
   const afterRemove = mapGroup(tree, sourceGroupId, (g) => {
-    sourceTab = g.tabs.find((t) => t.id === sourceTabId) ?? null;
     const next = g.tabs.filter((t) => t.id !== sourceTabId);
     const active = g.activeTabId === sourceTabId
       ? (next[next.length - 1]?.id ?? null)
       : g.activeTabId;
     return { ...g, tabs: next, activeTabId: active };
   });
-
-  if (!sourceTab) return;
 
   // 合并到目标 tab 的 children
   setTree(
@@ -2336,18 +2389,18 @@ export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId
         if (t.id !== targetTabId) return t;
         const existing = t.children ?? (t.panelId ? [{ id: t.id, panelId: t.panelId, title: t.title, icon: t.icon }] : []);
         // 若 source 已是复合组 → 展开所有子 tab；否则创建单个 child
-        const incoming: TabInstance[] = sourceTab!.children?.length
-          ? sourceTab!.children.map((c) => ({
+        const incoming: TabInstance[] = sourceTab.children?.length
+          ? sourceTab.children.map((c) => ({
               id: `child-${c.panelId}-${crypto.randomUUID().slice(0, 8)}`,
               panelId: c.panelId,
               title: c.title,
               icon: c.icon,
             }))
           : [{
-              id: `child-${sourceTab!.panelId}-${crypto.randomUUID().slice(0, 8)}`,
-              panelId: sourceTab!.panelId,
-              title: sourceTab!.title,
-              icon: sourceTab!.icon,
+              id: `child-${sourceTab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
+              panelId: sourceTab.panelId,
+              title: sourceTab.title,
+              icon: sourceTab.icon,
             }];
         const wasSingle = !t.children; // 首次合并 → 生成组图标
         return {
@@ -2880,7 +2933,15 @@ function blockIfEmptiesInnerLayout(wouldEmpty: boolean): boolean {
   return true;
 }
 
+/**
+ * 内部布局「最后一个标签」保护：**只拦内部布局里的组**。
+ *
+ * 外层标签带内部布局（即使其内部只剩 1 个标签）调 `removeTab(外组, 外层tabId)` 是
+ * 「整块拿掉外层标签」，不该被拦 —— `getInnerLayoutTabCount` 对「外层标签」也返回
+ * 内部标签数（菜单查询用，语义不变），所以这里先用 `isInnerGroupId` 门控。
+ */
 function isLastInnerTab(groupId: string, tabId: string): boolean {
+  if (!isInnerGroupId(groupId)) return false;
   const n = getInnerLayoutTabCount(groupId, tabId);
   return n !== null && n <= 1;
 }
