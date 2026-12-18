@@ -215,15 +215,31 @@ export function applyDividerDelta(
 
 /** 松手时：用 DOM 实测像素反算百分比, 写回完整 sizes(隐藏位归 0)。
  *  index 与 children 对齐——曾用顺序游标, 隐藏节点不占位时游标错位,
- *  把可见面板的尺寸写到隐藏节点上。 */
+ *  把可见面板的尺寸写到隐藏节点上。
+ *
+ *  `collapsed`（可选；与 children 对齐）标出**折叠条**子节点：它们的 DOM 宽度
+ *  是内容条尺寸（~48px），不是布局份额 —— 若按 px 摊进归一化，折叠条会把
+ *  「虚拟权重」压成几个 percent（实测 C 折叠后 30 → 6.3，展开时只成一条窄缝），
+ *  同时邻位也因分母混入了条宽而变形。折叠条保留 `originalSizes[i]`，其余
+ *  参与节点按 `keepTotal = 100 - 折叠份额` 归一化；总和仍为 100。
+ *  未传 / 无折叠条时与旧行为逐位一致。 */
 export function sizesFromDomPx(
   finalPx: number[],
   visible: boolean[],
   originalSizes: number[],
+  collapsed?: boolean[],
 ): number[] | null {
   const total = finalPx.reduce((a, b) => a + b, 0);
   if (total <= 0) return null;
-  return originalSizes.map((_, i) => (visible[i] ? (finalPx[i] / total) * 100 : 0));
+  const coll = collapsed ?? [];
+  const collTotal = originalSizes.reduce((a, v, i) => (coll[i] ? a + v : a), 0);
+  const keepTotal = Math.max(0, 100 - collTotal);
+  const partTotal = finalPx.reduce((a, v, i) => (visible[i] && !coll[i] ? a + v : a), 0);
+  // 只有折叠条参与（没有可拖动的展开节点）：没有比例可写，保留原值
+  if (partTotal <= 0) return [...originalSizes];
+  return originalSizes.map((orig, i) =>
+    coll[i] ? orig : visible[i] ? (finalPx[i] / partTotal) * keepTotal : 0,
+  );
 }
 
 // ── Resize hook（DOM 直写 + RAF，松手同步，保证 60fps） ──
@@ -234,6 +250,9 @@ function useSplitResize(
   containerRef: React.RefObject<HTMLDivElement | null>,
   direction: "horizontal" | "vertical",
   childRefs: React.MutableRefObject<(HTMLDivElement | null)[]>,
+  /** split 子节点此刻是否折叠成条（与 children 对齐）。
+   *  折叠条的 DOM 宽度是内容条尺寸、不是份额 —— 见 sizesFromDomPx 的 collapsed 说明。 */
+  collapsedFlagsRef: React.MutableRefObject<boolean[]>,
 ) {
   const stateRef = useRef({
     totalSize: 0,
@@ -271,6 +290,15 @@ function useSplitResize(
       el ? (direction === "horizontal" ? el.offsetWidth : el.offsetHeight) : 0
     );
 
+    // 参与 px 归一化的节点：有 DOM 且**不是折叠条**。
+    //   · hidden 子节点无 DOM（ref=null）→ 不参与
+    //   · collapsed 折叠条的 offsetWidth 是 48px 条宽而不是布局份额 →
+    //     摊进归一化会被压成几个 percent（C 折叠后 30 → 6.3；展开只成窄缝），
+    //     且 onMove 把它写成 `0 0 4.8%` 会让条在拖动瞬间被压扁（用户实测）。
+    // 冻结一份快照：拖动期间折叠态不变；onMove 只写参与节点，折叠条保持 `0 0 auto`。
+    const collapsedFlags = split.children.map((_, i) => !!collapsedFlagsRef.current[i]);
+    const participates = allEls.map((el, i) => !!el && !collapsedFlags[i]);
+
     const st = stateRef.current;
     st.totalSize = initialPx.reduce((a, b) => a + b, 0);
     st.startPos = direction === "horizontal" ? e.clientX : e.clientY;
@@ -295,10 +323,10 @@ function useSplitResize(
         const currentPos = direction === "horizontal" ? ev.clientX : ev.clientY;
         const delta = currentPos - st.startPos;
 
-        const pcts = applyDividerDelta(st.initialPx, dividerIndex, delta, allEls.map(Boolean));
+        const pcts = applyDividerDelta(st.initialPx, dividerIndex, delta, participates);
         if (!pcts) return;
         allEls.forEach((el, i) => {
-          if (!el) return; // 隐藏子节点无 DOM
+          if (!el || !participates[i]) return; // 折叠条保持 `0 0 auto`（不被写成百分比）；hidden 无 DOM
           el.style.flex = `0 0 ${pcts[i].toFixed(2)}%`;
         });
       });
@@ -314,17 +342,18 @@ function useSplitResize(
       document.body.style.userSelect = prevUserSelect;
       iframes.forEach((f) => { (f as HTMLElement).style.pointerEvents = ""; });
 
-      // 用 DOM 最终尺寸反算百分比, 写回完整的 sizes(含隐藏节点)
+      // 用 DOM 最终尺寸反算百分比, 写回完整的 sizes(含隐藏节点)。
+      // 折叠条不计入归一化（保留 originalSizes），其余按 keepTotal 归一化 → 折叠份额不变、总和 100。
       const finalPx = allEls.map((el) =>
         el ? (direction === "horizontal" ? el.offsetWidth : el.offsetHeight) : 0
       );
-      const fullSizes = sizesFromDomPx(finalPx, allEls.map(Boolean), originalSizes);
+      const fullSizes = sizesFromDomPx(finalPx, participates, originalSizes, collapsedFlags);
       if (fullSizes) updateSizes(splitId, fullSizes);
     }
 
     document.addEventListener("mousemove", onMove);
     document.addEventListener("mouseup", onUp, { once: true });
-  }, [splitId, dividerIndex, containerRef, direction]);
+  }, [splitId, dividerIndex, containerRef, direction, childRefs, collapsedFlagsRef]);
 
   return { onMouseDown };
 }
@@ -546,6 +575,10 @@ function getVis(child: LayoutNode): Visibility {
 function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope; hidden?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
+  /** 子节点是否折叠成条（与 children 对齐）—— 每次渲染刷新，drag 起始时快照。
+   *  折叠条不参与分隔条拖动的 px 归一化（见 useSplitResize / sizesFromDomPx）。 */
+  const collapsedFlagsRef = useRef<boolean[]>([]);
+  collapsedFlagsRef.current = node.children.map((c) => getVis(c) === "collapsed");
   /** 折叠包装列的悬停计时器（每个子列一个）—— 与组内的 hoverTimer 同一套 300ms 语义 */
   const colHoverTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useCollapseAnimation(node, childRefs);
@@ -718,6 +751,7 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
                 containerRef={containerRef}
                 direction={node.direction}
                 childRefs={childRefs}
+                collapsedFlagsRef={collapsedFlagsRef}
               />
             )}
           </React.Fragment>
@@ -736,14 +770,16 @@ function ResizeDivider({
   containerRef,
   direction,
   childRefs,
+  collapsedFlagsRef,
 }: {
   splitId: string;
   dividerIndex: number;
   containerRef: React.RefObject<HTMLDivElement | null>;
   direction: "horizontal" | "vertical";
   childRefs: React.MutableRefObject<(HTMLDivElement | null)[]>;
+  collapsedFlagsRef: React.MutableRefObject<boolean[]>;
 }) {
-  const resize = useSplitResize(splitId, dividerIndex, containerRef, direction, childRefs);
+  const resize = useSplitResize(splitId, dividerIndex, containerRef, direction, childRefs, collapsedFlagsRef);
   const isHoriz = direction === "horizontal";
 
   return (

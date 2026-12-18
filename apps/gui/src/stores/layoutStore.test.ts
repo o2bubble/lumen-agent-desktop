@@ -6,7 +6,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront } from "./layoutStore";
 import { registerPanel, getPanel, resolveTabRender } from "./panelRegistry";
 import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs } from "./layoutStore";
-import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow } from "./layoutStore";
+import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest } from "./layoutStore";
 import type { TabGroup, TabInstance } from "../types/layout";
 
 // 测试环境没有 __TAURI_INTERNALS__：createTauriWindowFromTab 内部的 `invoke("create_floating_window")`
@@ -650,5 +650,187 @@ describe("closePanelLocation — 原生窗口复合子标签关闭（票 09）",
     expect(after.title).toBe("Files");
     expect(after.icon).toBe("files");
     expect(resolveTabRender(after)).toBeTypeOf("function");
+  });
+});
+
+// ── 原生子窗口：restoreLayout 的 tauri 窗口去重（票 12）──
+//
+// 早先按 `tw.group.tabs[0]?.panelId` 去重、`!pid` 直接丢：
+//   · 复合标签（panelId === ""）的原生窗口恢复时被整条丢弃；
+//   · desktop-item-view（createTauriWindowFromTab 特意允许多窗口、label 各不同）
+//     重启后只剩第一个。
+// 规则要与 createTauriWindowFromTab 一致：desktop-item-view / 复合标签不按 panelId
+// 去重，其它按 panelId 去重；同 label 只保留一条。
+describe("restoreLayout — tauri 窗口去重（票 12）", () => {
+  // resetLayout 不清 tauriWindows → 每个用例自己记录并清理（参照票 09 的写法）
+  const createdLabels: string[] = [];
+
+  afterEach(() => {
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  /** 构造一份持久化快照（不经 store，直接 dump 结构；deserializeLayout 走正常链）。 */
+  function snapshotWithTauri(tws: Array<{ label: string; tab: TabInstance }>) {
+    const data = serializeLayout() as any;
+    return {
+      ...data,
+      tauriWindows: tws.map(({ label, tab }, i) => ({
+        type: "tauri",
+        id: `tw-${i}`,
+        label,
+        x: 100, y: 100, width: 600, height: 400,
+        group: { type: "group", id: `g-${label}`, tabs: [tab], activeTabId: tab.id },
+      })),
+    };
+  }
+
+  /** snapshot 里的所有 label，顺带登记给 afterEach 清理。 */
+  function restoreAndTrack(snap: any): string[] {
+    const labels = (snap.tauriWindows as any[]).map((w) => w.label);
+    createdLabels.push(...labels);
+    restoreLayout(snap);
+    return labels;
+  }
+
+  it("2 个 desktop-item-view tauri 窗口（不同 label）→ 恢复后 2 个都在", () => {
+    const snap = snapshotWithTauri([
+      { label: "float-desktop-item-view--item--aaa", tab: { id: "t-a", panelId: "desktop-item-view", title: "Item A", icon: "default" } },
+      { label: "float-desktop-item-view--item--bbb", tab: { id: "t-b", panelId: "desktop-item-view", title: "Item B", icon: "default" } },
+    ]);
+    const labels = restoreAndTrack(snap);
+
+    const restored = getTauriWindows();
+    expect(restored).toHaveLength(2);
+    expect(restored.map((w) => w.label).sort()).toEqual([...labels].sort());
+    expect(restored.every((w) => w.group.tabs[0]?.panelId === "desktop-item-view")).toBe(true);
+  });
+
+  it("1 个复合标签 tauri 窗口（panelId === ''、有 children）→ 恢复后仍在", () => {
+    const snap = snapshotWithTauri([
+      {
+        label: "float-compound--cca",
+        tab: {
+          id: "cmp",
+          panelId: "",
+          title: "Group",
+          icon: "compoundGroup",
+          children: [
+            { id: "c-plan", panelId: "plan", title: "Plan", icon: "plan" },
+            { id: "c-files", panelId: "files", title: "Files", icon: "files" },
+          ],
+          activeChildId: "c-plan",
+        } as TabInstance,
+      },
+    ]);
+    restoreAndTrack(snap);
+
+    const restored = getTauriWindows().find((w) => w.label === "float-compound--cca");
+    expect(restored).toBeDefined();
+    const tab = restored!.group.tabs[0];
+    expect(tab.panelId).toBe("");
+    expect(tab.children?.map((c) => c.panelId)).toEqual(["plan", "files"]);
+  });
+
+  it("同 panelId 的两个普通窗口（如 notes）→ 只保留一个", () => {
+    const snap = snapshotWithTauri([
+      { label: "float-notes--one", tab: { id: "n1", panelId: "notes", title: "Notes", icon: "notes" } },
+      { label: "float-notes--two", tab: { id: "n2", panelId: "notes", title: "Notes", icon: "notes" } },
+    ]);
+    restoreAndTrack(snap);
+
+    const restored = getTauriWindows().filter((w) => w.group.tabs[0]?.panelId === "notes");
+    expect(restored).toHaveLength(1);
+    // 保留第一个
+    expect(restored[0].label).toBe("float-notes--one");
+  });
+
+  it("同 label 重复 → 只保留一条（即便 panelId 是 desktop-item-view / 复合标签）", () => {
+    const dupDesktop = snapshotWithTauri([
+      { label: "float-desktop-item-view--item--dup", tab: { id: "t-a", panelId: "desktop-item-view", title: "Item A", icon: "default" } },
+      { label: "float-desktop-item-view--item--dup", tab: { id: "t-a2", panelId: "desktop-item-view", title: "Item A2", icon: "default" } },
+    ]);
+    restoreAndTrack(dupDesktop);
+    expect(getTauriWindows().filter((w) => w.label === "float-desktop-item-view--item--dup")).toHaveLength(1);
+
+    // 复合标签同 label 重复同理
+    const dupCompound = snapshotWithTauri([
+      {
+        label: "float-compound--dup",
+        tab: { id: "cmp1", panelId: "", title: "G1", icon: "compoundGroup", children: [{ id: "c1", panelId: "plan", title: "Plan", icon: "plan" }] } as TabInstance,
+      },
+      {
+        label: "float-compound--dup",
+        tab: { id: "cmp2", panelId: "", title: "G2", icon: "compoundGroup", children: [{ id: "c2", panelId: "files", title: "Files", icon: "files" }] } as TabInstance,
+      },
+    ]);
+    restoreAndTrack(dupCompound);
+    expect(getTauriWindows().filter((w) => w.label === "float-compound--dup")).toHaveLength(1);
+  });
+});
+
+// ── 原生子窗口：removeTauriWindow 要真的关窗（票 13）──
+//
+// 早先 removeTauriWindow 只 splice + notify，从不关原生窗口 → 面板管理里关闭原生
+// 窗口 / togglePanelInTree 收原生窗口后，OS 窗口留在屏幕上成为僵尸窗口。
+// 无 Tauri 环境（本测试环境）走真实实现不抛错；关窗实现可注入以便 spy 验证。
+describe("removeTauriWindow — 关原生窗口（票 13）", () => {
+  const createdLabels: string[] = [];
+
+  afterEach(() => {
+    setNativeWindowCloserForTest(null);
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  function makeTauriWindow(panelId = "notes"): string {
+    const label = `float-ticket13-${crypto.randomUUID().slice(0, 8)}`;
+    createdLabels.push(label);
+    createTauriWindowFromTab({
+      id: `tab-${panelId}`,
+      panelId,
+      title: panelId,
+      icon: "notes",
+      _customLabel: label,
+    } as any);
+    return label;
+  }
+
+  it("无 Tauri 环境调用不抛错，注册表移除成功且 notify 生效", () => {
+    const label = makeTauriWindow();
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(true);
+
+    expect(() => removeTauriWindow(label)).not.toThrow();
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(false);
+  });
+
+  it("注册表里没有该 label → 早退（不调用关窗函数）", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+    removeTauriWindow("float-does-not-exist");
+    expect(closer).not.toHaveBeenCalled();
+  });
+
+  it("注册表里有该 label → 移除后调用关窗函数（传 label）", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+    const label = makeTauriWindow();
+
+    removeTauriWindow(label);
+
+    expect(closer).toHaveBeenCalledTimes(1);
+    expect(closer).toHaveBeenCalledWith(label);
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(false);
+  });
+
+  it("关窗 Promise reject 时静默（不产生未处理拒绝、注册表已移除）", async () => {
+    const closer = vi.fn(async () => { throw new Error("window already destroyed"); });
+    setNativeWindowCloserForTest(closer);
+    const label = makeTauriWindow();
+
+    expect(() => removeTauriWindow(label)).not.toThrow();
+    // 让 reject 的 microtask 排空，确认没有逃逸的未处理拒绝
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(false);
+    expect(closer).toHaveBeenCalledWith(label);
   });
 });

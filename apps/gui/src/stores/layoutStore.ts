@@ -664,15 +664,24 @@ export function restoreLayout(data: any) {
   windowBus.emit(Events.LAYOUT_FLOATING_CHANGED, { floatingPanels: [...floatingPanels] }, { sticky: true });
   setTimeout(() => { _skipSave = false; }, 100);
 
-  // Restore Tauri native windows (dedup by panelId)
+  // Restore Tauri native windows.
+  // 去重规则必须与 createTauriWindowFromTab 一致（否则重启后窗口数量会变少）：
+  //   · desktop-item-view：可多窗并存（每个桌面项一个窗口、label 各不相同）→ 不按 panelId 去重；
+  //   · 复合标签（panelId === ""）：一个窗口里装着复合组，panelId 不能当身份 → 不按 panelId 去重；
+  //   · 其它普通面板：同一 panelId 只保留第一个（与 createTauriWindowFromTab 的替换语义对齐）；
+  //   · 同一 label：只保留一条（Tauri 里同一 webview label 本来就建不出两个窗口）。
   const seenPanels = new Set<string>();
-  const unique = tauriWindows.filter((tw) => {
+  const seenLabels = new Set<string>();
+  tauriWindows = tauriWindows.filter((tw) => {
+    if (!tw.label || seenLabels.has(tw.label)) return false;
+    seenLabels.add(tw.label);
     const pid = tw.group.tabs[0]?.panelId;
-    if (!pid || seenPanels.has(pid)) return false;
+    // pid 为空 / 复合标签 / 桌面项窗口：不做 panelId 去重
+    if (!pid || pid === "desktop-item-view") return true;
+    if (seenPanels.has(pid)) return false;
     seenPanels.add(pid);
     return true;
   });
-  tauriWindows = unique;
   for (const tw of tauriWindows) {
     const tab = tw.group.tabs[0];
     if (!tab) continue;
@@ -1008,12 +1017,43 @@ export function createTauriWindowFromTab(tab: TabInstance): string {
   return label;
 }
 
-/** Remove a Tauri window from the registry. */
+/** 关窗动作的可注入实现（测试可 replace 成 spy，验证真的去调了关窗）。 */
+let _closeNativeWindowImpl: ((label: string) => Promise<void>) | null = null;
+
+/** 生产用的关窗实现：Tauri 2 的 JS API。
+ *  `WebviewWindow.getByLabel(label)` 返回 null（窗口已销毁 / 重启后尚未建出）→ no-op；
+ *  非 Tauri 环境（`__TAURI_INTERNALS__` 不存在）直接返回，连动态 import 都不触发。 */
+async function closeNativeWindowImpl(label: string): Promise<void> {
+  // 非 Tauri 环境（浏览器 dev / 测试）：没有原生窗口可关，静默返回
+  if (typeof window === "undefined" || !(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+    return;
+  }
+  try {
+    const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+    const w = await WebviewWindow.getByLabel(label);
+    await w?.close();
+  } catch {
+    // best-effort：窗口已销毁 / 权限不足 / import 失败都静默
+  }
+}
+
+/** 替换关窗实现（仅测试用；传 null 还原）。 */
+export function setNativeWindowCloserForTest(fn: ((label: string) => Promise<void>) | null) {
+  _closeNativeWindowImpl = fn;
+}
+
+/** Remove a Tauri window from the registry, then best-effort close the native window. */
 export function removeTauriWindow(label: string) {
   const idx = tauriWindows.findIndex((tw) => tw.label === label);
   if (idx === -1) return;
   tauriWindows.splice(idx, 1);
   notifyTauriWindowsChange();
+  // 注册表移除后 best-effort 关掉 OS 窗口：不关的话原生子窗口会留在屏幕上成为
+  // 僵尸窗口（注册表/持久化里已经没它了）。关窗失败一律静默 —— 窗口已销毁时
+  // getByLabel 为 null，正是 floating-window-closed 回调触发 removeTauriWindow
+  // 的路径，不能抛也不能递归（注册表里已无该 label，回调里 findIndex === -1 早退）。
+  const closer = _closeNativeWindowImpl ?? closeNativeWindowImpl;
+  closer(label).catch(() => {});
 }
 
 // ── 工具函数：遍历树 ──

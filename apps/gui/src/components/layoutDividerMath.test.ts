@@ -60,3 +60,55 @@ describe("sizesFromDomPx — 松手回写", () => {
     expect(out.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 5);
   });
 });
+
+// ── 折叠条不参与 px 归一化（票 11 / 2026-12-18 自省修复）──
+//
+// 旧实现把 collapsed 折叠条的 DOM 宽度（~48px 内容条）也摊进归一化：
+//   三列 [50,20,30] 里 C 折叠成 48px 条，拖 A|B 后 sizes 变成 [67.3, 26.4, 6.3]——
+//   C 的 30% 虚拟权重被压成 6.3%，展开时只成一条窄缝。
+// 新规则：折叠条保留 originalSizes[i]，其余可见节点按 keepTotal = 100 - 折叠份额 归一化。
+// 未传 collapsed（旧调用形态）时行为逐位不变。
+
+describe("sizesFromDomPx — 折叠条份额保留", () => {
+  it("C 折叠：A|B 拖到 700/300 → A=49 B=21，C 仍 30，总和 100（旧实现 67.3/26.4/6.3）", () => {
+    // finalPx: A 700、B 300、C 折叠条 48；collapsed=[false,false,true]
+    const out = sizesFromDomPx([700, 300, 48], [true, true, true], [50, 20, 30], [false, false, true])!;
+    // 参与节点 = A、B；keepTotal = 70；A = 700/1000*70 = 49，B = 300/1000*70 = 21
+    expect(out[0]).toBeCloseTo(49, 5);
+    expect(out[1]).toBeCloseTo(21, 5);
+    expect(out[2]).toBe(30); // 折叠份额原样保留
+    expect(out.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 5);
+  });
+
+  it("只有折叠条 + 两个展开节点：折叠条宽度不稀释展开节点比例（折叠条宽 48 与 480 结果相同）", () => {
+    const narrow = sizesFromDomPx([500, 500, 48], [true, true, true], [40, 30, 30], [false, false, true])!;
+    const wide = sizesFromDomPx([500, 500, 480], [true, true, true], [40, 30, 30], [false, false, true])!;
+    expect(narrow).toEqual(wide);
+    expect(narrow[0]).toBeCloseTo(35, 5); // 500/1000*70
+    expect(narrow[1]).toBeCloseTo(35, 5);
+    expect(narrow[2]).toBe(30);
+  });
+
+  it("hidden 位写 0，折叠位保留，其余展开节点按 100 - 折叠份额 归一化", () => {
+    // children = [A(展开), B(hidden), C(折叠), D(展开)]；原 sizes [30, 10, 25, 35]
+    const out = sizesFromDomPx(
+      [600, 0, 48, 200], [true, false, true, true], [30, 10, 25, 35], [false, false, true, false],
+    )!;
+    expect(out[1]).toBe(0); // hidden → 0
+    expect(out[2]).toBe(25); // 折叠 → originalSizes[2]
+    // keepTotal = 100 - 25 = 75；参与总 px = 600+200 = 800
+    expect(out[0]).toBeCloseTo((600 / 800) * 75, 5);
+    expect(out[3]).toBeCloseTo((200 / 800) * 75, 5);
+    expect(out.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 5);
+  });
+
+  it("没有可拖动展开节点（只剩折叠条）→ 原样返回，不改写 sizes", () => {
+    const original = [50, 50];
+    const out = sizesFromDomPx([48, 48], [true, true], original, [true, true])!;
+    expect(out).toEqual(original);
+  });
+
+  it("不传 collapsed 时与旧行为逐位一致（向后兼容）", () => {
+    expect(sizesFromDomPx([250, 750], [true, true], [50, 50])).toEqual([25, 75]);
+  });
+});
