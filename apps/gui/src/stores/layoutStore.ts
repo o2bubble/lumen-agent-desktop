@@ -3366,12 +3366,33 @@ export function toggleLeftColumn() {
   // child 可能被嵌套再一层(用户切分), 但最外层一定是根第一个 child
   toggleGroupHidden(leftChild.id);
 }
+/**
+ * 「切换右侧面板」此刻在树里真正的目标节点 id（工具按钮 / 命令 / toggleRightPanel 共用）。
+ *
+ * 四档按优先级：
+ *  1. `chat-split` 在树里（旧布局 / 用户切出来的右侧整列）→ `"chat-split"`；
+ *  2. `chat-messages-group` 在树里（default / dense 预设的右列）→ `"chat-messages-group"`；
+ *  3. `chat-messages` 面板所在的组（chat 预设里消息区在 `editor-area` 标签的内部布局里）
+ *     → 该组 id；
+ *  4. 都没有（用户把消息区删光/浮出）→ `null`，调用方不得无脑 toggle。
+ *
+ * 早先 toggleRightPanel 兜底硬编码 `chat-messages-group`：chat 预设里它不存在 →
+ * toggleGroupHidden → applyVisibility 找不到节点 → 静默 no-op（点按钮没反应）。
+ * 工具栏 isVisible 也拿着树里不存在的 `chat-split` 问父级，恒回 true（按钮永远高亮）。
+ */
+export function resolveRightPanelGroup(root: LayoutNode = tree): string | null {
+  if (findParentSplit(root, G.chatSplit)) return G.chatSplit;
+  if (findGroup(root, G.chatMessages)) return G.chatMessages;
+  const hit = findTabByPanelId(root, "chat-messages");
+  if (hit) return hit.groupId;
+  return null;
+}
+
 export function toggleRightPanel() {
-  // 右侧聊天列：默认布局为 chat-split(split，含消息+输入)；用户自定义布局可能把右
-  // 侧改成单独的 chat-messages-group(group，直接挂根，如根 split sizes=[..,30] 末位)。
-  // 若硬编码 chat-split，而它已不在树里 → findParentSplit 返回 null → toggleGroupHidden
-  // 第 1154 行 if(!parent) return 静默失效(点按钮无反应)。动态挑树里真正存在的那个。
-  const target = findParentSplit(tree, G.chatSplit) ? G.chatSplit : G.chatMessages;
+  // 目标可能不存在（用户把消息区删光了）：此时什么都不做，别拿一个不存在的 id 去 toggle
+  // （applyVisibility 会静默 return，看似无害，但让调用方无法区分「切换了」与「没得切」）。
+  const target = resolveRightPanelGroup();
+  if (!target) return;
   toggleGroupHidden(target);
 }
 export function toggleBottomPanel() { toggleGroupHidden(G.bottomPanel); }

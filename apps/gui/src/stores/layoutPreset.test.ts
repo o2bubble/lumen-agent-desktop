@@ -2,7 +2,8 @@
 // 预设替代旧的「恢复默认布局」：从预设里选一套面板排布（默认/聊天为主/信息密度最高）。
 
 import { beforeEach, describe, it, expect } from "vitest";
-import { resetLayout, LAYOUT_PRESETS, applyLayoutPreset, getLayoutPreset, serializeLayout, deserializeLayout, getTree, findGroup, togglePanelInTree, toggleRightPanel } from "./layoutStore";
+import { resetLayout, LAYOUT_PRESETS, applyLayoutPreset, getLayoutPreset, serializeLayout, deserializeLayout, getTree, findGroup, findParentSplit, togglePanelInTree, toggleRightPanel, resolveRightPanelGroup, setTree } from "./layoutStore";
+import type { LayoutNode } from "../types/layout";
 import { registerPanel } from "./panelRegistry";
 
 // togglePanelInTree 以 registry 里存在该面板为前提
@@ -185,5 +186,85 @@ describe("layout presets", () => {
   it("unknown preset id is rejected", () => {
     expect(applyLayoutPreset("nope")).toBe(false);
     expect(getLayoutPreset("nope")).toBeUndefined();
+  });
+});
+
+// ── 票 24：chat 预设下「切换右侧面板」不能 no-op（旧兜底硬编码 chat-messages-group）──────
+describe("resolveRightPanelGroup + toggleRightPanel — 预设无关的右栏目标", () => {
+  /** 快照某组在树里的 visibility（缺省 = expanded） */
+  const vis = (groupId: string) => findGroup(getTree(), groupId)?.visibility ?? "expanded";
+
+  it("default 预设：解析为 chat-messages-group；toggleRightPanel 两次来回", () => {
+    applyLayoutPreset("default");
+    expect(resolveRightPanelGroup()).toBe("chat-messages-group");
+    expect(vis("chat-messages-group")).toBe("expanded");
+
+    toggleRightPanel();
+    expect(vis("chat-messages-group")).toBe("hidden");
+
+    toggleRightPanel();
+    expect(vis("chat-messages-group")).toBe("expanded");
+  });
+
+  it("dense 预设：解析为 chat-messages-group；toggleRightPanel 两次来回", () => {
+    applyLayoutPreset("dense");
+    expect(resolveRightPanelGroup()).toBe("chat-messages-group");
+    expect(vis("chat-messages-group")).toBe("expanded");
+
+    toggleRightPanel();
+    expect(vis("chat-messages-group")).toBe("hidden");
+
+    toggleRightPanel();
+    expect(vis("chat-messages-group")).toBe("expanded");
+  });
+
+  it("chat 预设：树里没有 chat-split / chat-messages-group，解析到消息区所在的 editor-area", () => {
+    applyLayoutPreset("chat");
+    // 前提：旧逻辑的两个目标都不存在（否则本票无从谈起）
+    expect(findGroup(getTree(), "chat-split")).toBeNull();
+    expect(findGroup(getTree(), "chat-messages-group")).toBeNull();
+    expect(findParentSplit(getTree(), "chat-split")).toBeNull();
+
+    expect(resolveRightPanelGroup()).toBe("editor-area");
+    expect(findGroup(getTree(), "editor-area")).toBeTruthy();
+
+    // 第一次 → notebook 组 hidden，且父 split 槽位被收回（树确实变了）
+    const before = structuredClone(getTree());
+    toggleRightPanel();
+    expect(vis("editor-area")).toBe("hidden");
+    expect(getTree()).not.toEqual(before);
+
+    // 第二次 → 恢复
+    toggleRightPanel();
+    expect(vis("editor-area")).toBe("expanded");
+  });
+
+  it("不含 chat-messages 的自定义树：解析为 null，toggleRightPanel 不抛、不改树", () => {
+    const custom: LayoutNode = {
+      type: "split",
+      id: "root",
+      direction: "horizontal",
+      sizes: [50, 50],
+      children: [
+        {
+          type: "group",
+          id: "notes-group",
+          tabs: [{ id: "t-notes", panelId: "notes", title: "Notes", icon: "notes" }],
+          activeTabId: "t-notes",
+        },
+        {
+          type: "group",
+          id: "editor-group",
+          tabs: [{ id: "t-editor", panelId: "editor", title: "Editor", icon: "editor" }],
+          activeTabId: "t-editor",
+        },
+      ],
+    };
+    setTree(custom);
+
+    expect(resolveRightPanelGroup()).toBeNull();
+    const snapshot = structuredClone(getTree());
+    expect(() => toggleRightPanel()).not.toThrow();
+    expect(getTree()).toEqual(snapshot);
   });
 });

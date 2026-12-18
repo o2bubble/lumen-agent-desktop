@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { PanelLeft, PanelRight, PanelBottom, Settings, Grid3x3, Shield, Layers, Terminal, FolderOpen, LayoutTemplate, RefreshCw, User, Sun, Moon, Bug, Download, HelpCircle, Search, Stethoscope, Copy, Brain, Gauge, GripHorizontal, PictureInPicture2, Trash2, Megaphone } from "lucide-react";
 import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
-import { getTree, findParentSplit, toggleGroupHidden, toggleLeftColumn, toggleRightPanel, addFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, applyLayoutPreset, LAYOUT_PRESETS, togglePanelInTree, isPanelOpenInTree, findAllPanelLocations, panelLocationLabel, activatePanelLocation, closePanelLocation, closeAllPanelInstances, mountPanelAtDefault } from "../stores/layoutStore";
+import { getTree, findGroup, findSplit, findParentSplit, resolveRightPanelGroup, toggleGroupHidden, toggleLeftColumn, toggleRightPanel, addFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, applyLayoutPreset, LAYOUT_PRESETS, togglePanelInTree, isPanelOpenInTree, findAllPanelLocations, panelLocationLabel, activatePanelLocation, closePanelLocation, closeAllPanelInstances, mountPanelAtDefault } from "../stores/layoutStore";
 import { iconFor } from "../utils/icons";
 import { getRecent, sortByRecent } from "../utils/recentUsage";
 import { getChatState } from "../stores/chatStore";
@@ -33,10 +33,28 @@ let floatHelpId: string | null = null;
 let floatDiagnosticsId: string | null = null;
 let floatCleanupId: string | null = null;
 
-function isVisible(groupId: string): boolean {
-  const parent = findParentSplit(getTree(), groupId);
-  if (!parent) return true;
-  return parent.split.sizes[parent.index] > 0;
+/**
+ * 工具栏按钮是否该显示「激活」态（= 该面板此刻可见）。
+ *
+ * 注意 `chatSplit` 是**语义按钮 id**，不是树里必有节点：三套预设里都只有
+ * chat-messages-group 或 editor-area，`chat-split` 早就不在树里。旧实现直接拿它
+ * 当节点 id 问 `findParentSplit` → null → 恒 true → 按钮永远高亮；且隐藏右栏后也不变灰。
+ * 先经 resolveRightPanelGroup() 换成树里实际的 id，再走「父 split 槽位」判据。
+ * 解析结果可能是内部的组（chat 预设 → editor-area 或 chat-inner-main）：
+ *   · editor-area 由 center-column 的槽位决定；
+ *   · chat-inner-main 是内部布局的根组，**没有父 split** → 看自身 visibility，再没有 → false。
+ */
+export function isVisible(nodeId: string): boolean {
+  const realId = nodeId === LAYOUT_GROUP_IDS.chatSplit ? resolveRightPanelGroup() : nodeId;
+  if (!realId) return false;
+  const root = getTree();
+  const parent = findParentSplit(root, realId);
+  if (parent) return parent.split.sizes[parent.index] > 0;
+  const g = findGroup(root, realId);
+  if (g) return (g.visibility || "expanded") !== "hidden";
+  const sp = findSplit(root, realId);
+  if (sp) return (sp.visibility || "expanded") !== "hidden";
+  return false;
 }
 
 /**
