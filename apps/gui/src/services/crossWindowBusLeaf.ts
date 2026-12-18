@@ -22,10 +22,57 @@ import { startCommand, appendOutput, setOutput, finishCommand, updateCommand } f
 import { syncDesktopsFromBus, getDesktops, getActiveDesktopId } from "../stores/desktopStore";
 import type { Desktop } from "../types/desktop";
 import { addStatusMessage } from "../stores/statusMsgStore";
+import { deserializeTauriWindowGroup } from "../stores/layoutStore";
+import type { TabGroup } from "../types/layout";
 
 // ── State ──
 
 let _started = false;
+
+// ── 原生窗口 group 快照（票 30）──
+//
+// 主窗广播 `layout.tauriWindows`（sticky）。子窗里 FloatingApp 注册一个回调，
+// 拿到 payload 后按自己的 label 找 group。若收到时还没有注册者 → 缓存起来，注册时立即回放。
+type TauriWindowsPayloadCallback = (payload: unknown) => void;
+let _lastTauriWindowsPayload: unknown = undefined;
+let _hasTauriWindowsPayload = false;
+const _tauriWindowsCallbacks = new Set<TauriWindowsPayloadCallback>();
+
+/** 订阅 `layout.tauriWindows`：回调收到 payload（sticky 握手时也会先回放一次）。 */
+export function onTauriWindowsPayload(cb: TauriWindowsPayloadCallback): () => void {
+  _tauriWindowsCallbacks.add(cb);
+  // 已有缓存值 → 立即调用（bridge init 已把 sticky 数据送进来时）
+  if (_hasTauriWindowsPayload) {
+    try { cb(_lastTauriWindowsPayload); } catch { /* 单个回调失败不影响其它 */ }
+  }
+  return () => { _tauriWindowsCallbacks.delete(cb); };
+}
+
+/** 取最近一次收到的 payload（未收到前 undefined）。 */
+export function getLastTauriWindowsPayload(): unknown {
+  return _hasTauriWindowsPayload ? _lastTauriWindowsPayload : undefined;
+}
+
+function syncTauriWindowsPayload(payload: unknown): void {
+  _lastTauriWindowsPayload = payload;
+  _hasTauriWindowsPayload = true;
+  for (const cb of [..._tauriWindowsCallbacks]) {
+    try { cb(payload); } catch { /* 单个回调失败不影响其它 */ }
+  }
+}
+
+/**
+ * 从 `layout.tauriWindows` 快照（serializeLayout().tauriWindows 形状）里按 label 找出
+ * 当前窗口（FloatingApp）的 group —— 纯函数，可测。
+ *
+ * 返回 `TabGroup | null`（校验 type === "group"）。未命中 / 形状非法 → null（调用方回退 hash 重建）。
+ */
+export function pickTauriWindowGroup(snapshot: unknown, label: string): TabGroup | null {
+  if (!Array.isArray(snapshot) || !label) return null;
+  const hit = snapshot.find((w: any) => w && typeof w === "object" && w.label === label);
+  if (!hit) return null;
+  return deserializeTauriWindowGroup(hit);
+}
 
 // Track the last assistant message index for delta appends
 let _lastAssistantIdx = -1;
@@ -213,6 +260,9 @@ function syncDesktopItems(payload: unknown): void {
  */
 export function resetCrossWindowBusLeaf(): void {
   _started = false;
+  // 同步清掉原生窗口快照缓存（否则关掉子窗再开时，新窗口会先收到上一个窗口的旧快照）
+  _lastTauriWindowsPayload = undefined;
+  _hasTauriWindowsPayload = false;
 }
 
 export function startCrossWindowBusLeaf(subscriptions: string[]): void {
@@ -291,6 +341,12 @@ export function startCrossWindowBusLeaf(subscriptions: string[]): void {
   crossWindowBus.subscribe("layout.crossScope", (p) => {
     import("../stores/dragCrossScope").then((m) => m.dragCrossScope.syncFromBus(p as boolean));
   });
+
+  // ── 原生窗口 group 快照（票 30）──
+  // 注意：bridge init snapshot 走 crossWindowBus.bridgeReceive(topic, value) → 本地 subscriber
+  // 会立刻收到（订阅发生在 startCrossWindowBusLeaf；init 在 startLeaf 之后）。若 init 早到，
+  // crossWindowBus 的 sticky 缓存（bridgeReceive 会写入 _stickyCache）也会在 subscribe 时回放。
+  crossWindowBus.subscribe("layout.tauriWindows", (p) => syncTauriWindowsPayload(p));
 
   console.log("[DataBus Leaf] Started — mirroring stores from DataBus");
   } catch (e) {

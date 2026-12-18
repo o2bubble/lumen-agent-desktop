@@ -4,12 +4,12 @@ import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFl
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
-import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget } from "./LayoutRenderer";
+import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, LayoutNodeView, resolveTabContentMode } from "./LayoutRenderer";
 import { showCtxMenu, ctxMenuSeq } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
 import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
 import { clampTabFloatToArea, updateFloatingPanel } from "../stores/layoutStore";
-import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, type EdgeSide } from "../stores/dragScope";
+import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, tabScope, type EdgeSide } from "../stores/dragScope";
 import { iconFor } from "../utils/icons";
 import { Pin } from "lucide-react";
 import { t } from "../i18n";
@@ -286,14 +286,35 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   const activeTab = group.tabs.find((t) => t.id === group.activeTabId) ?? group.tabs[0];
 
   // 解析内容
+  // 活动标签自带内部布局（nested）时递归渲染 `tab.layout`（票 29）——**不降级**成外层面板。
+  // 非 nested（单面板 / 复合组）保持原有 resolveTabRender 路径。
   let contentRender: (() => React.ReactNode) | undefined;
+  let nestedLayout: React.ReactNode | undefined;
   let compoundTabs: TabInstance[] | undefined;
 
   if (activeTab) {
     if (activeTab.children?.length) {
       compoundTabs = activeTab.children;
     }
-    contentRender = resolveTabRender(activeTab);
+    if (resolveTabContentMode(activeTab) === "nested" && activeTab.layout) {
+      nestedLayout = (
+        <div
+          data-float-nested={activeTab.id}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            height: "100%",
+            minWidth: 0,
+            minHeight: 0,
+            position: "relative",
+          }}
+        >
+          <LayoutNodeView node={activeTab.layout} scope={tabScope(activeTab.id)} />
+        </div>
+      );
+    } else {
+      contentRender = resolveTabRender(activeTab);
+    }
   }
 
   // ── 拖拽移动（标题栏，或内容中标记 data-float-drag 的元素）──
@@ -759,9 +780,11 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         </div>
       )}
 
-      {/* 内容区 —— 收缩成条时 display:none 但**保持挂载**（同最小化，状态不丢） */}
+      {/* 内容区 —— 收缩成条时 display:none 但**保持挂载**（同最小化，状态不丢）。
+          nested 标签（自带内部布局）由 LayoutNodeView 递归渲染，高度靠内层包裹的
+          flex column + height:100% 撑满（FLOATING_CONTENT 自身是 flex:1 + minHeight:0）。 */}
       <div style={stripped ? { ...FLOATING_CONTENT, display: "none" } : FLOATING_CONTENT}>
-        {contentRender ? contentRender() : (
+        {nestedLayout ? nestedLayout : contentRender ? contentRender() : (
           <div style={FLOATING_NO_CONTENT}>
             {t("floatingRenderer.noContent")}
           </div>

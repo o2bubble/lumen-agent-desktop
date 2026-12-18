@@ -22,7 +22,14 @@ import type {
 import { crossWindowBus } from "./crossWindowBus";
 import { getSettings } from "../stores/settingsStore";
 import { syncDesktopsFromBus, getActiveDesktopId } from "../stores/desktopStore";
+import { serializeLayout } from "../stores/layoutStore";
 import type { Desktop } from "../types/desktop";
+
+/** 原生窗口快照（serializeLayout().tauriWindows 的形状）→ 发给子窗的 `layout.tauriWindows` sticky 主题。 */
+function publishTauriWindowsSnapshot(): void {
+  const snap = (serializeLayout() as { tauriWindows?: unknown[] }).tauriWindows ?? [];
+  crossWindowBus.publish("layout.tauriWindows", snap, { sticky: true });
+}
 
 // ── Chat state diffing (for delta extraction) ──
 
@@ -323,6 +330,19 @@ export function startCrossWindowBusHub(): void {
     crossWindowBus.publish("desktop.list", data.desktops, { sticky: true });
     crossWindowBus.publish("desktop.items", data.activeDesktopId, { sticky: true });
   });
+
+  // ── 原生窗口（tauri）的 group 快照 → 子窗口（票 30） ──
+  //
+  // notifyTauriWindowsChange 与 notifyFloatingChange 都发 LAYOUT_FLOATING_CHANGED
+  // （tauriWindows 变更走前者、带 tauriWindows 字段；浮窗变更走后者）。这里统一监听：
+  // 收到后（或 payload 带 tauriWindows 时）重发 `layout.tauriWindows` sticky 快照 —— 子窗
+  // 握手时经 init snapshot 拿到，FloatingApp 再按 label 找回自己的 group（含 tab.layout）。
+  windowBus.on(Events.LAYOUT_FLOATING_CHANGED, () => {
+    publishTauriWindowsSnapshot();
+  });
+
+  // 启动时先发布一次当前快照：新开的子窗握手即可拿到。
+  publishTauriWindowsSnapshot();
 
   // ── Desktop Leaf → Hub sync: apply incoming desktop state from Bridge back to local store ──
   crossWindowBus.subscribe("desktop.list", (payload, meta) => {

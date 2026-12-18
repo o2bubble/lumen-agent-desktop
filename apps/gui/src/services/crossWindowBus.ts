@@ -87,6 +87,8 @@ const STICKY_TOPICS = new Set([
   "workers.status",
   "layout.mode",
   "layout.crossScope",
+  // 原生窗口（Tauri window）的 group 快照（含 tab.layout）—— 子窗按 label 取用（票 30）
+  "layout.tauriWindows",
 ]);
 
 // ── Internal State ──

@@ -10,7 +10,7 @@ import { getTree, setTree } from "./stores/layoutStore";
 import type { TabGroup } from "./types/layout";
 import { t } from "./i18n";
 import { bridge } from "./services/bridge";
-import { startCrossWindowBusLeaf, resetCrossWindowBusLeaf } from "./services/crossWindowBusLeaf";
+import { startCrossWindowBusLeaf, resetCrossWindowBusLeaf, onTauriWindowsPayload, pickTauriWindowGroup } from "./services/crossWindowBusLeaf";
 import { currentWindowLabel } from "./utils/tauriWindow";
 import { ALL_PANEL_DEFS } from "./services/panelDefs";
 import { setCurrentViewerItemId } from "./services/desktopItemViewerRegistry";
@@ -79,6 +79,16 @@ export default function FloatingApp() {
     setTree(group);
 
     let cancelled = false;
+    // ── 原生窗口拿 tab.layout（票 30）──
+    // 主窗广播 `layout.tauriWindows`（sticky）。按当前窗口 label 找到自己的 group
+    // （含 tab.layout）→ 直接 setTree(group)；找不到/无 payload → 保留上面按 hash 重建的单 tab。
+    // 回调可能在 setTree(group) 之后（bridge init 到达时）才触发，所以在这里注册，收到就替换。
+    const offTauriWin = onTauriWindowsPayload((payload) => {
+      if (cancelled) return;
+      const own = pickTauriWindowGroup(payload, label);
+      if (!own) return; // 未命中 → 保持 hash 重建的 group（兼容旧行为）
+      setTree(own);
+    });
 
     // ── Start Bridge + DataBus Leaf ──
     (async () => {
@@ -94,6 +104,7 @@ export default function FloatingApp() {
 
     return () => {
       cancelled = true;
+      offTauriWin();
       off();
       realMount.current = false;
       // Use setTimeout to avoid StrictMode double-mount triggering goodbye

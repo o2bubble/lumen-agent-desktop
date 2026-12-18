@@ -3041,7 +3041,7 @@ function TabGroupView({ node, probe, scope }: {
 
 // ── 递归分发 ──
 
-function LayoutNodeView({ node, probe, scope, hidden }: {
+export function LayoutNodeView({ node, probe, scope, hidden }: {
   node: LayoutNode; probe?: (tab: TabInstance, branch: string) => void; scope: DragScope;
   /** 只给「折叠的包装列」用：整棵子树继续挂载、只是 display:none（不卸载）。 */
   hidden?: boolean;

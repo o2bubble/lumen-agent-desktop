@@ -521,6 +521,30 @@ function deserializeTauriWindow(data: any): TauriWindow | null {
   return { type: "tauri", id: data.id, label: data.label, x: data.x, y: data.y, width: data.width, height: data.height, group };
 }
 
+/**
+ * 原生窗口快照（crossWindowBus topic `layout.tauriWindows` 的 payload）→ TauriWindow[]。
+ *
+ * payload 形状 = `serializeLayout().tauriWindows`（`serializeTauriWindow` 的数组）。
+ * 单个畸形条目丢弃（不抛）。子窗口（FloatingApp）收到后按 label 找自己的 group。
+ */
+export function parseTauriWindowSnapshot(raw: any): TauriWindow[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map(deserializeTauriWindow)
+    .filter((tw: any): tw is TauriWindow => tw !== null && !tw.group?.tabs?.some(isEphemeralTab));
+}
+
+/**
+ * 单个 tauri 窗口组的反序列化（等价 deserializeNode(data.group) 且校验 type === "group"）。
+ * data 是 serializeTauriWindow 的形状（`{ type:"tauri", label, group: {...} }`）。
+ */
+export function deserializeTauriWindowGroup(data: any): TabGroup | null {
+  if (!data || typeof data !== "object" || !data.group || typeof data.group !== "object") return null;
+  const group = deserializeNode(data.group);
+  if (group.type !== "group") return null;
+  return group;
+}
+
 /** 与 serializeLayout 的 isEphemeral 语义一致 — 复合组 tab(panelId="") 的 getPanel 为 undefined，不算 ephemeral */
 function isEphemeralTab(t: any): boolean {
   return getPanel(t?.panelId)?.userManaged === false;
@@ -773,6 +797,141 @@ let _floatingZCounter = 1000;
 function notifyFloatingChange() {
   windowBus.emit(Events.LAYOUT_FLOATING_CHANGED, { floatingPanels: [...floatingPanels] }, { sticky: true });
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+}
+
+// ── 多根寻址（票 27）──
+//
+// 布局不止一棵树：主树 `tree` + 每个浮窗的 `fp.group` + 每个原生窗口的 `tw.group`。
+// 浮窗/原生窗口里的标签自带内部布局（`tab.layout`）时，内层组也必须是「可寻址」的 ——
+// 早先 mapGroup / mapTree / findGroup 等只搜 `tree`，对浮窗/原生窗口里的 id 全是 no-op。
+//
+// 规则：
+//  · 纯函数 `findGroup(root, id)` / `findSplit(root, id)` / `mapTree(root, fn)` /
+//    `mapGroup(root, id, fn)` 保持原签名与语义（只处理传入 root）—— 调用方显式传 root 时
+//    行为不变（isRightmostColumn / findCollapsibleWrapper 等带 root 语义的纯函数仍只算传入 root）。
+//  · 按 id 的导出 API 走「找所属根 → 改那棵根 → 写回 → 通知」这套收口（见 mapGroupAcrossRoots /
+//    mapTreeAcrossRoots / mutateAcrossRoots）。
+//  · 通知按根区分：主树 → LAYOUT_TREE_CHANGED；浮窗 → notifyFloatingChange()；
+//    原生窗口 → notifyTauriWindowsChange()。
+
+type LayoutRootKind = "tree" | "floating" | "tauri";
+
+/** 所有布局根（主树 + 各浮窗组 + 各原生窗口组）。WindowTabGroup 结构上即 TabGroup。 */
+function allLayoutRoots(): LayoutNode[] {
+  return [
+    tree,
+    ...floatingPanels.map((fp) => fp.group as LayoutNode),
+    ...tauriWindows.map((tw) => tw.group as LayoutNode),
+  ];
+}
+
+/** 某个组/标签节点 id 属于哪个根（`isGroup=true` 只认 group，`false` 只认 split；不传 = 任一）。 */
+function rootKindOfId(id: string): LayoutRootKind | null {
+  if (findGroup(tree, id)) return "tree";
+  for (const fp of floatingPanels) if (findGroup(fp.group as LayoutNode, id)) return "floating";
+  for (const tw of tauriWindows) if (findGroup(tw.group as LayoutNode, id)) return "tauri";
+  // 不是 group → 可能是 split（id 跨根唯一，顺序保持 tree → floating → tauri）
+  if (findSplit(tree, id)) return "tree";
+  for (const fp of floatingPanels) if (findSplit(fp.group as LayoutNode, id)) return "floating";
+  for (const tw of tauriWindows) if (findSplit(tw.group as LayoutNode, id)) return "tauri";
+  return null;
+}
+
+/**
+ * across-roots 版的 findGroup：在所有根中找组。
+ * 纯函数 `findGroup(root, id)` 保留签名与语义（只处理传入 root）。
+ */
+function findGroupAnyRoot(groupId: string): TabGroup | null {
+  for (const root of allLayoutRoots()) {
+    const g = findGroup(root, groupId);
+    if (g) return g;
+  }
+  return null;
+}
+
+/** across-roots 版的 mapGroup + 内部组外层标题同步：改到所属根（树 / 浮窗 / 原生窗口）并通知。 */
+function changeGroupAcrossRoots(groupId: string, fn: (g: TabGroup) => LayoutNode): boolean {
+  const kind = rootKindOfId(groupId);
+  if (!kind) return false;
+  if (kind === "tree") {
+    setTree(withSyncedOwnerTitle(mapGroup(tree, groupId, fn), groupId));
+    return true;
+  }
+  if (kind === "floating") {
+    const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
+    if (!fp) return false;
+    fp.group = withSyncedOwnerTitle(mapGroup(fp.group as LayoutNode, groupId, fn), groupId) as WindowTabGroup;
+    notifyFloatingChange();
+    return true;
+  }
+  const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
+  if (!tw) return false;
+  tw.group = withSyncedOwnerTitle(mapGroup(tw.group as LayoutNode, groupId, fn), groupId) as WindowTabGroup;
+  notifyTauriWindowsChange();
+  return true;
+}
+
+/** across-roots 版的 findSplit。 */
+
+/** across-roots 版的 findParentSplit：返回父 split 与目标在它 children 里的下标。 */
+function findParentSplitAnyRoot(targetId: string): { split: SplitNode; index: number } | null {
+  for (const root of allLayoutRoots()) {
+    const p = findParentSplit(root, targetId);
+    if (p) return p;
+  }
+  return null;
+}
+
+/**
+ * across-roots 版的 mapGroup：按 groupId 找到所属根 → 只改那棵根 → 写回并通知。
+ * 找不到任何根含该组 → 原样返回（调用方不要触发通知，避免无谓事件）。
+ * 返回是否发生了写回。
+ */
+function mapGroupAcrossRoots(groupId: string, fn: (g: TabGroup) => LayoutNode): boolean {
+  const kind = rootKindOfId(groupId);
+  if (!kind) return false;
+  if (kind === "tree") {
+    if (!findGroup(tree, groupId)) return false;
+    setTree(mapGroup(tree, groupId, fn));
+    return true;
+  }
+  if (kind === "floating") {
+    const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
+    if (!fp) return false;
+    fp.group = mapGroup(fp.group as LayoutNode, groupId, fn) as WindowTabGroup;
+    notifyFloatingChange();
+    return true;
+  }
+  const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
+  if (!tw) return false;
+  tw.group = mapGroup(tw.group as LayoutNode, groupId, fn) as WindowTabGroup;
+  notifyTauriWindowsChange();
+  return true;
+}
+
+/**
+ * across-roots 版的 mapTree：改所有根里 id 匹配的节点。
+ * 统一收口 `setNodeVisibility`（split 级）与 `updateSizes`（split 级）这类「多根都要搜」的写。
+ * 只对真的改了某棵根的调用写回/通知。返回是否发生了写回。
+ */
+function mapTreeAcrossRoots(fn: (node: LayoutNode) => LayoutNode): boolean {
+  let treeChanged = false;
+  let floatingChanged = false;
+  let tauriChanged = false;
+  const treeNext = mapTree(tree, fn);
+  if (treeNext !== tree) { tree = treeNext; treeChanged = true; }
+  for (const fp of floatingPanels) {
+    const next = mapTree(fp.group as LayoutNode, fn);
+    if (next !== (fp.group as LayoutNode)) { fp.group = next as WindowTabGroup; floatingChanged = true; }
+  }
+  for (const tw of tauriWindows) {
+    const next = mapTree(tw.group as LayoutNode, fn);
+    if (next !== (tw.group as LayoutNode)) { tw.group = next as WindowTabGroup; tauriChanged = true; }
+  }
+  if (treeChanged) windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  if (floatingChanged) notifyFloatingChange();
+  if (tauriChanged) notifyTauriWindowsChange();
+  return treeChanged || floatingChanged || tauriChanged;
 }
 
 export function getFloatingPanels(): FloatingWindow[] {
@@ -1220,8 +1379,22 @@ export type PanelLocation =
        *  工具栏面板下拉、聊天引用因此共用同一条激活路径。只有内部命中会带它。 */
       onReveal?: () => void;
     }
-  | { where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean }
-  | { where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean };
+  | {
+      where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean;
+      /** 命中位于浮窗外层标签的内部布局（`tab.layout`）时：内层组 / 内层标签 / 该内部布局所属的外层标签与外层组。
+       *  与外层命中（无 outerTabId）区分：`"outerTabId" in loc`。 */
+      outerTabId?: string;
+      outerGroupId?: string;
+      /** 内层组 id（命中内部布局时带；`tabId` 此时是内层标签 id）。 */
+      innerGroupId?: string;
+    }
+  | {
+      where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean;
+      /** 同 floating 分支：命中原生窗口里外层标签的内部布局时带外层信息。 */
+      outerTabId?: string;
+      outerGroupId?: string;
+      innerGroupId?: string;
+    };
 
 /** `locateTabInTree` 的结果：目标所在的组 / 组里的外层标签 / 祖先外层标签与组（命中内部时）。 */
 type LocatedTab =
@@ -1277,11 +1450,11 @@ function* locateAllTabsInTree(
  * （见 `toTreeLocation`）。
  */
 function isHiddenWithAncestors(nodeId: string): boolean {
-  const g = findGroup(tree, nodeId);
+  const g = findGroupAnyRoot(nodeId);
   if (g && g.visibility === "hidden") return true;
   let cursor: string = nodeId;
   for (;;) {
-    const p = findParentSplit(tree, cursor);
+    const p = findParentSplitAnyRoot(cursor);
     if (!p) break;
     if (p.split.visibility === "hidden") return true;
     cursor = p.split.id;
@@ -1313,19 +1486,45 @@ function toTreeLocation(inTree: LocatedTab): PanelLocation {
   };
 }
 
-/** 窗口组里的所有命中（浮窗 / 原生窗口共用）。 */
-function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<{ tabId: string; childTabId?: string }> {
+/** 窗口组（浮窗 / 原生窗口）里的所有命中：外层标签、复合子项、内部布局（递归进 `tab.layout`）。 */
+function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<LocatedTab> {
   if (group.type === "split") {
     for (const c of group.children) yield* findAllTabHitsInGroup(c, panelId);
     return;
   }
   for (const t of group.tabs) {
-    if (t.panelId === panelId) yield { tabId: t.id };
+    if (t.panelId === panelId) yield { groupId: group.id, tabId: t.id };
     for (const c of t.children ?? []) {
-      if (c.panelId === panelId) yield { tabId: t.id, childTabId: c.id };
+      if (c.panelId === panelId) yield { groupId: group.id, tabId: t.id, childTabId: c.id };
     }
-    if (t.layout) yield* findAllTabHitsInGroup(t.layout, panelId);
+    // 内部布局：外层标签 = 眼前的标签（内层命中的 `groupId` 就是内层标签所在的组）
+    if (t.layout) {
+      for (const inner of findAllTabHitsInGroup(t.layout, panelId)) {
+        yield { ...inner, outerTabId: t.id, outerGroupId: group.id };
+      }
+    }
   }
+}
+
+/** 窗口组命中（LocatedTab）→ 对外的 PanelLocation（floating / tauri 共用外层字段语义）。 */
+function toWindowLocation<T extends { where: "floating" | "tauri" }>(
+  base: T,
+  hit: LocatedTab,
+): T & { tabId: string; childTabId?: string; hidden: boolean; outerTabId?: string; outerGroupId?: string; innerGroupId?: string } {
+  return {
+    ...base,
+    tabId: hit.tabId,
+    childTabId: hit.childTabId,
+    hidden: false,
+    ...("outerTabId" in hit
+      ? {
+          outerTabId: hit.outerTabId,
+          outerGroupId: hit.outerGroupId,
+          // 内层组 id：命中该内部布局的组（内层标签所在的组）
+          innerGroupId: hit.groupId,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -1339,14 +1538,13 @@ export function findAllPanelLocations(panelId: string): PanelLocation[] {
   const out: PanelLocation[] = [];
   for (const hit of locateAllTabsInTree(tree, panelId)) out.push(toTreeLocation(hit));
   for (const fp of floatingPanels) {
-    for (const f of findAllTabHitsInGroup(fp.group, panelId)) {
-      // 窗口没有「隐藏」态（见 types/layout.ts 的 WindowTabGroup 注释）
-      out.push({ where: "floating", floatingId: fp.id, tabId: f.tabId, childTabId: f.childTabId, hidden: false });
+    for (const hit of findAllTabHitsInGroup(fp.group, panelId)) {
+      out.push(toWindowLocation({ where: "floating", floatingId: fp.id }, hit) as PanelLocation);
     }
   }
   for (const tw of tauriWindows) {
-    for (const f of findAllTabHitsInGroup(tw.group, panelId)) {
-      out.push({ where: "tauri", label: tw.label, tabId: f.tabId, childTabId: f.childTabId, hidden: false });
+    for (const hit of findAllTabHitsInGroup(tw.group, panelId)) {
+      out.push(toWindowLocation({ where: "tauri", label: tw.label }, hit) as PanelLocation);
     }
   }
   return out;
@@ -1355,52 +1553,58 @@ export function findAllPanelLocations(panelId: string): PanelLocation[] {
 /** 某一处位置的**人话标签**（面板管理二级菜单用）。 */
 export function panelLocationLabel(loc: PanelLocation): string {
   if (loc.where === "floating") {
-    const fp = floatingPanels.find((f) => f.id === loc.floatingId);
-    const title = fp?.group.tabs.find((t) => t.id === loc.tabId)?.title ?? "";
-    return title ? `${t("toolbar.panelLocationFloating")} · ${title}` : t("toolbar.panelLocationFloating");
+    return formatWindowLabel(loc, t("toolbar.panelLocationFloating"), loc.floatingId);
   }
   if (loc.where === "tauri") {
-    const tw = tauriWindows.find((w) => w.label === loc.label);
-    const title = tw?.group.tabs.find((t) => t.id === loc.tabId)?.title ?? "";
-    return title ? `${t("toolbar.panelLocationWindow")} · ${title}` : t("toolbar.panelLocationWindow");
+    return formatWindowLabel(loc, t("toolbar.panelLocationWindow"), loc.label);
   }
   // 树内：内部布局命中优先显示「外层标签 › 内层标签」，否则就显示标签自己的标题
-  const ownGroup = findGroup(tree, loc.groupId);
+  const ownGroup = findGroupAnyRoot(loc.groupId);
   const ownTitle = ownGroup?.tabs.find((t) => t.id === loc.tabId)?.title ?? loc.tabId;
   let label = ownTitle;
   if (loc.outerGroupId && loc.outerTabId) {
-    const outer = findGroup(tree, loc.outerGroupId);
+    const outer = findGroupAnyRoot(loc.outerGroupId);
     const outerTitle = outer?.tabs.find((t) => t.id === loc.outerTabId)?.title;
     if (outerTitle) label = `${outerTitle} › ${ownTitle}`;
   }
   return loc.hidden ? `${label}${t("toolbar.panelLocationHidden")}` : label;
 }
 
+/** 浮窗/原生窗口的位置标签：外层命中 → `浮窗 · 外层标签`；内层命中（有 outerTabId）→ `浮窗 · 外层标签 › 内层标签`。 */
+function formatWindowLabel(
+  loc: { where: "floating" | "tauri"; tabId: string; childTabId?: string; outerTabId?: string; outerGroupId?: string; innerGroupId?: string },
+  prefix: string,
+  windowKey: string,
+): string {
+  const group = loc.where === "floating"
+    ? floatingPanels.find((f) => f.id === windowKey)?.group
+    : tauriWindows.find((w) => w.label === windowKey)?.group;
+  const ownTitle = group?.tabs.find((t) => t.id === loc.tabId)?.title
+    ?? (loc.innerGroupId ? findGroupAnyRoot(loc.innerGroupId)?.tabs.find((t) => t.id === loc.tabId)?.title : undefined)
+    ?? loc.tabId;
+  if (loc.outerTabId) {
+    const outerTitle = group?.tabs.find((t) => t.id === loc.outerTabId)?.title;
+    const inner = `${outerTitle ?? ""}${outerTitle ? " › " : ""}${ownTitle}`;
+    return `${prefix} · ${inner}`;
+  }
+  return ownTitle ? `${prefix} · ${ownTitle}` : prefix;
+}
+
+/**
+ * 第一处面板位置（树 → 浮窗 → 原生窗口）。
+ * 窗口里的命中走 `findAllTabHitsInGroup`（与 findAllPanelLocations 同款遍历）——
+ * 命中内部布局时带 outerTabId/outerGroupId/innerGroupId，外层命中不带。
+ */
 export function findPanelLocation(panelId: string): PanelLocation | null {
   for (const hit of locateAllTabsInTree(tree, panelId)) return toTreeLocation(hit);
   for (const fp of floatingPanels) {
-    const f = findTabByPanelId(fp.group, panelId);
-    if (f) {
-      return {
-        where: "floating",
-        floatingId: fp.id,
-        tabId: f.tabId,
-        childTabId: f.childTabId,
-        // 窗口没有「隐藏」态（见 types/layout.ts 的 WindowTabGroup 注释）
-        hidden: false,
-      };
+    for (const hit of findAllTabHitsInGroup(fp.group, panelId)) {
+      return toWindowLocation({ where: "floating", floatingId: fp.id }, hit) as PanelLocation;
     }
   }
   for (const tw of tauriWindows) {
-    const f = findTabByPanelId(tw.group, panelId);
-    if (f) {
-      return {
-        where: "tauri",
-        label: tw.label,
-        tabId: f.tabId,
-        childTabId: f.childTabId,
-        hidden: false,
-      };
+    for (const hit of findAllTabHitsInGroup(tw.group, panelId)) {
+      return toWindowLocation({ where: "tauri", label: tw.label }, hit) as PanelLocation;
     }
   }
   return null;
@@ -1439,10 +1643,20 @@ function activateLocation(loc: PanelLocation): void {
   if (loc.where === "floating") {
     const fp = floatingPanels.find((f) => f.id === loc.floatingId);
     if (!fp) return;
-    fp.group.activeTabId = loc.tabId;
-    if (loc.childTabId) {
-      const parent = fp.group.tabs.find((t) => t.id === loc.tabId);
-      if (parent) parent.activeChildId = loc.childTabId;
+    if (loc.outerTabId) {
+      // 内部布局命中：先把外层标签设为活动（内层 id 写进外层 activeTabId 会把浮窗切空，
+      // 票 28），再经多根寻址激活内层组/标签（组可能就在浮窗组里 —— 早先只改 tree 没效果）。
+      fp.group.activeTabId = loc.outerTabId;
+      if (loc.innerGroupId) {
+        setActiveTab(loc.innerGroupId, loc.tabId);
+        if (loc.childTabId) setActiveChild(loc.innerGroupId, loc.tabId, loc.childTabId);
+      }
+    } else {
+      fp.group.activeTabId = loc.tabId;
+      if (loc.childTabId) {
+        const parent = fp.group.tabs.find((t) => t.id === loc.tabId);
+        if (parent) parent.activeChildId = loc.childTabId;
+      }
     }
     // 一并置顶：否则可能被别的浮窗压住，用户以为「点了没反应」。
     // （早先只有 openPanelInTree 置顶，activatePanel 漏了。）
@@ -1452,10 +1666,18 @@ function activateLocation(loc: PanelLocation): void {
   }
   const tw = tauriWindows.find((w) => w.label === loc.label);
   if (!tw) return;
-  tw.group.activeTabId = loc.tabId;
-  if (loc.childTabId) {
-    const parent = tw.group.tabs.find((t) => t.id === loc.tabId);
-    if (parent) parent.activeChildId = loc.childTabId;
+  if (loc.outerTabId) {
+    tw.group.activeTabId = loc.outerTabId;
+    if (loc.innerGroupId) {
+      setActiveTab(loc.innerGroupId, loc.tabId);
+      if (loc.childTabId) setActiveChild(loc.innerGroupId, loc.tabId, loc.childTabId);
+    }
+  } else {
+    tw.group.activeTabId = loc.tabId;
+    if (loc.childTabId) {
+      const parent = tw.group.tabs.find((t) => t.id === loc.tabId);
+      if (parent) parent.activeChildId = loc.childTabId;
+    }
   }
   notifyTauriWindowsChange();
 }
@@ -1471,6 +1693,13 @@ export function closePanelLocation(loc: PanelLocation): void {
     // 复合子标签只摘掉子项，不连父标签一起关
     if (loc.childTabId) removeChildFromCompound(loc.groupId, loc.tabId, loc.childTabId);
     else removeTab(loc.groupId, loc.tabId);
+    return;
+  }
+  // 窗口内命中内部布局（带 outerTabId）：只摘内层标签/子项，不关整个浮窗/窗口（票 28）。
+  // 多根寻址后 removeTab / removeChildFromCompound 对浮窗/原生窗口组生效。
+  if (loc.outerTabId && loc.innerGroupId) {
+    if (loc.childTabId) removeChildFromCompound(loc.innerGroupId, loc.tabId, loc.childTabId);
+    else removeTab(loc.innerGroupId, loc.tabId);
     return;
   }
   if (loc.where === "floating") {
@@ -1740,6 +1969,12 @@ function isSplitInTree(root: LayoutNode, id: string): boolean {
   return found;
 }
 
+/** 跨全部根：是否存在该 id 的 split（含内部布局的根 split）。 */
+function isSplitAnyRoot(id: string): boolean {
+  for (const root of allLayoutRoots()) if (isSplitInTree(root, id)) return true;
+  return false;
+}
+
 /** 节点（group 或 split，含标签内部布局）是否包含某个 id */
 function nodeContainsId(n: LayoutNode, id: string): boolean {
   if (n.id === id) return true;
@@ -1758,6 +1993,15 @@ function findOwnerTabOfNode(root: LayoutNode, nodeId: string): { groupId: string
   }
   for (const t of root.tabs) {
     if (t.layout && nodeContainsId(t.layout, nodeId)) return { groupId: root.id, tabId: t.id };
+  }
+  return null;
+}
+
+/** 跨全部根：找某个内部布局节点所属的标签（浮窗/原生窗口里的内部布局也能找到）。 */
+function findOwnerTabOfNodeAnyRoot(nodeId: string): { groupId: string; tabId: string } | null {
+  for (const root of allLayoutRoots()) {
+    const f = findOwnerTabOfNode(root, nodeId);
+    if (f) return f;
   }
   return null;
 }
@@ -1823,14 +2067,15 @@ function computeCollapsePath(groupId: string): string[] {
   /** 链上走过的最外层 split（不含根 split —— 折根会把整棵树收掉） */
   let lastSplit: string | null = null;
   for (;;) {
-    const p = findParentSplit(tree, cur);
+    const p = findParentSplitAnyRoot(cur);
     if (!p) {
-      // 没有父 split 有两种情况：
+      // 没有父 split 有三种情况：
       //  · 外层树的根组 —— 无处可让，就地折叠
       //  · 某个标签 `layout` 的**根**（layout 可以就是一个 group）—— 语义上等于
       //    「父 split 属于标签内部布局」，继续上移到宿主组，否则折叠后内容区
       //    只剩一条标签条 + 一片空白（与底边栏 split 根的情形同病）。
-      const owner = findOwnerTabOfNode(tree, cur);
+      //  · 浮窗/原生窗口组（它本身就是一棵根）—— 同走 owner 链（浮窗组没有父 split → break）。
+      const owner = findOwnerTabOfNodeAnyRoot(cur);
       if (owner && owner.groupId !== cur) {
         cur = owner.groupId;
         path.push(cur);
@@ -1851,7 +2096,7 @@ function computeCollapsePath(groupId: string): string[] {
       && (c.visibility || "expanded") === "expanded"
       && p.split.sizes[i] > 0);
     if (otherVisible) break;
-    const owner = findOwnerTabOfNode(tree, p.split.id);
+    const owner = findOwnerTabOfNodeAnyRoot(p.split.id);
     if (owner) {
       if (owner.groupId === cur) break; // 异常数据防护：自指
       cur = owner.groupId;
@@ -1861,7 +2106,7 @@ function computeCollapsePath(groupId: string): string[] {
       continue;
     }
     // 走进上层 split。根 split 不算折叠目标（折它 = 整棵树收起）
-    if (findParentSplit(tree, p.split.id)) lastSplit = p.split.id;
+    if (findParentSplitAnyRoot(p.split.id)) lastSplit = p.split.id;
     cur = p.split.id;
   }
   const target = topColumn ?? lastSplit;
@@ -1871,12 +2116,12 @@ function computeCollapsePath(groupId: string): string[] {
 
 /** 确保 group 在父 split 中可见（当前 size<=0 时分配默认比例） */
 function setVisibility(groupId: string, v: Visibility) {
-  tree = mapGroup(tree, groupId, (g) => ({ ...g, visibility: v === "expanded" ? undefined : v }));
+  mapGroupAcrossRoots(groupId, (g) => ({ ...g, visibility: v === "expanded" ? undefined : v }));
 }
 
 /** 通用节点可见性（group 或 split 都支持）— split 级隐藏用于"整列"开关 */
 function setNodeVisibility(nodeId: string, v: Visibility) {
-  tree = mapTree(tree, (n) =>
+  mapTreeAcrossRoots((n) =>
     n.id === nodeId ? { ...n, visibility: v === "expanded" ? undefined : v } : n
   );
 }
@@ -1897,7 +2142,7 @@ function adjacentSiblingIndex(sizes: number[], idx: number): number {
 }
 
 function redistributeSizes(groupId: string, toZero: boolean) {
-  const parent = findParentSplit(tree, groupId);
+  const parent = findParentSplitAnyRoot(groupId);
   if (!parent || parent.split.children.length <= 1) return;
   const sizes = [...parent.split.sizes];
   if (toZero) {
@@ -1920,7 +2165,7 @@ function redistributeSizes(groupId: string, toZero: boolean) {
   // 统一归一化，保证「任何操作后 sizes 和都是 100」这条不变量。
   const total = sizes.reduce((a, b) => a + b, 0);
   const normalized = total > 0 ? sizes.map((v) => (v / total) * 100) : sizes;
-  tree = mapTree(tree, (node) => node.type === "split" && node.id === parent.split.id ? { ...node, sizes: [...normalized] } : node);
+  mapTreeAcrossRoots((node) => node.type === "split" && node.id === parent.split.id ? { ...node, sizes: [...normalized] } : node);
 }
 
 /**
@@ -1934,7 +2179,7 @@ function redistributeSizes(groupId: string, toZero: boolean) {
 function ensurePositiveSizesAlongPath(nodeId: string) {
   let cursor: string = nodeId;
   for (;;) {
-    const p = findParentSplit(tree, cursor);
+    const p = findParentSplitAnyRoot(cursor);
     if (!p) break;
     if (p.split.sizes[p.index] <= 0 && p.split.children.length > 1) {
       const sizes = [...p.split.sizes];
@@ -1947,7 +2192,7 @@ function ensurePositiveSizesAlongPath(nodeId: string) {
         sizes[p.index] = give;
         const total = sizes.reduce((a, b) => a + b, 0);
         const normalized = total > 0 ? sizes.map((v) => (v / total) * 100) : sizes;
-        tree = mapTree(tree, (node) =>
+        mapTreeAcrossRoots((node) =>
           node.type === "split" && node.id === p.split.id ? { ...node, sizes: [...normalized] } : node);
       }
     }
@@ -1970,7 +2215,7 @@ function ensurePositiveSizesAlongPath(nodeId: string) {
 function expandCollapsedAncestors(groupId: string) {
   let cursor: string = groupId;
   for (;;) {
-    const p = findParentSplit(tree, cursor);
+    const p = findParentSplitAnyRoot(cursor);
     if (!p) break;
     const vis = p.split.visibility || "expanded";
     if (vis === "collapsed" || vis === "hidden") {
@@ -2013,27 +2258,24 @@ export function addTab(groupId: string, tab: TabInstance) {
   // 注意「按面板找」的接口（activatePanel / togglePanelInTree / isPanelOpenInTree）
   // 只认**第一个**命中 —— 多开时那是预期语义（「打开这个面板」= 激活已有的实例）；
   // 要操作某个具体实例，用按 tabId 的接口（setActiveTab / removeTab）。
-  setTree(
-    mapGroup(tree, groupId, (g) => {
-      if (g.tabs.some((t) => t.id === tab.id)) return g; // 同 id 才是重复，忽略
-      return { ...g, tabs: [...g.tabs, tab], activeTabId: tab.id };
-    })
-  );
+  mapGroupAcrossRoots(groupId, (g) => {
+    if (g.tabs.some((t) => t.id === tab.id)) return g; // 同 id 才是重复，忽略
+    return { ...g, tabs: [...g.tabs, tab], activeTabId: tab.id };
+  });
 }
 
 export function removeTab(groupId: string, tabId: string) {
   if (blockIfEmptiesInnerLayout(isLastInnerTab(groupId, tabId))) return;
-  setTree(
-    mapGroup(tree, groupId, (g) => {
-      const next = g.tabs.filter((t) => t.id !== tabId);
-      const active = g.activeTabId === tabId
-        ? (next[next.length - 1]?.id ?? null)
-        : g.activeTabId;
-      return { ...g, tabs: next, activeTabId: active };
-    })
-  );
+  mapGroupAcrossRoots(groupId, (g) => {
+    const next = g.tabs.filter((t) => t.id !== tabId);
+    const active = g.activeTabId === tabId
+      ? (next[next.length - 1]?.id ?? null)
+      : g.activeTabId;
+    return { ...g, tabs: next, activeTabId: active };
+  });
   // Auto-hide group if last tab was removed (except editor-area)
-  if (groupId !== G.editorArea) {
+  // ⚠️ 浮窗/原生窗口组（WindowTabGroup）没有 visibility 字段 —— 不要 hideGroup（票 28 验收）。
+  if (groupId !== G.editorArea && rootKindOfId(groupId) === "tree") {
     const g = findGroup(tree, groupId);
     if (g && g.tabs.length === 0) {
       hideGroup(groupId);
@@ -2043,23 +2285,17 @@ export function removeTab(groupId: string, tabId: string) {
 
 export function setActiveTab(groupId: string, tabId: string) {
   // 内部组切换活动标签时，所属外层标签的 title/icon 跟着更新（外层组是 no-op）。
-  setTree(withSyncedOwnerTitle(
-    mapGroup(tree, groupId, (g) => ({ ...g, activeTabId: tabId })),
-    groupId,
-  ));
+  changeGroupAcrossRoots(groupId, (g) => ({ ...g, activeTabId: tabId }));
 }
 
 /** 复合组内切换活跃子 tab */
 export function setActiveChild(groupId: string, tabId: string, childId: string) {
-  setTree(withSyncedOwnerTitle(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) =>
-        t.id === tabId ? { ...t, activeChildId: childId } : t
-      ),
-    })),
-    groupId,
-  ));
+  changeGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) =>
+      t.id === tabId ? { ...t, activeChildId: childId } : t
+    ),
+  }));
 }
 
 /**
@@ -2071,46 +2307,40 @@ export function setActiveChild(groupId: string, tabId: string, childId: string) 
  * 反而多出一个重复标签。整组拆出走 `dissolveCompoundGroup`，不在此保留。
  */
 export function removeChildFromCompound(groupId: string, parentTabId: string, childId: string) {
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => {
-        if (t.id !== parentTabId || !t.children) return t;
-        // setTree 不可变更新：在浅拷贝上摘子项/解散，原节点不动
-        const next = { ...t };
-        return removeChildFromCompoundTab(next, childId) ? next : t;
-      }),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== parentTabId || !t.children) return t;
+      // 浅拷贝上摘子项/解散，原节点不动（不可变更新）
+      const next = { ...t };
+      return removeChildFromCompoundTab(next, childId) ? next : t;
+    }),
+  }));
 }
 
 /** 调整 tab 在组内的顺序 */
 export function moveTab(groupId: string, tabId: string, beforeTabId: string | null) {
-  setTree(
-    mapGroup(tree, groupId, (g) => {
-      const tab = g.tabs.find((t) => t.id === tabId);
-      if (!tab) return g;
-      const others = g.tabs.filter((t) => t.id !== tabId);
-      if (beforeTabId === null) {
-        return { ...g, tabs: [...others, tab] };
-      }
-      const idx = others.findIndex((t) => t.id === beforeTabId);
-      if (idx === -1) return g;
-      const next = [...others];
-      next.splice(idx, 0, tab);
-      return { ...g, tabs: next };
-    })
-  );
+  mapGroupAcrossRoots(groupId, (g) => {
+    const tab = g.tabs.find((t) => t.id === tabId);
+    if (!tab) return g;
+    const others = g.tabs.filter((t) => t.id !== tabId);
+    if (beforeTabId === null) {
+      return { ...g, tabs: [...others, tab] };
+    }
+    const idx = others.findIndex((t) => t.id === beforeTabId);
+    if (idx === -1) return g;
+    const next = [...others];
+    next.splice(idx, 0, tab);
+    return { ...g, tabs: next };
+  });
 }
 
 /** 切换 tab 图标 */
 export function setTabIcon(groupId: string, tabId: string, icon: IconSpec) {
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => (t.id === tabId ? { ...t, icon } : t)),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => (t.id === tabId ? { ...t, icon } : t)),
+  }));
 }
 
 /**
@@ -2124,11 +2354,11 @@ export function setTabIcon(groupId: string, tabId: string, icon: IconSpec) {
  * 用的固定变体，不属于用户日常要切的形态。
  */
 export function setGroupTabStyle(groupId: string, style: "activity" | "activity-right" | undefined) {
-  setTree(mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
     const { tabStyle: _drop, ...rest } = g;
     void _drop;
     return style ? { ...rest, tabStyle: style } : rest;
-  }));
+  });
 }
 
 /**
@@ -2167,7 +2397,7 @@ export function isRightmostColumn(root: LayoutNode, groupId: string): boolean {
  * 其它 = 固定跟随某个内层标签。
  */
 export function setTabTitleSource(groupId: string, tabId: string, source: string | undefined) {
-  setTree(mapGroup(tree, groupId, (g) => ({
+  mapGroupAcrossRoots(groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((t) => {
       if (t.id !== tabId) return t;
@@ -2179,7 +2409,7 @@ export function setTabTitleSource(groupId: string, tabId: string, source: string
       const m = mirrorInnerMeta(next);
       return { ...next, title: m.title, icon: m.icon };
     }),
-  })));
+  }));
 }
 
 /**
@@ -2221,7 +2451,7 @@ export function listTitleSourceCandidates(tab: TabInstance): {
  * 复合标签回到第一个子面板的图标）。
  */
 export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpec | undefined) {
-  setTree(mapGroup(tree, groupId, (g) => ({
+  mapGroupAcrossRoots(groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((t) => {
       if (t.id !== tabId) return t;
@@ -2241,25 +2471,25 @@ export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpe
       const mirrored = t.layout && !t.children?.length ? mirrorInnerMeta({ ...t, iconOverride: undefined }) : null;
       return mirrored ? { ...next, icon: mirrored.icon } : next;
     }),
-  })));
+  }));
 }
 
 /** 切换「折叠条悬停自动展开」。false 时把字段删掉（与从未设过等价）。 */
 export function setGroupHoverExpand(groupId: string, on: boolean) {
-  setTree(mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
     const { hoverExpand: _drop, ...rest } = g;
     void _drop;
     return on ? { ...rest, hoverExpand: true } : rest;
-  }));
+  });
 }
 
 /** 切换「面板更新时自动展开」。false 时把字段删掉（与从未设过等价）。 */
 export function setGroupAutoExpandOnUpdate(groupId: string, on: boolean) {
-  setTree(mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
     const { autoExpandOnUpdate: _drop, ...rest } = g;
     void _drop;
     return on ? { ...rest, autoExpandOnUpdate: true } : rest;
-  }));
+  });
 }
 
 /** 自动收回的延时（用户要求 5 秒）。 */
@@ -2305,7 +2535,7 @@ function scheduleAutoCollapse(groupId: string) {
     }
     pendingAutoCollapse.delete(groupId);
     // 收回：只收「仍然展开着」的组 —— 期间用户自己收起/改布局就不重复动
-    const g = findGroup(tree, groupId);
+    const g = findGroupAnyRoot(groupId);
     if (g && (g.visibility || "expanded") === "expanded") {
       setGroupCollapsed(groupId);
     }
@@ -2318,7 +2548,7 @@ function scheduleAutoCollapse(groupId: string) {
  */
 export function resumePendingAutoCollapse() {
   for (const groupId of [...pendingAutoCollapse]) {
-    const g = findGroup(tree, groupId);
+    const g = findGroupAnyRoot(groupId);
     if (!g || (g.visibility || "expanded") !== "expanded") {
       pendingAutoCollapse.delete(groupId);
       continue;
@@ -2390,24 +2620,23 @@ export function handlePanelDataUpdate(panelId: string): boolean {
 
 /** 强制把组收成折叠态（含包装列连带，规则与 toggleGroupCollapse 一致）。 */
 export function setGroupCollapsed(groupId: string) {
-  const group = findGroup(tree, groupId);
+  const group = findGroupAnyRoot(groupId);
   if (!group) return;
   applyVisibility(groupId, "collapsed");
   const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
-  const wrapper = isActivityStyle ? findCollapsibleWrapper(tree, groupId) : null;
+  const wrapper = isActivityStyle ? findCollapsibleWrapperAnyRoot(groupId) : null;
   if (wrapper) {
     setNodeVisibility(wrapper, "collapsed");
-    windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
   }
 }
 
 /** 切换「单标签也显示标签栏」。false 时把字段删掉（与从未设过等价）。 */
 export function setGroupAlwaysShowTabBar(groupId: string, on: boolean) {
-  setTree(mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
     const { alwaysShowTabBar: _drop, ...rest } = g;
     void _drop;
     return on ? { ...rest, alwaysShowTabBar: true } : rest;
-  }));
+  });
 }
 
 /**
@@ -2418,31 +2647,42 @@ export function setGroupAlwaysShowTabBar(groupId: string, on: boolean) {
  * 用户看到一个横条，菜单却提示「改为横排」（实测）。
  */
 export function isGroupBarVertical(groupId: string): boolean {
-  const style = findGroup(tree, groupId)?.tabStyle;
+  const style = findGroupAnyRoot(groupId)?.tabStyle;
   return style === "activity" || style === "activity-right";
+}
+
+/** 跨全部根找可折叠的包装列（先定位所属根，再只算那棵根 —— 包装列按根语义算）。 */
+function findCollapsibleWrapperAnyRoot(groupId: string): string | null {
+  const kind = rootKindOfId(groupId);
+  if (!kind) return null;
+  if (kind === "tree") return findCollapsibleWrapper(tree, groupId);
+  if (kind === "floating") {
+    const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
+    return fp ? findCollapsibleWrapper(fp.group as LayoutNode, groupId) : null;
+  }
+  const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
+  return tw ? findCollapsibleWrapper(tw.group as LayoutNode, groupId) : null;
 }
 
 /** 调整复合子 tab 在父 tab 内的顺序 */
 export function moveChild(groupId: string, parentTabId: string, childId: string, beforeChildId: string | null) {
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => {
-        if (t.id !== parentTabId || !t.children) return t;
-        const child = t.children.find((c) => c.id === childId);
-        if (!child) return t;
-        const others = t.children.filter((c) => c.id !== childId);
-        if (beforeChildId === null) {
-          return { ...t, children: [...others, child] };
-        }
-        const idx = others.findIndex((c) => c.id === beforeChildId);
-        if (idx === -1) return t;
-        const next = [...others];
-        next.splice(idx, 0, child);
-        return { ...t, children: next };
-      }),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== parentTabId || !t.children) return t;
+      const child = t.children.find((c) => c.id === childId);
+      if (!child) return t;
+      const others = t.children.filter((c) => c.id !== childId);
+      if (beforeChildId === null) {
+        return { ...t, children: [...others, child] };
+      }
+      const idx = others.findIndex((c) => c.id === beforeChildId);
+      if (idx === -1) return t;
+      const next = [...others];
+      next.splice(idx, 0, child);
+      return { ...t, children: next };
+    }),
+  }));
 }
 
 /** 从复合 tab 中拖一个子 tab 到同组另一个 tab 的 children 中（或图标上）
@@ -2451,10 +2691,9 @@ export function moveChild(groupId: string, parentTabId: string, childId: string,
  *  `children` 加到带 `layout` 的标签上，破坏「children 与 layout 不并存」不变量，
  *  重启反序列化时 layout 被丢弃。守卫必须在移除源之前完成。 */
 export function moveChildBetweenTabs(groupId: string, sourceParentId: string, childId: string, targetTabId: string) {
-  const targetTab = findGroup(tree, groupId)?.tabs.find((t) => t.id === targetTabId);
+  const targetTab = findGroupAnyRoot(groupId)?.tabs.find((t) => t.id === targetTabId);
   if (targetTab?.layout) return;
-  setTree(
-    mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
       // 在 map 外部先找到要移动的 child，避免闭包作用域问题
       const sourceParent = g.tabs.find((t) => t.id === sourceParentId);
       const removed = sourceParent?.children?.find((c) => c.id === childId);
@@ -2495,8 +2734,7 @@ export function moveChildBetweenTabs(groupId: string, sourceParentId: string, ch
           return t;
         }),
       };
-    })
-  );
+    });
 }
 
 /** 将 source 标签合并为 target 标签的复合子组
@@ -2507,13 +2745,14 @@ export function moveChildBetweenTabs(groupId: string, sourceParentId: string, ch
  *  守卫必须在**移除来源之前**完成 —— 早先先 `mapGroup` 摘掉来源、再回头合并，
  *  拒绝路径下源已被摘掉，树被破坏。 */
 export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId: string, sourceTabId: string) {
-  const targetTab = findGroup(tree, groupId)?.tabs.find((t) => t.id === targetTabId);
-  const sourceTab = findGroup(tree, sourceGroupId)?.tabs.find((t) => t.id === sourceTabId);
+  const targetTab = findGroupAnyRoot(groupId)?.tabs.find((t) => t.id === targetTabId);
+  const sourceTab = findGroupAnyRoot(sourceGroupId)?.tabs.find((t) => t.id === sourceTabId);
   if (targetTab?.layout || sourceTab?.layout) return;
   if (!sourceTab) return;
+  if (!targetTab) return;
 
-  // 从源组取出
-  const afterRemove = mapGroup(tree, sourceGroupId, (g) => {
+  // 从源组取出（source 与 target 可能属于不同的根 —— 票 27：各自按所属根写回）
+  mapGroupAcrossRoots(sourceGroupId, (g) => {
     const next = g.tabs.filter((t) => t.id !== sourceTabId);
     const active = g.activeTabId === sourceTabId
       ? (next[next.length - 1]?.id ?? null)
@@ -2521,44 +2760,41 @@ export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId
     return { ...g, tabs: next, activeTabId: active };
   });
 
-  // 合并到目标 tab 的 children
-  setTree(
-    mapGroup(afterRemove, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => {
-        if (t.id !== targetTabId) return t;
-        const existing = t.children ?? (t.panelId ? [{ id: t.id, panelId: t.panelId, title: t.title, icon: t.icon }] : []);
-        // 若 source 已是复合组 → 展开所有子 tab；否则创建单个 child
-        const incoming: TabInstance[] = sourceTab.children?.length
-          ? sourceTab.children.map((c) => ({
-              id: `child-${c.panelId}-${crypto.randomUUID().slice(0, 8)}`,
-              panelId: c.panelId,
-              title: c.title,
-              icon: c.icon,
-            }))
-          : [{
-              id: `child-${sourceTab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
-              panelId: sourceTab.panelId,
-              title: sourceTab.title,
-              icon: sourceTab.icon,
-            }];
-        const wasSingle = !t.children; // 首次合并 → 生成组图标
-        return {
-          ...t,
-          panelId: "",
-          icon: wasSingle ? "compoundGroup" : t.icon,
-          children: [...existing, ...incoming],
-          activeChildId: t.activeChildId ?? existing[0]?.id ?? incoming[0]?.id,
-        };
-      }),
-    }))
-  );
+  // 合并到目标 tab 的 children（重新查所属根；若同根也不受影响）
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== targetTabId) return t;
+      const existing = t.children ?? (t.panelId ? [{ id: t.id, panelId: t.panelId, title: t.title, icon: t.icon }] : []);
+      // 若 source 已是复合组 → 展开所有子 tab；否则创建单个 child
+      const incoming: TabInstance[] = sourceTab.children?.length
+        ? sourceTab.children.map((c) => ({
+            id: `child-${c.panelId}-${crypto.randomUUID().slice(0, 8)}`,
+            panelId: c.panelId,
+            title: c.title,
+            icon: c.icon,
+          }))
+        : [{
+            id: `child-${sourceTab.panelId}-${crypto.randomUUID().slice(0, 8)}`,
+            panelId: sourceTab.panelId,
+            title: sourceTab.title,
+            icon: sourceTab.icon,
+          }];
+      const wasSingle = !t.children; // 首次合并 → 生成组图标
+      return {
+        ...t,
+        panelId: "",
+        icon: wasSingle ? "compoundGroup" : t.icon,
+        children: [...existing, ...incoming],
+        activeChildId: t.activeChildId ?? existing[0]?.id ?? incoming[0]?.id,
+      };
+    }),
+  }));
 }
 
 /** 解散复合组：把复合 tab 的子面板拆成同组的独立 tab（右键「解散分组」） */
 export function dissolveCompoundGroup(groupId: string, tabId: string) {
-  setTree(
-    mapGroup(tree, groupId, (g) => {
+  mapGroupAcrossRoots(groupId, (g) => {
       const idx = g.tabs.findIndex((t) => t.id === tabId);
       if (idx === -1) return g;
       const comp = g.tabs[idx];
@@ -2581,8 +2817,7 @@ export function dissolveCompoundGroup(groupId: string, tabId: string) {
         tabs,
         activeTabId: g.activeTabId === tabId ? newActiveId : g.activeTabId,
       };
-    })
-  );
+  });
 }
 
 // ── Tab 自带布局：创建 / 解散 / 最后一组保护 ──
@@ -2608,7 +2843,8 @@ function findTabHits(tabId: string): TabHit[] {
     }
     for (const c of node.children) visit(c, ownerTabId);
   };
-  visit(tree, null);
+  // 票 27：跨全部根搜索 —— 浮窗/原生窗口里的组与内部布局也要能按 tabId 找到。
+  for (const root of allLayoutRoots()) visit(root, null);
   return hits;
 }
 
@@ -2616,6 +2852,7 @@ function findTabHits(tabId: string): TabHit[] {
 function isInnerGroupId(groupId: string): boolean {
   let inLayout = false;
   const visit = (node: LayoutNode, inside: boolean) => {
+    if (inLayout) return;
     if (node.type === "group") {
       if (node.id === groupId && inside) inLayout = true;
       for (const t of node.tabs) if (t.layout) visit(t.layout, true);
@@ -2623,7 +2860,7 @@ function isInnerGroupId(groupId: string): boolean {
     }
     for (const c of node.children) visit(c, inside);
   };
-  visit(tree, false);
+  for (const root of allLayoutRoots()) visit(root, false);
   return inLayout;
 }
 
@@ -2677,7 +2914,7 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
 
 export function findOuterTabRef(groupId: string, tabId: string): TabInstance | null {
   if (isInnerGroupId(groupId)) return null;
-  return findGroup(tree, groupId)?.tabs.find((t) => t.id === tabId) ?? null;
+  return findGroupAnyRoot(groupId)?.tabs.find((t) => t.id === tabId) ?? null;
 }
 
 /**
@@ -2764,12 +3001,10 @@ export function createTabLayout(groupId: string, tabId: string, panelId: string)
     ],
     sizes: [50, 50],
   };
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => (t.id === originalId ? { ...t, layout } : t)),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => (t.id === originalId ? { ...t, layout } : t)),
+  }));
   return true;
 }
 
@@ -2814,12 +3049,10 @@ export function createEmptyTabLayout(
     children: prepend ? [emptyGroup, originalGroup] : [originalGroup, emptyGroup],
     sizes: [50, 50],
   };
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => (t.id === original.id ? { ...t, layout } : t)),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => (t.id === original.id ? { ...t, layout } : t)),
+  }));
   return true;
 }
 
@@ -2859,20 +3092,18 @@ export function dissolveTabLayout(groupId: string, tabId: string): boolean {
   const ref = findOuterTabRef(groupId, tabId);
   if (!ref || !ref.layout) return false;
   const active = guessActiveInnerTab(ref.layout);
-  setTree(
-    mapGroup(tree, groupId, (g) => ({
-      ...g,
-      tabs: g.tabs.map((t) => {
-        if (t.id !== tabId) return t;
-        const { layout: _layout, ...rest } = t;
-        void _layout;
-        if (!active) return rest;
-        // 与镜像共用 panelMetaOf：registry 优先、回退标签自身
-        const m = panelMetaOf(active);
-        return { ...rest, panelId: m.panelId, title: m.title, ...(m.icon ? { icon: m.icon } : {}) };
-      }),
-    }))
-  );
+  mapGroupAcrossRoots(groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      const { layout: _layout, ...rest } = t;
+      void _layout;
+      if (!active) return rest;
+      // 与镜像共用 panelMetaOf：registry 优先、回退标签自身
+      const m = panelMetaOf(active);
+      return { ...rest, panelId: m.panelId, title: m.title, ...(m.icon ? { icon: m.icon } : {}) };
+    }),
+  }));
   return true;
 }
 
@@ -2925,10 +3156,10 @@ export function addTabFloat(
     zIndex: Math.max(10, ...floats.map((f) => f.zIndex)) + 1,
     ...(chrome ? { chrome } : {}),
   });
-  setTree(mapGroup(tree, groupId, (g) => ({
+  mapGroupAcrossRoots(groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((tb) => (tb.id === tabId ? { ...tb, floats } : tb)),
-  })));
+  }));
   return id;
 }
 
@@ -2938,7 +3169,7 @@ export function updateTabFloat(
   patch: Partial<Pick<TabFloatingWindow, "x" | "y" | "width" | "height" | "chrome" | "minimized" | "zIndex" | "edge" | "pinned">>,
 ): boolean {
   let found = false;
-  setTree(mapGroup(tree, groupId, (g) => ({
+  mapGroupAcrossRoots(groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((tab) => {
       if (tab.id !== tabId || !tab.floats?.some((f) => f.id === floatId)) return tab;
@@ -2957,14 +3188,14 @@ export function updateTabFloat(
         }),
       };
     }),
-  })));
+  }));
   return found;
 }
 
 /** 删除内部浮窗。 */
 export function removeTabFloat(groupId: string, tabId: string, floatId: string): boolean {
   let found = false;
-  setTree(mapGroup(tree, groupId, (g) => ({
+  mapGroupAcrossRoots(groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((tab) => {
       if (tab.id !== tabId || !tab.floats?.some((f) => f.id === floatId)) return tab;
@@ -2976,7 +3207,7 @@ export function removeTabFloat(groupId: string, tabId: string, floatId: string):
       void _drop;
       return floats.length ? { ...rest, floats } : rest;
     }),
-  })));
+  }));
   return found;
 }
 
@@ -3137,18 +3368,16 @@ export function splitGroup(groupId: string, hint: "left" | "right" | "top" | "bo
     activeTabId: newTab.id,
   };
 
-  setTree(
-    mapGroup(tree, groupId, (g) => {
-      const split: SplitNode = {
-        type: "split",
-        id: `split-${crypto.randomUUID()}`,
-        direction,
-        children: prepend ? [newGroup, g] : [g, newGroup],
-        sizes: [50, 50],
-      };
-      return split;
-    })
-  );
+  mapGroupAcrossRoots(groupId, (g) => {
+    const split: SplitNode = {
+      type: "split",
+      id: `split-${crypto.randomUUID()}`,
+      direction,
+      children: prepend ? [newGroup, g] : [g, newGroup],
+      sizes: [50, 50],
+    };
+    return split;
+  });
 }
 
 /** 空分割 — 将 TabGroup 一分为二，新侧为空白 TabGroup */
@@ -3162,18 +3391,16 @@ export function splitGroupEmpty(groupId: string, hint: "left" | "right" | "top" 
     activeTabId: null,
   };
 
-  setTree(
-    mapGroup(tree, groupId, (g) => {
-      const split: SplitNode = {
-        type: "split",
-        id: `split-${crypto.randomUUID()}`,
-        direction,
-        children: prepend ? [newGroup, g] : [g, newGroup],
-        sizes: [50, 50],
-      };
-      return split;
-    })
-  );
+  mapGroupAcrossRoots(groupId, (g) => {
+    const split: SplitNode = {
+      type: "split",
+      id: `split-${crypto.randomUUID()}`,
+      direction,
+      children: prepend ? [newGroup, g] : [g, newGroup],
+      sizes: [50, 50],
+    };
+    return split;
+  });
 }
 
 /** 移除一个 TabGroup，将其父 SplitNode 合并（如果只剩一个子节点）。
@@ -3187,7 +3414,24 @@ export function closeGroup(groupId: string) {
     return;
   }
   if (blockIfEmptiesInnerLayout(isLastNonEmptyInnerGroup(groupId))) return;
-  setTree(removeAndMerge(tree, groupId));
+  // 票 27：按所属根写（浮窗/原生窗口里的内部组也能被关闭）
+  const kind = rootKindOfId(groupId);
+  if (!kind) return;
+  if (kind === "tree") {
+    setTree(removeAndMerge(tree, groupId));
+    return;
+  }
+  if (kind === "floating") {
+    const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
+    if (!fp) return;
+    fp.group = removeAndMerge(fp.group as LayoutNode, groupId) as WindowTabGroup;
+    notifyFloatingChange();
+    return;
+  }
+  const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
+  if (!tw) return;
+  tw.group = removeAndMerge(tw.group as LayoutNode, groupId) as WindowTabGroup;
+  notifyTauriWindowsChange();
 }
 
 function removeAndMerge(root: LayoutNode, targetId: string): LayoutNode {
@@ -3227,14 +3471,12 @@ function removeAndMerge(root: LayoutNode, targetId: string): LayoutNode {
 // ── 调整分割比例 ──
 
 export function updateSizes(splitId: string, sizes: number[]) {
-  setTree(
-    mapTree(tree, (node) => {
-      if (node.type === "split" && node.id === splitId) {
-        return { ...node, sizes };
-      }
-      return node;
-    })
-  );
+  mapTreeAcrossRoots((node) => {
+    if (node.type === "split" && node.id === splitId) {
+      return { ...node, sizes };
+    }
+    return node;
+  });
 }
 
 // ── 面板显隐（三态统一） ──
@@ -3272,7 +3514,7 @@ export function findCollapsibleWrapper(root: LayoutNode, groupId: string): strin
  *  内部切割的包装层存在时连带收缩整列(见 findCollapsibleWrapper)——否则
  *  「收缩」只压窄 activity 自己, 包装列在上层仍占宽度, 空间收不回来(用户实测)。 */
 export function toggleGroupCollapse(groupId: string) {
-  const group = findGroup(tree, groupId);
+  const group = findGroupAnyRoot(groupId);
   if (!group) return;
   // 用户手动折叠/展开 → 取消「更新时自动展开」待执行的收回，尊重用户操作
   cancelAutoCollapse(groupId);
@@ -3288,7 +3530,7 @@ export function toggleGroupCollapse(groupId: string) {
      */
     const path = computeCollapsePath(groupId);
     const target = path[path.length - 1];
-    const targetIsGroup = !!findGroup(tree, target);
+    const targetIsGroup = !!findGroupAnyRoot(target);
 
     if (path.length > 1 && targetIsGroup) {
       // 宿主组：中间组恢复展开，只折叠宿主（之后展开宿主即恢复完整内容）
@@ -3316,15 +3558,18 @@ export function toggleGroupCollapse(groupId: string) {
  * 之前 group / split 各写一套判定，四个分支在 toggle 里重复展开。
  */
 function visibilityOf(nodeId: string): Visibility | null {
-  const g = findGroup(tree, nodeId);
+  const g = findGroupAnyRoot(nodeId);
   if (g) return g.visibility || "expanded";
   let found: Visibility | null = null;
-  mapTree(tree, (n) => {
-    if (found !== null) return n;
-    // split 的 visibility 挂在节点本身（整列隐藏）
-    if (n.type === "split" && n.id === nodeId) found = n.visibility || "expanded";
-    return n;
-  });
+  for (const root of allLayoutRoots()) {
+    if (found !== null) break;
+    mapTree(root, (n) => {
+      if (found !== null) return n;
+      // split 的 visibility 挂在节点本身（整列隐藏）
+      if (n.type === "split" && n.id === nodeId) found = n.visibility || "expanded";
+      return n;
+    });
+  }
   return found;
 }
 
@@ -3335,9 +3580,9 @@ function visibilityOf(nodeId: string): Visibility | null {
  * 空间、何时发出树变更）完全一致。早先这里是 group / split 的两份 if-else。
  */
 function applyVisibility(nodeId: string, v: Visibility) {
-  const isGroup = !!findGroup(tree, nodeId);
+  const isGroup = !!findGroupAnyRoot(nodeId);
   // 节点可以是内部布局的根 split —— 它没有父 split，但仍是合法目标（mapTree 能改到它）
-  if (!isGroup && !findParentSplit(tree, nodeId) && !isSplitInTree(tree, nodeId)) return; // 节点不存在
+  if (!isGroup && !findParentSplitAnyRoot(nodeId) && !isSplitAnyRoot(nodeId)) return; // 节点不存在
   const prev = visibilityOf(nodeId) ?? "expanded";
 
   if (isGroup) setVisibility(nodeId, v);
@@ -3348,9 +3593,17 @@ function applyVisibility(nodeId: string, v: Visibility) {
   else if (prev !== "hidden" && v === "hidden") redistributeSizes(nodeId, true);
 
   // 活动栏组折叠 ⇒ 包装列也必须折叠，否则只剩图标条 + 空白（含「显示左栏」后又展开列的情况）
-  tree = normalizeActivityWrappers(tree);
-
-  windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  // 按根各自对账：主树走 setTree；浮窗/原生窗口组就地替换并各自通知。
+  const nextTree = normalizeActivityWrappers(tree);
+  if (nextTree !== tree) setTree(nextTree);
+  for (const fp of floatingPanels) {
+    const next = normalizeActivityWrappers(fp.group as LayoutNode);
+    if (next !== (fp.group as LayoutNode)) { fp.group = next as WindowTabGroup; notifyFloatingChange(); }
+  }
+  for (const tw of tauriWindows) {
+    const next = normalizeActivityWrappers(tw.group as LayoutNode);
+    if (next !== (tw.group as LayoutNode)) { tw.group = next as WindowTabGroup; notifyTauriWindowsChange(); }
+  }
 }
 
 /**
