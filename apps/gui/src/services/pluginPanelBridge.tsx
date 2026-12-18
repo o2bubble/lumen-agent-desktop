@@ -8,9 +8,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { rerenderPanel, unregisterPanel, getAllPanels } from "../stores/panelRegistry";
 import { removePanelsFromTree } from "../stores/pluginLayout";
-import { getTree, setTree, getFloatingPanels, removeFloatingPanel } from "../stores/layoutStore";
+import { getTree, setTree, getFloatingPanels, removeFloatingPanel, getTauriWindows, removeTauriWindow } from "../stores/layoutStore";
 import { pluginPanelId, getGuiPlatform, getActiveManifests, type GuiPlatform, type PluginManifest, type PluginPanel } from "./pluginRegistry";
-import type { FloatingChrome } from "../types/layout";
+import type { FloatingChrome, LayoutNode } from "../types/layout";
 import { resolveManifestIcon } from "../utils/icons";
 import { usePluginProcesses } from "./pluginProcessBridge";
 import type { PanelView } from "../stores/panelRegistry";
@@ -1229,13 +1229,17 @@ export function unregisterPluginPanels(pluginName: string): void {
   for (const id of panelIds) unregisterPanel(id);
 
   setTree(removePanelsFromTree(getTree(), panelIds));
+  // 浮窗/原生窗口用**纯函数递归判定**（removePanelsFromTree 会递归进 tab.layout）——
+  // 早先只查浮窗顶层 tab 的 panelId/children，内层布局里的插件面板命中不了；原生窗口
+  // 根本没查（Batch 13 / 票 32）。命中（引用变化 = 有东西被摘）→ 关整个浮窗/窗口。
   for (const fw of getFloatingPanels()) {
-    // FloatingWindow = { id, group: TabGroup } —— tabs 含被摘 panelId（compound
-    // children 同理）→ 整个浮窗关闭
-    const tabs = fw.group?.tabs ?? [];
-    const hits = tabs.some((tb) =>
-      panelIds.includes(tb.panelId ?? "") ||
-      (tb.children ?? []).some((c) => panelIds.includes(c.panelId ?? "")));
-    if (hits) removeFloatingPanel(fw.id);
+    if (fw.group && removePanelsFromTree(fw.group as LayoutNode, panelIds) !== (fw.group as LayoutNode)) {
+      removeFloatingPanel(fw.id);
+    }
+  }
+  for (const tw of getTauriWindows()) {
+    if (tw.group && removePanelsFromTree(tw.group as LayoutNode, panelIds) !== (tw.group as LayoutNode)) {
+      removeTauriWindow(tw.label);
+    }
   }
 }

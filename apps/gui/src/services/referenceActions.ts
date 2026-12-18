@@ -1,6 +1,6 @@
 import type { Reference } from "../types/reference";
 import { editorStore, isPreviewable } from "../stores/editorStore";
-import { getTree, findTabByPanelId, findGroup, ensureGroupVisible, setActiveTab, setActiveChild } from "../stores/layoutStore";
+import { findTabByPanelIdAnyRoot, findGroup, ensureGroupVisible, setActiveTab, setActiveChild } from "../stores/layoutStore";
 import { switchSession } from "../components/chat/useChatBridge";
 import { addStatusMessage } from "../stores/statusMsgStore";
 import { fileService } from "./fileService";
@@ -97,8 +97,8 @@ export async function openReference(ref: Reference): Promise<boolean> {
     case "line":
       return openFileAtLine(ref.path, ref.startLine);
     case "panel": {
-      const tree = getTree();
-      const found = findTabByPanelId(tree, ref.path);
+      // any-root：面板可能挂在浮窗 / 原生窗口的内层布局里（Batch 13 / 票 34）
+      const found = findTabByPanelIdAnyRoot(ref.path);
       if (found) {
         ensureGroupVisible(found.groupId);
         setActiveTab(found.groupId, found.tabId);
@@ -119,8 +119,7 @@ export async function openReference(ref: Reference): Promise<boolean> {
     case "paste":
       return true; // expand/collapse handled inline in ReferenceLink
     case "desktop": {
-      const tree = getTree();
-      const found = findTabByPanelId(tree, "super-desktop");
+      const found = findTabByPanelIdAnyRoot("super-desktop");
       if (found) {
         ensureGroupVisible(found.groupId);
         setActiveTab(found.groupId, found.tabId);
@@ -131,8 +130,7 @@ export async function openReference(ref: Reference): Promise<boolean> {
     }
     case "desktop-item": {
       // Activate the desktop panel first
-      const tree = getTree();
-      const found = findTabByPanelId(tree, "super-desktop");
+      const found = findTabByPanelIdAnyRoot("super-desktop");
       if (found) {
         ensureGroupVisible(found.groupId);
         setActiveTab(found.groupId, found.tabId);
@@ -146,8 +144,7 @@ export async function openReference(ref: Reference): Promise<boolean> {
     }
     case "note": {
       // Activate Notes panel
-      const tree = getTree();
-      const found = findTabByPanelId(tree, "notes");
+      const found = findTabByPanelIdAnyRoot("notes");
       if (found) {
         ensureGroupVisible(found.groupId);
         setActiveTab(found.groupId, found.tabId);

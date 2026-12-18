@@ -9,7 +9,7 @@ import { Events, type ChatStateChangedPayload } from "../../services/events";
 import { MsgQueuePanel, MsgQueueFooterCapsule, useQueuePosition, useMsgQueueCollapse } from "./MsgQueuePanel";
 import { windowBus } from "../../services/windowBus";
 import { useT, t } from "../../i18n";
-import { addFloatingPanel, removeFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelId, ensureGroupVisible, setActiveTab } from "../../stores/layoutStore";
+import { addFloatingPanel, removeFloatingPanel, getFloatingPanels, bringFloatingToFront, findTabByPanelIdAnyRoot, ensureGroupVisible, setActiveTab } from "../../stores/layoutStore";
 import { setAskQuestionCallbacks, clearAskQuestionCallbacks } from "./AskQuestionFloating";
 import { routeCommand } from "../../utils/commandRouter";
 import { getSettings, type AppSettings } from "../../stores/settingsStore";
@@ -462,8 +462,8 @@ export function ChatInputPanel() {
         case "B": {
           // Open/map to existing panel
           if (decision.panelId) {
-            const tree = (await import("../../stores/layoutStore")).getTree();
-            const found = findTabByPanelId(tree, decision.panelId);
+            // any-root：面板可能在浮窗 / 原生窗口里（Batch 13 / 票 34）
+            const found = findTabByPanelIdAnyRoot(decision.panelId);
             if (found) {
               ensureGroupVisible(found.groupId);
               setActiveTab(found.groupId, found.tabId);

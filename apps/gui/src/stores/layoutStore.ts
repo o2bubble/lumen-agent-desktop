@@ -1926,6 +1926,22 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
   return search(root);
 }
 
+/**
+ * across-roots 版的 findTabByPanelId：遍历**所有根**（主树 + 各浮窗 group + 各原生窗口
+ * group），对每个 root 调纯函数 `findTabByPanelId(root, panelId)`，第一处命中即返回。
+ *
+ * 返回的 `groupId` 可能是浮窗/原生窗口里的**内层组** id —— 调用方拿到后调
+ * `ensureGroupVisible` / `setActiveTab` / `setActiveChild` 已走多根寻址（Batch 11）。
+ * 纯函数 `findTabByPanelId(root, id)` 的签名/语义不变（仍只处理传入 root）。
+ */
+export function findTabByPanelIdAnyRoot(panelId: string): { groupId: string; tabId: string; childTabId?: string } | null {
+  for (const root of allLayoutRoots()) {
+    const found = findTabByPanelId(root, panelId);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** 前序遍历 —— 组内的 tab.layout 紧跟在它所属的组之后（外层优先）。 */
 function mapTree(root: LayoutNode, fn: (node: LayoutNode) => LayoutNode): LayoutNode {
   const next = fn(root);
@@ -2605,9 +2621,11 @@ export function cancelAutoCollapse(groupId: string) {
  *  - 收回前若用户手动折叠/展开过，`cancelAutoCollapse` 会取消（见 toggleGroupCollapse）。
  */
 export function handlePanelDataUpdate(panelId: string): boolean {
-  // 面板可多处挂载：逐处找「开了自动展开且正折叠着」的组，第一处符合条件的生效
-  for (const located of locateAllTabsInTree(tree, panelId)) {
-    const group = findGroup(tree, located.groupId);
+  // 面板可多处挂载：逐处找「开了自动展开且正折叠着」的组，第一处符合条件的生效。
+  // 遍历**所有根**（主树 + 各浮窗 group + 各原生窗口 group）—— 浮窗/原生窗口里带
+  // tab.layout 的内层组开了 autoExpandOnUpdate + 折叠时也要触发（Batch 13 / 票 33）。
+  for (const root of allLayoutRoots()) for (const located of locateAllTabsInTree(root, panelId)) {
+    const group = findGroupAnyRoot(located.groupId);
     if (!group || group.autoExpandOnUpdate !== true) continue;
     if ((group.visibility || "expanded") !== "collapsed") continue;
 
