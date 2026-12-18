@@ -1152,3 +1152,123 @@ describe("resolveRootEdgeGroup — root-edge 落点回退（票 23）", () => {
     expect(resolveRootEdgeGroup("right")).toBe("inner-right");
   });
 });
+
+// ── 票 25：restoreLayout 替换 tauriWindows 时要关掉不再存在的旧原生窗口 ──
+//
+// 早先 restoreLayout 整体替换 tauriWindows 并只对新窗口 invoke create_floating_window，
+// 从不关旧 OS 窗口 → 切工作区（WORKSPACE_BOUND → restoreLayout）后旧窗留在屏幕上成为僵尸。
+describe("restoreLayout — 关掉不再存在的旧原生窗口（票 25）", () => {
+  const createdLabels: string[] = [];
+
+  afterEach(() => {
+    setNativeWindowCloserForTest(null);
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  /** 构造一份含 1 个 tauri 窗口的快照（default 空树 + 该窗口）。 */
+  function snapshotWithOneTauri(label: string, panelId: string, title: string) {
+    const data = serializeLayout() as any;
+    return {
+      ...data,
+      tauriWindows: [
+        {
+          type: "tauri",
+          id: `tw-${label}`,
+          label,
+          x: 100, y: 100, width: 600, height: 400,
+          group: {
+            type: "group",
+            id: `g-${label}`,
+            tabs: [{ id: `t-${label}`, panelId, title, icon: "default" }],
+            activeTabId: `t-${label}`,
+          },
+        },
+      ],
+    };
+  }
+
+  it("snapA（notes L1）→ snapB（sessions L2）：旧 label L1 被关、新 label L2 不关，registry 只剩 L2", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const snapA = snapshotWithOneTauri("float-notes--aaa", "notes", "Notes");
+    const snapB = snapshotWithOneTauri("float-sessions--bbb", "sessions", "Sessions");
+    createdLabels.push("float-notes--aaa", "float-sessions--bbb");
+
+    // 先恢复 snapA（首次：prev 空 → 不关）
+    restoreLayout(snapA);
+    expect(closer).not.toHaveBeenCalled();
+    expect(getTauriWindows().map((w) => w.label)).toEqual(["float-notes--aaa"]);
+
+    // 再恢复 snapB：旧 label L1 不在 next 里 → 关它；L2 是新窗口不关
+    restoreLayout(snapB);
+
+    expect(closer).toHaveBeenCalledTimes(1);
+    expect(closer).toHaveBeenCalledWith("float-notes--aaa");
+    expect(closer).not.toHaveBeenCalledWith("float-sessions--bbb");
+
+    // registry 只剩新的 L2
+    expect(getTauriWindows().map((w) => w.label)).toEqual(["float-sessions--bbb"]);
+  });
+
+  it("对同一 snap 连续两次 restoreLayout → closer 不被调用（同 label 已在新列表，启动双调不能关自己的窗）", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const snap = snapshotWithOneTauri("float-notes--same", "notes", "Notes");
+    createdLabels.push("float-notes--same");
+
+    restoreLayout(snap);
+    restoreLayout(snap);
+
+    expect(closer).not.toHaveBeenCalled();
+    expect(getTauriWindows().map((w) => w.label)).toEqual(["float-notes--same"]);
+  });
+
+  it("首次 restore（无旧窗口）→ closer 不被调用", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    // 先清掉可能残留的 tauriWindows（resetLayout 不清 tauriWindows → 这里显式 ensure 空）
+    while (getTauriWindows().length) removeTauriWindow(getTauriWindows()[0].label);
+
+    const snap = snapshotWithOneTauri("float-notes--first", "notes", "Notes");
+    createdLabels.push("float-notes--first");
+
+    restoreLayout(snap);
+
+    expect(closer).not.toHaveBeenCalled();
+    expect(getTauriWindows().map((w) => w.label)).toEqual(["float-notes--first"]);
+  });
+
+  it("旧窗口含 2 个、新窗口只留 1 个（同 label + 另 1 个新的）→ 只关那个不在 next 里的旧 label", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const snapTwo = {
+      ...(serializeLayout() as any),
+      tauriWindows: [
+        {
+          type: "tauri", id: "tw-keep", label: "float-notes--keep", x: 0, y: 0, width: 600, height: 400,
+          group: { type: "group", id: "g-keep", tabs: [{ id: "t-keep", panelId: "notes", title: "Notes", icon: "default" }], activeTabId: "t-keep" },
+        },
+        {
+          type: "tauri", id: "tw-drop", label: "float-sessions--drop", x: 60, y: 60, width: 600, height: 400,
+          group: { type: "group", id: "g-drop", tabs: [{ id: "t-drop", panelId: "sessions", title: "Sessions", icon: "default" }], activeTabId: "t-drop" },
+        },
+      ],
+    };
+    const snapOne = snapshotWithOneTauri("float-notes--keep", "notes", "Notes");
+    createdLabels.push("float-notes--keep", "float-sessions--drop");
+
+    restoreLayout(snapTwo);
+    closer.mockClear();
+
+    restoreLayout(snapOne);
+
+    expect(closer).toHaveBeenCalledTimes(1);
+    expect(closer).toHaveBeenCalledWith("float-sessions--drop");
+    expect(closer).not.toHaveBeenCalledWith("float-notes--keep");
+    expect(getTauriWindows().map((w) => w.label)).toEqual(["float-notes--keep"]);
+  });
+});

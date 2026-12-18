@@ -681,6 +681,10 @@ export function restoreLayout(data: any) {
     ...fp,
     group: refreshTitles(fp.group) as TabGroup,
   }));
+  // 替换前先记下旧窗口的 label：替换后「旧有、新无」的原生窗口要关掉，
+  // 否则切工作区（WORKSPACE_BOUND → restoreLayout）后旧窗留在屏幕上成为僵尸窗口（票 25）。
+  // 用 Set 去重（同一 label 理论上只出现一次，但防重复调用 closer）。
+  const prevLabels = new Set(tauriWindows.map((tw) => tw.label));
   tauriWindows = restored.tauriWindows.map((tw) => ({
     ...tw,
     group: refreshTitles(tw.group) as TabGroup,
@@ -710,6 +714,13 @@ export function restoreLayout(data: any) {
     seenPanels.add(pid);
     return true;
   });
+  // 关掉旧窗口里「不在新列表」的那些（票 25）。同 label 仍在 next 里的不关：
+  // 启动时 App.tsx 与 WORKSPACE_BOUND 会各调一次 restoreLayout，第二次是同一批窗口，
+  // 关了就会把刚建出来的窗关掉；首次启动 prevLabels 为空 → 什么都不关。
+  const nextLabels = new Set(tauriWindows.map((tw) => tw.label));
+  for (const label of prevLabels) {
+    if (!nextLabels.has(label)) void closeNativeWindow(label);
+  }
   for (const tw of tauriWindows) {
     const tab = tw.group.tabs[0];
     if (!tab) continue;
@@ -1073,6 +1084,14 @@ export function setNativeWindowCloserForTest(fn: ((label: string) => Promise<voi
   _closeNativeWindowImpl = fn;
 }
 
+/** 唯一的关窗入口：按 label best-effort 关闭原生窗口。
+ *  `removeTauriWindow` 与 `restoreLayout`（关掉不再存在的旧窗口）共用；
+ *  实现可被 `setNativeWindowCloserForTest` 替换（测试 spy），失败一律静默。 */
+export function closeNativeWindow(label: string): Promise<void> {
+  const closer = _closeNativeWindowImpl ?? closeNativeWindowImpl;
+  return closer(label).catch(() => {});
+}
+
 /** Remove a Tauri window from the registry, then best-effort close the native window. */
 export function removeTauriWindow(label: string) {
   const idx = tauriWindows.findIndex((tw) => tw.label === label);
@@ -1083,8 +1102,7 @@ export function removeTauriWindow(label: string) {
   // 僵尸窗口（注册表/持久化里已经没它了）。关窗失败一律静默 —— 窗口已销毁时
   // getByLabel 为 null，正是 floating-window-closed 回调触发 removeTauriWindow
   // 的路径，不能抛也不能递归（注册表里已无该 label，回调里 findIndex === -1 早退）。
-  const closer = _closeNativeWindowImpl ?? closeNativeWindowImpl;
-  closer(label).catch(() => {});
+  void closeNativeWindow(label);
 }
 
 // ── 工具函数：遍历树 ──
