@@ -30,6 +30,8 @@ vi.mock("../stores/statusMsgStore", () => ({
 vi.mock("../stores/layoutStore", () => ({
   getTree: () => ({}), findTabByPanelId: () => null, findGroup: () => null,
   ensureGroupVisible: vi.fn(), setActiveTab: vi.fn(), setActiveChild: vi.fn(),
+  // 票 38：openReference 的 panel/desktop/desktop-item/note 分支改调 activateTabByPanelId
+  activateTabByPanelId: vi.fn(() => false),
 }));
 vi.mock("../components/chat/useChatBridge", () => ({ switchSession: vi.fn() }));
 

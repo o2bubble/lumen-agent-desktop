@@ -187,3 +187,84 @@ describe("票 34 — ChatInputPanel 的 /plan（/面板）slash 命令覆盖浮�
     expect(addStatusMessage).toHaveBeenCalled();
   });
 });
+
+// ════════════════════════════════════════════════════════════════════════
+//  Batch 15 / 票 38：/面板 命中 tab.floats（标签内部浮窗）里的面板
+// ════════════════════════════════════════════════════════════════════════
+
+/** 主树：outer-g 的 host-tab 带内部浮窗 fg-1（fg-1.group 里是 plan；minimized；activeTabId 指到别的标签）。 */
+function hostTreeWithFloatPlan() {
+  return {
+    type: "split", id: "root", direction: "horizontal", sizes: [100],
+    children: [{
+      type: "group", id: "outer-g", activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "host", title: "HostTitle",
+        floats: [{
+          type: "floating", id: "fg-1", x: 30, y: 40, width: 300, height: 200, zIndex: 10,
+          minimized: true,
+          group: {
+            type: "group", id: "fg-1-group", activeTabId: "ft-other",
+            tabs: [
+              { id: "ft-other", panelId: "other", title: "Other" },
+              { id: "ft-plan", panelId: "plan", title: "Plan" },
+            ],
+          },
+        }],
+      }],
+    }],
+  };
+}
+
+describe("票 38 — ChatInputPanel 的 /plan（/面板）slash 命令覆盖 tab.floats（标签内部浮窗）里的面板", () => {
+  it("plan 面板在 tab.floats → 内部浮窗 group.activeTabId = ft-plan、minimized 被清、不提示未打开", async () => {
+    setTree(hostTreeWithFloatPlan() as any);
+    await pressEnterSlashPlan();
+    const host = findGroup(getTree(), "outer-g")!.tabs[0];
+    const float = host.floats![0];
+    expect(float.group.activeTabId).toBe("ft-plan");
+    expect("minimized" in float).toBe(false);
+    expect(float.minimized).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(addStatusMessage).not.toHaveBeenCalled();
+  });
+
+  it("浮窗内层宿主带 tab.floats：外层浮窗的 host-tab 里内部浮窗是 plan → 激活内部浮窗", async () => {
+    const fpId = addFloatingPanel({
+      type: "group", id: "float-group", activeTabId: "plain-tab",
+      tabs: [{
+        id: "host-tab", panelId: "host", title: "FloatHost",
+        floats: [{
+          type: "floating", id: "nfg-1", x: 10, y: 10, width: 200, height: 150, zIndex: 10,
+          minimized: true,
+          group: {
+            type: "group", id: "nfg-1-group", activeTabId: "nft-other",
+            tabs: [
+              { id: "nft-other", panelId: "other", title: "Other" },
+              { id: "nft-plan", panelId: "plan", title: "Plan" },
+            ],
+          },
+        }],
+      }, { id: "plain-tab", panelId: "other", title: "Plain" }] as any[],
+    }, 40, 40, 600, 400);
+    createdFloatingIds.push(fpId);
+
+    await pressEnterSlashPlan();
+    const fp = getFloatingPanels().find((f) => f.id === fpId)!;
+    const innerFloat = fp.group.tabs.find((t) => t.id === "host-tab")!.floats![0];
+    expect(innerFloat.group.activeTabId).toBe("nft-plan");
+    expect("minimized" in innerFloat).toBe(false);
+    expect(fp.group.activeTabId).toBe("host-tab");
+    expect(addStatusMessage).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("宿主标签原先不是活动标签 → 激活后外层组切到宿主标签", async () => {
+    setTree(hostTreeWithFloatPlan() as any);
+    const t = getTree() as any;
+    t.children[0].activeTabId = "other-host";
+    setTree(t);
+    await pressEnterSlashPlan();
+    expect(findGroup(getTree(), "outer-g")!.activeTabId).toBe("host-tab");
+  });
+});

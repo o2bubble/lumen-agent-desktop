@@ -1,6 +1,6 @@
 import type { Reference } from "../types/reference";
 import { editorStore, isPreviewable } from "../stores/editorStore";
-import { findTabByPanelIdAnyRoot, findGroup, ensureGroupVisible, setActiveTab, setActiveChild } from "../stores/layoutStore";
+import { activateTabByPanelId } from "../stores/layoutStore";
 import { switchSession } from "../components/chat/useChatBridge";
 import { addStatusMessage } from "../stores/statusMsgStore";
 import { fileService } from "./fileService";
@@ -97,16 +97,9 @@ export async function openReference(ref: Reference): Promise<boolean> {
     case "line":
       return openFileAtLine(ref.path, ref.startLine);
     case "panel": {
-      // any-root：面板可能挂在浮窗 / 原生窗口的内层布局里（Batch 13 / 票 34）
-      const found = findTabByPanelIdAnyRoot(ref.path);
-      if (found) {
-        ensureGroupVisible(found.groupId);
-        setActiveTab(found.groupId, found.tabId);
-        if (found.childTabId) {
-          setActiveChild(found.groupId, found.tabId, found.childTabId);
-        }
-        return true;
-      }
+      // any-root + 内部浮窗激活（票 38）：面板可能在浮窗/原生窗口内层布局（Batch 13 / 票 34）
+      // 或标签内部浮窗（tab.floats，Batch 14/15）里。找不到只警告、不新建（与 activatePanel 区分）。
+      if (activateTabByPanelId(ref.path)) return true;
       addStatusMessage(`Panel "${ref.path}" not found`, "warn");
       return false;
     }
@@ -119,22 +112,13 @@ export async function openReference(ref: Reference): Promise<boolean> {
     case "paste":
       return true; // expand/collapse handled inline in ReferenceLink
     case "desktop": {
-      const found = findTabByPanelIdAnyRoot("super-desktop");
-      if (found) {
-        ensureGroupVisible(found.groupId);
-        setActiveTab(found.groupId, found.tabId);
-        return true;
-      }
+      if (activateTabByPanelId("super-desktop")) return true;
       addStatusMessage("Super Desktop panel not found", "warn");
       return false;
     }
     case "desktop-item": {
       // Activate the desktop panel first
-      const found = findTabByPanelIdAnyRoot("super-desktop");
-      if (found) {
-        ensureGroupVisible(found.groupId);
-        setActiveTab(found.groupId, found.tabId);
-      }
+      activateTabByPanelId("super-desktop");
       // Emit event to focus the item
       const { windowBus } = await import("./windowBus");
       const { Events } = await import("./events");
@@ -144,11 +128,7 @@ export async function openReference(ref: Reference): Promise<boolean> {
     }
     case "note": {
       // Activate Notes panel
-      const found = findTabByPanelIdAnyRoot("notes");
-      if (found) {
-        ensureGroupVisible(found.groupId);
-        setActiveTab(found.groupId, found.tabId);
-      }
+      activateTabByPanelId("notes");
       // Emit event to load the note
       const { windowBus } = await import("./windowBus");
       const { Events } = await import("./events");

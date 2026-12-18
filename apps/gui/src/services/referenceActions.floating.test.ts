@@ -26,14 +26,14 @@ vi.mock("./windowBus", () => ({ windowBus: { emit: vi.fn() } }));
 vi.mock("./events", () => ({ Events: { DESKTOP_ITEM_SELECTED: "desktop-item-selected", NOTE_SELECTED: "note-selected" } }));
 
 import {
-  resetLayout, setTree, addFloatingPanel, getFloatingPanels, removeFloatingPanel,
+  resetLayout, setTree, getTree, addFloatingPanel, getFloatingPanels, removeFloatingPanel,
   createTauriWindowFromTab, getTauriWindows, removeTauriWindow, findGroup,
   findTabByPanelId, findTabByPanelIdAnyRoot,
 } from "../stores/layoutStore";
 import { registerPanel, getPanel } from "../stores/panelRegistry";
 import { openReference } from "./referenceActions";
 
-const PANEL_IDS = ["host", "sk-a", "sk-b", "notes", "super-desktop"] as const;
+const PANEL_IDS = ["host", "sk-a", "sk-b", "sk-c", "sk-d", "notes", "super-desktop"] as const;
 function ensurePanels() {
   for (const id of PANEL_IDS) {
     if (!getPanel(id)) {
@@ -191,5 +191,101 @@ describe("票 34 — openReference 的 panel 引用跳浮窗/原生窗口内层�
     expect(ok).toBe(true);
     const tw2 = getTauriWindows().find((w) => w.label === label)!;
     expect(findGroup(tw2.group as any, "n-inner2")!.activeTabId).toBe("n-notes0");
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════
+//  Batch 15 / 票 38：panel 引用指向 tab.floats 里的面板
+// ════════════════════════════════════════════════════════════════════════
+
+/** 主树：outer-g 的 host-tab 带内部浮窗 fg-1（fg-1.group 里是 sk-c；minimized；activeTabId 指向别的标签）。 */
+function hostTreeWithMinimizedFloat() {
+  return {
+    type: "split", id: "root", direction: "horizontal", sizes: [100],
+    children: [{
+      type: "group", id: "outer-g", activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "host", title: "HostTitle",
+        floats: [{
+          type: "floating", id: "fg-1", x: 30, y: 40, width: 300, height: 200, zIndex: 10,
+          minimized: true,
+          group: {
+            type: "group", id: "fg-1-group", activeTabId: "ft-other",
+            tabs: [
+              { id: "ft-other", panelId: "other", title: "Other" },
+              { id: "ft-c", panelId: "sk-c", title: "SK C" },
+            ],
+          },
+        }],
+      }],
+    }],
+  };
+}
+
+describe("票 38 — openReference 的 panel 引用能激活 tab.floats（标签内部浮窗）里的面板", () => {
+  it("主树宿主：panel 引用指向 tab.floats 面板 → 返回 true、内部浮窗 group.activeTabId 指向该 tab、minimized 被清", async () => {
+    setTree(hostTreeWithMinimizedFloat() as any);
+    // 面板只在内部浮窗里（主树 / 浮窗 / 原生窗口都没有）
+    expect(findTabByPanelIdAnyRoot("sk-c")).toEqual({ groupId: "fg-1-group", tabId: "ft-c" });
+
+    const ok = await openReference({ type: "panel", path: "sk-c", label: "SK C" } as any);
+    expect(ok).toBe(true);
+    const float = findGroup(getTree(), "outer-g")!.tabs[0].floats![0];
+    expect(float.group.activeTabId).toBe("ft-c");
+    expect("minimized" in float).toBe(false);
+    expect(float.minimized).toBeUndefined();
+    expect(addStatusMessage).not.toHaveBeenCalledWith(expect.stringContaining("not found"), "warn");
+  });
+
+  it("主树宿主：宿主标签原先不是活动标签 → 激活后外层组切到宿主标签", async () => {
+    setTree(hostTreeWithMinimizedFloat() as any);
+    const t = getTree() as any;
+    t.children[0].activeTabId = "some-other-tab";
+    setTree(t);
+
+    const ok = await openReference({ type: "panel", path: "sk-c", label: "SK C" } as any);
+    expect(ok).toBe(true);
+    expect(findGroup(getTree(), "outer-g")!.activeTabId).toBe("host-tab");
+  });
+
+  it("浮窗内层宿主：浮窗的 host-tab 带 tab.floats（sk-d）→ 返回 true、内部浮窗激活 + minimized 被清", async () => {
+    const fpId = addFloatingPanel({
+      type: "group", id: "float-group", activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "host", title: "FloatHost",
+        floats: [{
+          type: "floating", id: "nfg-1", x: 10, y: 10, width: 200, height: 150, zIndex: 10,
+          minimized: true,
+          group: {
+            type: "group", id: "nfg-1-group", activeTabId: "nft-other",
+            tabs: [
+              { id: "nft-other", panelId: "other", title: "Other" },
+              { id: "nft-d", panelId: "sk-d", title: "SK D" },
+            ],
+          },
+        }],
+      }, { id: "plain-tab", panelId: "other", title: "Plain" }] as any[],
+    }, 40, 40, 600, 400);
+    createdFloatingIds.push(fpId);
+    // 浮窗外层当前停在别的标签
+    const fp = getFloatingPanels().find((f) => f.id === fpId)!;
+    fp.group.activeTabId = "plain-tab";
+
+    const ok = await openReference({ type: "panel", path: "sk-d", label: "SK D" } as any);
+    expect(ok).toBe(true);
+    const fp2 = getFloatingPanels().find((f) => f.id === fpId)!;
+    const hostTab = fp2.group.tabs.find((t) => t.id === "host-tab")!;
+    const innerFloat = hostTab.floats![0];
+    expect(innerFloat.group.activeTabId).toBe("nft-d");
+    expect("minimized" in innerFloat).toBe(false);
+    // 外层浮窗也被激活到宿主标签（revealTabFloat 前先切外层）
+    expect(fp2.group.activeTabId).toBe("host-tab");
+  });
+
+  it("tab.floats 里的面板也不存在 → 返回 false 并提示 not found（原语义保持）", async () => {
+    setTree(hostTreeWithMinimizedFloat() as any);
+    const ok = await openReference({ type: "panel", path: "no-such-panel-in-float", label: "X" } as any);
+    expect(ok).toBe(false);
+    expect(addStatusMessage).toHaveBeenCalledWith(expect.stringContaining("not found"), "warn");
   });
 });

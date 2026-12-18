@@ -2127,7 +2127,8 @@ export function mountPanelAtDefault(panelId: string): boolean {
   return true;
 }
 
-/** Find the group and tab containing a panel, including inside compound tab children */
+/** Find the group and tab containing a panel, including inside compound tab children,
+ *  `tab.layout` and tab-scoped floats (`tab.floats[].group`, 票 38). */
 export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: string; tabId: string; childTabId?: string } | null {
   function search(node: LayoutNode): { groupId: string; tabId: string; childTabId?: string } | null {
     if (node.type === "group") {
@@ -2141,6 +2142,13 @@ export function findTabByPanelId(root: LayoutNode, panelId: string): { groupId: 
         // 标签自带布局里的面板（groupId 指向内部的组）
         if (tab.layout) {
           const inner = search(tab.layout);
+          if (inner) return inner;
+        }
+        // 标签内部浮窗（票 38）：与 tab.layout 同一处理 —— 命中返回浮窗 group 里的组/标签
+        // （返回形状不变，不加 tabFloatId；需要「激活内部浮窗 / 取消 minimized」的调用方走
+        //  findPanelLocation + activatePanelLocation）。
+        for (const fp of tab.floats ?? []) {
+          const inner = search(fp.group as unknown as LayoutNode);
           if (inner) return inner;
         }
       }
@@ -2169,6 +2177,36 @@ export function findTabByPanelIdAnyRoot(panelId: string): { groupId: string; tab
     if (found) return found;
   }
   return null;
+}
+
+/**
+ * 按面板激活它已打开的那一处（票 38，引用跳转 / `/面板` 共用）——
+ * 与 `activatePanel` 不同：**找不到时只返回 false，不 addTab**（调用方要报「面板未找到」/
+ * 「面板未打开」）。
+ *
+ * · 命中标签内部浮窗（`tab.floats`）：走 `findPanelLocation` + `activatePanelLocation`
+ *   → `revealTabFloat`（取消 minimized + 浮窗 group.activeTabId 指向目标标签 + 激活宿主）。
+ *   `findTabByPanelId` 的返回形状不带 tabFloatId，所以这里用 `findPanelLocation` 判定。
+ * · 其它命中（主树 / 复合子标签 / `tab.layout` / 浮窗 / 原生窗口）：走原来的
+ *   `findTabByPanelIdAnyRoot` + `ensureGroupVisible / setActiveTab / setActiveChild`
+ *   （Batch 11 多根寻址、Batch 13 any-root 语义不变）。
+ */
+export function activateTabByPanelId(panelId: string): boolean {
+  const loc = findPanelLocation(panelId);
+  if (loc && loc.tabFloatId) {
+    activatePanelLocation(loc);
+    return true;
+  }
+  const found = findTabByPanelIdAnyRoot(panelId);
+  if (found) {
+    ensureGroupVisible(found.groupId);
+    setActiveTab(found.groupId, found.tabId);
+    if (found.childTabId) {
+      setActiveChild(found.groupId, found.tabId, found.childTabId);
+    }
+    return true;
+  }
+  return false;
 }
 
 /** 前序遍历 —— 组内的 tab.layout 紧跟在它所属的组之后（外层优先）。 */
