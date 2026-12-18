@@ -190,4 +190,78 @@ describe("票 32 — unregisterPluginPanels 覆盖浮窗/原生窗口", () => {
     unregisterPluginPanels("no-such-plugin");
     expect(getFloatingPanels().some((f) => f.id === fpId)).toBe(true);
   });
+
+  // ── 票 37：浮窗/原生窗口的**外层标签**内部浮窗（tab.floats）里有该插件面板 ──
+
+  function floatingWithNestedFloatPlugin() {
+    return {
+      type: "group", id: `fg-nf-${crypto.randomUUID().slice(0, 8)}`, activeTabId: "host-tab",
+      tabs: [
+        {
+          id: "host-tab", panelId: "other", title: "Host", icon: "default",
+          floats: [{
+            type: "floating", id: `nf-${crypto.randomUUID().slice(0, 8)}`,
+            x: 10, y: 10, width: 200, height: 150, zIndex: 10,
+            group: {
+              type: "group", id: `nfg-${crypto.randomUUID().slice(0, 8)}`, activeTabId: "nft-inner",
+              tabs: [{ id: "nft-inner", panelId: PLUGIN_INNER, title: "Inner", icon: "default" }],
+            },
+          }],
+        },
+        { id: "plain-tab", panelId: "other", title: "Plain", icon: "default" },
+      ],
+    };
+  }
+
+  it("票 37 — 浮窗外层标签的 tab.floats 里含插件面板 → 卸载后该浮窗被关", () => {
+    const fpId = makeFloating(floatingWithNestedFloatPlugin());
+    expect(getFloatingPanels().some((f) => f.id === fpId)).toBe(true);
+    unregisterPluginPanels(PLUGIN);
+    expect(getFloatingPanels().some((f) => f.id === fpId)).toBe(false);
+  });
+
+  it("票 37 — 原生窗口外层标签的 tab.floats 里含插件面板 → 卸载后该窗口被关", () => {
+    const label = `tw-nf-${crypto.randomUUID().slice(0, 8)}`;
+    makeTauri({
+      type: "group", id: `twg-${label}`, activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "other", title: "Host", icon: "default",
+        floats: [{
+          type: "floating", id: `tw-nf-${label}`, x: 10, y: 10, width: 200, height: 150, zIndex: 10,
+          group: {
+            type: "group", id: `tw-nfg-${label}`, activeTabId: "tw-nft",
+            tabs: [{ id: "tw-nft", panelId: PLUGIN_INNER, title: "Inner", icon: "default" }],
+          },
+        }],
+      }],
+    }, label);
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(true);
+    unregisterPluginPanels(PLUGIN);
+    expect(getTauriWindows().some((w) => w.label === label)).toBe(false);
+  });
+
+  it("票 37 — 主树里外层标签的 tab.floats 含插件面板 → 卸载后该 float 被摘（宿主标签仍在）", () => {
+    setTree({
+      type: "group", id: "g-host", activeTabId: "host-tab",
+      tabs: [{
+        id: "host-tab", panelId: "other", title: "Host",
+        layout: {
+          type: "split", id: "g-host-inner", direction: "vertical", sizes: [100],
+          children: [{ type: "group", id: "g-host-inner-a", activeTabId: "ia", tabs: [{ id: "ia", panelId: "other", title: "IA" }] }],
+        },
+        floats: [{
+          type: "floating", id: "g-host-nf", x: 10, y: 10, width: 200, height: 150, zIndex: 10,
+          group: {
+            type: "group", id: "g-host-nfg", activeTabId: "nft",
+            tabs: [{ id: "nft", panelId: PLUGIN_INNER, title: "Inner" }],
+          },
+        }],
+      }],
+    } as any);
+    unregisterPluginPanels(PLUGIN);
+    const host = (getTree() as any).tabs[0];
+    expect(host.id).toBe("host-tab");
+    expect("floats" in host).toBe(false);
+    expect(JSON.stringify(getTree())).not.toContain(PLUGIN_INNER);
+  });
 });

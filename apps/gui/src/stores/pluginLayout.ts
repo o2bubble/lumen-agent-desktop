@@ -2,18 +2,21 @@
 // removePanelsFromTree: 插件停用/卸载时从布局树递归移除其面板(决策#5 彻底移除)。
 // 纯递归(无 side-effect), 供 layoutStore/插件停用逻辑调用。可单测。
 
-import type { LayoutNode, TabInstance, SplitNode, TabGroup } from "../types/layout";
+import type { LayoutNode, TabInstance, SplitNode, TabGroup, TabFloatingWindow } from "../types/layout";
 
 /** 递归移除一个 tab：① 单 panel tab.panelId 匹配 → 删；② compound tab.children
  *  里匹配的全部删掉, 剩余 children 保留；全部匹配 → tab 删；③ 自带布局
  *  (tab.layout) 里的匹配面板也清掉 —— 内部布局整个被清空时丢弃 layout 退化
- *  为单面板（标签本身不删）。
+ *  为单面板（标签本身不删）；④ 标签内部浮窗（`tab.floats`，票 37）里每个 float 的
+ *  `group` 也跑 `cleanNode`：被摘空 → 丢弃该 float；有变化 → 更新 floats（空 → 删字段）。
  *  返回 `null` 表示该 tab 应被移除。 */
 function removeTab(tab: TabInstance, panelIds: string[]): TabInstance | null {
   if (tab.layout) {
+    let out: TabInstance | null = null;
     const layout = cleanNode(tab.layout, panelIds);
-    if (layout !== tab.layout) return { ...tab, layout: layout ?? undefined };
-    return panelIds.includes(tab.panelId) ? null : tab;
+    if (layout !== tab.layout) out = { ...tab, layout: layout ?? undefined };
+    else out = panelIds.includes(tab.panelId) ? null : tab;
+    return out && cleanTabFloats(out, panelIds);
   }
   if (tab.children?.length) {
     const remaining: TabInstance[] = [];
@@ -26,12 +29,45 @@ function removeTab(tab: TabInstance, panelIds: string[]): TabInstance | null {
       if (!hit) remaining.push(c);
     }
     if (remaining.length === 0) return null;
+    let out: TabInstance = tab;
     if (remaining.length !== tab.children.length) {
-      return { ...tab, children: remaining, activeChildId: remaining[0]?.id ?? null };
+      out = { ...tab, children: remaining, activeChildId: remaining[0]?.id ?? null };
     }
-    return tab;
+    return cleanTabFloats(out, panelIds);
   }
-  return panelIds.includes(tab.panelId) ? null : tab;
+  if (panelIds.includes(tab.panelId)) return null;
+  return cleanTabFloats(tab, panelIds);
+}
+
+/** 票 37：清理一个标签的 `floats`（内部浮窗）里的插件面板。
+ *  每个 float 的 `group` 跑 `cleanNode`（返回 LayoutNode | null）：
+ *  · 被摘空（null）→ 丢弃该 float；
+ *  · 有变化 → 更新 group；组根被塌成非 group（只剩单个子组顶替，仍是同一形状）时保持；
+ *  · 无变化 → 原样（引用不变 —— 未受影响的 floats 保持旧对象）。
+ *  全部 floats 被丢/原本没有 → 返回同一标签（`floats` 字段自然不存在）；
+ *  有变化且全丢 → 去掉 `floats` 字段（与 removeTabFloat「删光删键」一致）。 */
+function cleanTabFloats(tab: TabInstance, panelIds: string[]): TabInstance {
+  if (!tab.floats?.length) return tab;
+  let changed = false;
+  const floats: TabFloatingWindow[] = [];
+  for (const fp of tab.floats) {
+    const cleaned = cleanNode(fp.group as unknown as LayoutNode, panelIds);
+    if (cleaned === null) { changed = true; continue; }        // 整 float 被摘空 → 丢弃
+    if (cleaned === (fp.group as unknown as LayoutNode)) {
+      floats.push(fp);                                        // 无变化：保留原引用
+      continue;
+    }
+    changed = true;
+    // group 根保持 group 形状（cleanNode 对 group 只会返回 TabGroup | null）。强转回 WindowTabGroup。
+    floats.push({ ...fp, group: cleaned as unknown as TabFloatingWindow["group"] });
+  }
+  if (!changed) return tab;
+  if (floats.length === 0) {
+    const { floats: _drop, ...rest } = tab;
+    void _drop;
+    return rest;
+  }
+  return { ...tab, floats };
 }
 
 /** 递归清理一个组：过滤 tabs；若组空了 → null(移除)。

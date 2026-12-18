@@ -217,11 +217,34 @@ function filterEphemeralTab(node: LayoutNode): LayoutNode {
 }
 
 /** 标签自带布局里的 ephemeral 面板也要剔掉（与外层同一规则）；
- *  全 ephemeral 的内部组保留但清空 —— 空组是合法形态。 */
+ *  全 ephemeral 的内部组保留但清空 —— 空组是合法形态。
+ *  票 37：`t.floats`（标签内部浮窗）里的 ephemeral 面板同样要剔 —— 每个 float 的 group
+ *  调 `filterEphemeralTab`；该 float 的 tabs 被剔空 / group 为 null → 丢弃该 float；
+ *  全部 floats 被丢 / 没有 floats → 删 `floats` 字段（与 removeTabFloat「删光删键」一致）。 */
 function filterEphemeralTabInstance(t: TabInstance): TabInstance {
-  if (!t.layout) return t;
-  const layout = filterEphemeralTab(t.layout);
-  return layout === t.layout ? t : { ...t, layout };
+  let out = t;
+  if (t.layout) {
+    const layout = filterEphemeralTab(t.layout);
+    if (layout !== t.layout) out = { ...out, layout };
+  }
+  if (t.floats?.length) {
+    const floats: TabFloatingWindow[] = [];
+    for (const fp of t.floats) {
+      const cleaned = filterEphemeralTab(fp.group as LayoutNode);
+      // filterEphemeralTab 对 group 永远返回 group（不清空组本身），但 tabs 可能被剔空
+      const group = cleaned.type === "group" ? cleaned : fp.group;
+      if (!group || group.tabs.length === 0) continue; // 该 float 的标签全 ephemeral → 丢
+      floats.push({ ...fp, group: group as WindowTabGroup });
+    }
+    if (floats.length) out = { ...out, floats };
+    else {
+      // 删光 → 把键去掉，不留 undefined
+      const { floats: _drop, ...rest } = out;
+      void _drop;
+      out = rest;
+    }
+  }
+  return out;
 }
 
 /**
@@ -1288,6 +1311,9 @@ function* walkChildren(node: LayoutNode): Generator<LayoutNode> {
     return;
   }
   for (const t of node.tabs) if (t.layout) yield t.layout;
+  // 标签内部浮窗（票 36）：`tab.floats[].group` 也是树的一部分（内部浮窗里的组要能被
+  // findGroup / findSplit / findParentSplit 等按 id 找到）
+  for (const t of node.tabs) for (const fp of t.floats ?? []) yield fp.group as unknown as LayoutNode;
 }
 
 /**
@@ -1388,6 +1414,10 @@ export type PanelLocation =
        *  `activatePanel` / `openPanelInTree` / `togglePanelInTree` 都经它激活 ——
        *  工具栏面板下拉、聊天引用因此共用同一条激活路径。只有内部命中会带它。 */
       onReveal?: () => void;
+      /** 命中位于**标签内部浮窗**（`tab.floats[].group`，票 36）时：该内部浮窗的 id。
+       *  此时 `groupId`/`tabId` 仍是宿主（外层标签所在组 / 外层标签），`outerTabId`
+       *  同值（宿主标签）—— `tabId` 是内部浮窗 group 里的标签 id。 */
+      tabFloatId?: string;
     }
   | {
       where: "floating"; floatingId: string; tabId: string; childTabId?: string; hidden: boolean;
@@ -1397,6 +1427,8 @@ export type PanelLocation =
       outerGroupId?: string;
       /** 内层组 id（命中内部布局时带；`tabId` 此时是内层标签 id）。 */
       innerGroupId?: string;
+      /** 命中位于浮窗内层标签的**标签内部浮窗**（`tab.floats[].group`，票 36）时：该内部浮窗 id。 */
+      tabFloatId?: string;
     }
   | {
       where: "tauri"; label: string; tabId: string; childTabId?: string; hidden: boolean;
@@ -1404,12 +1436,16 @@ export type PanelLocation =
       outerTabId?: string;
       outerGroupId?: string;
       innerGroupId?: string;
+      /** 同 floating 分支：命中内部浮窗时带内部浮窗 id。 */
+      tabFloatId?: string;
     };
 
-/** `locateTabInTree` 的结果：目标所在的组 / 组里的外层标签 / 祖先外层标签与组（命中内部时）。 */
+/** `locateTabInTree` 的结果：目标所在的组 / 组里的外层标签 / 祖先外层标签与组（命中内部时）。
+ *  命中**标签内部浮窗**（`tab.floats[].group`，票 36）时带 `tabFloatId`（该浮窗 id）；
+ *  此时 `groupId` 是宿主组、`tabId` 是内部浮窗 group 里的标签 id、`outerTabId` 是宿主标签 id。 */
 type LocatedTab =
-  | { groupId: string; tabId: string; childTabId?: string }
-  | { groupId: string; tabId: string; childTabId?: string; outerTabId: string; outerGroupId: string };
+  | { groupId: string; tabId: string; childTabId?: string; tabFloatId?: string }
+  | { groupId: string; tabId: string; childTabId?: string; outerTabId: string; outerGroupId: string; tabFloatId?: string };
 
 /**
  * 收集树里**所有**命中：外层标签、复合子标签、标签内部布局 —— 同一面板可以被
@@ -1444,6 +1480,16 @@ function* locateAllTabsInTree(
       // 进入内部：外层标签/组 = 眼前这个标签所在的那一层
       yield* locateAllTabsInTree(t.layout, panelId, { outerTabId: t.id, outerGroupId: root.id });
     }
+    // 标签内部浮窗（票 36）：挂在宿主标签上的 `tab.floats[].group`。
+    // 命中时 `groupId` 是宿主组、`tabId` 是浮窗 group 里的标签 id、`outerTabId` 是宿主标签，
+    // 另带 `tabFloatId`（该内部浮窗 id）—— 浮窗自己的组 id 用 `tabFloatId` 反查得到。
+    for (const fp of t.floats ?? []) {
+      for (const inner of locateAllTabsInTree(fp.group, panelId)) {
+        // 内部浮窗不做多层嵌套（Out of Scope），内层再命中 `layout` 的 outer 信息会被
+        // 这里的宿主覆盖 —— 与 findAllTabHitsInGroup 的同款处理一致。
+        yield { ...inner, outerTabId: t.id, outerGroupId: root.id, tabFloatId: fp.id };
+      }
+    }
   }
 }
 
@@ -1477,6 +1523,9 @@ function toTreeLocation(inTree: LocatedTab): PanelLocation {
   // 隐藏判据 = **命中所在的组**（或内部布局命中的外层组）自身，**或其祖先 split**
   // 是否 hidden —— 与外层标签此刻是否激活无关。隐藏一定义在外层组以外的祖先
   // split（整列隐藏）上时，命中所在组自己仍是 expanded，只看自身会漏。
+  // 标签内部浮窗（票 36）挂在宿主标签上 —— 宿主组隐藏 = 浮窗不可见。
+  // 树内命中时 `outerGroupId` 就是宿主组（locateAllTabsInTree 传 `root.id`），下面
+  // `isHiddenWithAncestors(inTree.outerGroupId)` 已覆盖；这里不再另起一条。
   const hidden =
     isHiddenWithAncestors(inTree.groupId) ||
     ("outerGroupId" in inTree ? isHiddenWithAncestors(inTree.outerGroupId) : false);
@@ -1493,6 +1542,7 @@ function toTreeLocation(inTree: LocatedTab): PanelLocation {
           onReveal: () => revealTreeLocation(inTree),
         }
       : {}),
+    ...(inTree.tabFloatId ? { tabFloatId: inTree.tabFloatId } : {}),
   };
 }
 
@@ -1513,6 +1563,13 @@ function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<L
         yield { ...inner, outerTabId: t.id, outerGroupId: group.id };
       }
     }
+    // 标签内部浮窗（票 36）：浮窗/原生窗口里的外层标签同样可能带 `floats`。
+    // 命中时 `outerTabId` = 宿主标签、`outerGroupId` = 宿主组（= `group.id`），`tabFloatId` = 浮窗 id。
+    for (const fp of t.floats ?? []) {
+      for (const inner of findAllTabHitsInGroup(fp.group, panelId)) {
+        yield { ...inner, outerTabId: t.id, outerGroupId: group.id, tabFloatId: fp.id };
+      }
+    }
   }
 }
 
@@ -1520,7 +1577,7 @@ function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<L
 function toWindowLocation<T extends { where: "floating" | "tauri" }>(
   base: T,
   hit: LocatedTab,
-): T & { tabId: string; childTabId?: string; hidden: boolean; outerTabId?: string; outerGroupId?: string; innerGroupId?: string } {
+): T & { tabId: string; childTabId?: string; hidden: boolean; outerTabId?: string; outerGroupId?: string; innerGroupId?: string; tabFloatId?: string } {
   return {
     ...base,
     tabId: hit.tabId,
@@ -1530,10 +1587,11 @@ function toWindowLocation<T extends { where: "floating" | "tauri" }>(
       ? {
           outerTabId: hit.outerTabId,
           outerGroupId: hit.outerGroupId,
-          // 内层组 id：命中该内部布局的组（内层标签所在的组）
+          // 内层组 id：命中该内部布局/内部浮窗的组（内层标签所在的组）
           innerGroupId: hit.groupId,
         }
       : {}),
+    ...(hit.tabFloatId ? { tabFloatId: hit.tabFloatId } : {}),
   };
 }
 
@@ -1568,6 +1626,10 @@ export function panelLocationLabel(loc: PanelLocation): string {
   if (loc.where === "tauri") {
     return formatWindowLabel(loc, t("toolbar.panelLocationWindow"), loc.label);
   }
+  // 树内：命中标签内部浮窗（票 36）→「浮窗 · 宿主标签 › 浮窗标签」，不抛且含可读文本
+  if (loc.tabFloatId) {
+    return formatTabFloatLabel(loc, t("toolbar.panelLocationFloating"));
+  }
   // 树内：内部布局命中优先显示「外层标签 › 内层标签」，否则就显示标签自己的标题
   const ownGroup = findGroupAnyRoot(loc.groupId);
   const ownTitle = ownGroup?.tabs.find((t) => t.id === loc.tabId)?.title ?? loc.tabId;
@@ -1580,12 +1642,74 @@ export function panelLocationLabel(loc: PanelLocation): string {
   return loc.hidden ? `${label}${t("toolbar.panelLocationHidden")}` : label;
 }
 
+/**
+ * 命中标签内部浮窗（票 36）的位置标签：`浮窗 · 宿主标签 › 内部浮窗标签`。
+ *
+ * 取值顺序：内部浮窗 group 里该标签的 title（`findTabFloatHost(floatId)` 反查）→
+ * 命中所在组（`innerGroupId`）→ `tabId` 兜底；宿主标题取 `outerTabId` 指向的标签。
+ * 浮窗/原生窗口命中时前缀由调用方传入（`浮窗` / `独立窗口`）；树内命中同样带「浮窗」
+ * 前缀 —— 与普通内部布局（`外层 › 内层`）区分，用户一眼看出这是标签内部浮窗里的面板。
+ * 所有查不到都退到 id 文本，**不抛**。
+ */
+function formatTabFloatLabel(
+  loc: {
+    where: "tree" | "floating" | "tauri";
+    tabId: string;
+    outerTabId?: string;
+    outerGroupId?: string;
+    innerGroupId?: string;
+    tabFloatId?: string;
+    hidden?: boolean;
+    floatingId?: string;
+    label?: string;
+  },
+  windowPrefix: string,
+): string {
+  const host = loc.tabFloatId ? findTabFloatHost(loc.tabFloatId) : null;
+  // 内部浮窗 group 的标签标题：从浮窗整棵树里找（float.group 根可能是 group/split）
+  const pullTitle = (node: LayoutNode | undefined, id: string): string | undefined => {
+    if (!node) return undefined;
+    if (node.type === "group") {
+      const hit = node.tabs.find((t) => t.id === id);
+      if (hit) return hit.title;
+      for (const t of node.tabs) {
+        const nested = pullTitle(t.layout, id);
+        if (nested) return nested;
+      }
+      return undefined;
+    }
+    for (const c of node.children) {
+      const nested = pullTitle(c, id);
+      if (nested) return nested;
+    }
+    return undefined;
+  };
+  const ownTitle = pullTitle(host?.float.group as LayoutNode | undefined, loc.tabId)
+    ?? (loc.innerGroupId
+      ? findGroupAnyRoot(loc.innerGroupId)?.tabs.find((t) => t.id === loc.tabId)?.title
+      : undefined)
+    ?? loc.tabId;
+
+  // 宿主标签标题：outerTabId 指向的标签（outerGroupId 是宿主组；浮窗/原生窗口里就是 fp.group.id）
+  let outerTitle: string | undefined;
+  if (loc.outerTabId) {
+    const outerGroup = loc.outerGroupId ? findGroupAnyRoot(loc.outerGroupId) : null;
+    outerTitle = outerGroup?.tabs.find((t) => t.id === loc.outerTabId)?.title;
+  }
+  const inner = `${outerTitle ?? ""}${outerTitle ? " › " : ""}${ownTitle}`;
+  const body = windowPrefix ? `${windowPrefix} · ${inner}` : inner;
+  return loc.hidden ? `${body}${t("toolbar.panelLocationHidden")}` : body;
+}
+
 /** 浮窗/原生窗口的位置标签：外层命中 → `浮窗 · 外层标签`；内层命中（有 outerTabId）→ `浮窗 · 外层标签 › 内层标签`。 */
 function formatWindowLabel(
-  loc: { where: "floating" | "tauri"; tabId: string; childTabId?: string; outerTabId?: string; outerGroupId?: string; innerGroupId?: string },
+  loc: { where: "floating" | "tauri"; floatingId?: string; label?: string; tabId: string; childTabId?: string; outerTabId?: string; outerGroupId?: string; innerGroupId?: string; tabFloatId?: string },
   prefix: string,
   windowKey: string,
 ): string {
+  if (loc.tabFloatId) {
+    return formatTabFloatLabel({ ...loc, where: loc.where }, prefix);
+  }
   const group = loc.where === "floating"
     ? floatingPanels.find((f) => f.id === windowKey)?.group
     : tauriWindows.find((w) => w.label === windowKey)?.group;
@@ -1626,17 +1750,106 @@ export function findPanelLocation(panelId: string): PanelLocation | null {
  * 内部布局：**先**展开外层组并切到外层标签，**再**激活内层组/标签 —— 顺序不能反：
  * 外层标签不活动时内部子树是 display:none，先把外层切过来，内层激活才落在用户看得见的
  * 那一块上（也给随后的「按面板找」留下稳定状态）。
+ *
+ * 标签内部浮窗（票 36）：同样先激活宿主标签，再还原内部浮窗 / 切到其 group 里的目标标签。
  */
 function revealTreeLocation(hit: LocatedTab): void {
   if ("outerTabId" in hit) {
     ensureGroupVisible(hit.outerGroupId);
     setActiveTab(hit.outerGroupId, hit.outerTabId);
   }
+  if (hit.tabFloatId && "outerTabId" in hit) {
+    // 内部浮窗挂在外层标签上：宿主已激活，接着激活浮窗 group 里的目标标签。
+    revealTabFloat(hit.tabFloatId, hit.groupId, hit.tabId, hit.childTabId);
+    return;
+  }
   ensureGroupVisible(hit.groupId);
   // 命中复合子标签时**也**要先把父标签设为活动 tab：父标签不是当前活动 tab 时
   // 只设 activeChildId，用户看到的仍是别的标签（票 26）。
   setActiveTab(hit.groupId, hit.tabId);
   if (hit.childTabId) setActiveChild(hit.groupId, hit.tabId, hit.childTabId);
+}
+
+/** 内部浮窗（票 36）按 id 找：跨全部根找含该 float 的 `(groupId, tabId)` 宿主位置。 */
+function findTabFloatHost(floatId: string): {
+  groupId: string; tabId: string; float: TabFloatingWindow;
+} | null {
+  for (const root of allLayoutRoots()) {
+    const f = findTabFloatHostInRoot(root, floatId);
+    if (f) return f;
+  }
+  return null;
+}
+
+function findTabFloatHostInRoot(root: LayoutNode, floatId: string): {
+  groupId: string; tabId: string; float: TabFloatingWindow;
+} | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const f = findTabFloatHostInRoot(c, floatId);
+      if (f) return f;
+    }
+    return null;
+  }
+  for (const t of root.tabs) {
+    const float = t.floats?.find((fp) => fp.id === floatId);
+    if (float) return { groupId: root.id, tabId: t.id, float };
+    // 理论上外部浮窗内的外层标签也能带 floats（ticket 35）；递归进 tab.layout 提高泛化
+    if (t.layout) {
+      const f = findTabFloatHostInRoot(t.layout, floatId);
+      if (f) return f;
+    }
+  }
+  return null;
+}
+
+/** 激活/还原一个内部浮窗的目标 tab（票 36）。
+ *  · 宿主的激活（外层组/外层标签）由调用方先做（树内 `revealTreeLocation` / 浮窗 / 原生窗口分支）。
+ *  · 取消浮窗最小化（去掉 minimized 字段，与 `updateTabFloat({minimized:false})` 语义一致）。
+ *  · 把浮窗 group 的 `activeTabId` 设到目标标签 —— 浮窗 group 的根由 `innerGroupId`
+ *    （命中所在组）或 `findTabFloatHost` 反查得到的 float.group 兜底。
+ *  · 复合子标签：先激活父标签，再设 `activeChildId`。
+ */
+function revealTabFloat(
+  floatId: string,
+  innerGroupId: string | undefined,
+  targetTabId: string,
+  childTabId?: string,
+): void {
+  const host = findTabFloatHost(floatId);
+  // 1) 取消最小化（字段删除，不是置 false）
+  if (host) updateTabFloat(host.groupId, host.tabId, floatId, { minimized: false });
+
+  // 2) 目标标签所在组：优先用命中时记录的 innerGroupId（浮窗 group 里的组）
+  let parentGroupId: string | null = null;
+  if (innerGroupId) {
+    const g = findGroupAnyRoot(innerGroupId);
+    if (g?.tabs.some((t) => t.id === targetTabId)) parentGroupId = innerGroupId;
+  }
+  // 兜底：浮窗 group 本身就是一个 group（TabFloatingWindow.group 是 WindowTabGroup）
+  const floatRoot = host?.float.group;
+  if (!parentGroupId && floatRoot && "tabs" in floatRoot
+      && floatRoot.tabs.some((t) => t.id === targetTabId)) {
+    parentGroupId = floatRoot.id;
+  }
+  if (parentGroupId) {
+    setActiveTab(parentGroupId, targetTabId);
+    if (childTabId) setActiveChild(parentGroupId, targetTabId, childTabId);
+  } else if (host) {
+    // 极端兜底：直接写 float.group.activeTabId（拆不开组时的最后一手）
+    mapGroupAcrossRoots(host.groupId, (grp) => ({
+      ...grp,
+      tabs: grp.tabs.map((tb) => {
+        if (tb.id !== host.tabId) return tb;
+        return {
+          ...tb,
+          floats: (tb.floats ?? []).map((fp) =>
+            fp.id === floatId ? { ...fp, group: { ...fp.group, activeTabId: targetTabId } } : fp,
+          ),
+        };
+      }),
+    }));
+  }
 }
 
 /** 把焦点落到 findPanelLocation 找到的位置上（展开 + 激活对应 tab）。 */
@@ -1657,7 +1870,10 @@ function activateLocation(loc: PanelLocation): void {
       // 内部布局命中：先把外层标签设为活动（内层 id 写进外层 activeTabId 会把浮窗切空，
       // 票 28），再经多根寻址激活内层组/标签（组可能就在浮窗组里 —— 早先只改 tree 没效果）。
       fp.group.activeTabId = loc.outerTabId;
-      if (loc.innerGroupId) {
+      if (loc.tabFloatId) {
+        // 票 36：命中浮窗外层标签的内部浮窗 —— 还原最小化并切到浮窗里的目标标签
+        revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
+      } else if (loc.innerGroupId) {
         setActiveTab(loc.innerGroupId, loc.tabId);
         if (loc.childTabId) setActiveChild(loc.innerGroupId, loc.tabId, loc.childTabId);
       }
@@ -1676,6 +1892,13 @@ function activateLocation(loc: PanelLocation): void {
   }
   const tw = tauriWindows.find((w) => w.label === loc.label);
   if (!tw) return;
+  if (loc.tabFloatId && loc.outerTabId) {
+    // 票 36：原生窗口外层标签的内部浮窗命中 —— 先切外层标签，再激活内部浮窗里的目标标签
+    tw.group.activeTabId = loc.outerTabId;
+    revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
+    notifyTauriWindowsChange();
+    return;
+  }
   if (loc.outerTabId) {
     tw.group.activeTabId = loc.outerTabId;
     if (loc.innerGroupId) {
@@ -1699,6 +1922,12 @@ export function activatePanelLocation(loc: PanelLocation): void {
 
 /** 关闭**某一处**挂载；其它位置的同一面板不受影响。 */
 export function closePanelLocation(loc: PanelLocation): void {
+  if (loc.tabFloatId && loc.outerTabId) {
+    // 票 36：命中标签内部浮窗 —— 从内部浮窗 group 里摘该标签；浮窗组空/拆空则删整个内部浮窗；
+    // 不连宿主标签/宿主组/其它 floats 一起关。
+    closeTabFloatPanel(loc);
+    return;
+  }
   if (loc.where === "tree") {
     // 复合子标签只摘掉子项，不连父标签一起关
     if (loc.childTabId) removeChildFromCompound(loc.groupId, loc.tabId, loc.childTabId);
@@ -1948,26 +2177,46 @@ function mapTree(root: LayoutNode, fn: (node: LayoutNode) => LayoutNode): Layout
   if (next.type === "split") {
     return { ...next, children: next.children.map((c) => mapTree(c, fn)) };
   }
-  if (!next.tabs.some((t) => t.layout)) return next;
+  if (!next.tabs.some((t) => t.layout || t.floats?.length)) return next;
   return {
     ...next,
-    tabs: next.tabs.map((t) => (t.layout ? { ...t, layout: mapTree(t.layout, fn) } : t)),
+    tabs: next.tabs.map((t) => {
+      let out = t;
+      if (t.layout) out = { ...out, layout: mapTree(t.layout, fn) };
+      if (t.floats?.length) {
+        out = {
+          ...out,
+          floats: t.floats.map((fp) => ({ ...fp, group: mapTree(fp.group as unknown as LayoutNode, fn) as unknown as typeof fp.group })),
+        };
+      }
+      return out;
+    }),
   };
 }
 
 /**
- * 在树里替换匹配的组；**同时递归进每个标签的 layout** —— 内部布局里若有
- * 同 id 的组（不应发生：id 全局唯一），随 mapTree 的遍历顺序外层优先。
+ * 在树里替换匹配的组；**同时递归进每个标签的 layout 与标签内部浮窗** —— 内部布局/内部
+ * 浮窗里若有同 id 的组（不应发生：id 全局唯一），随 mapTree 的遍历顺序外层优先。
  */
 function mapGroup(root: LayoutNode, groupId: string, fn: (g: TabGroup) => LayoutNode): LayoutNode {
   if (root.type === "group" && root.id === groupId) return fn(root);
   if (root.type === "split") {
     return { ...root, children: root.children.map((c) => mapGroup(c, groupId, fn)) };
   }
-  if (!root.tabs.some((t) => t.layout)) return root;
+  if (!root.tabs.some((t) => t.layout || t.floats?.length)) return root;
   return {
     ...root,
-    tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: mapGroup(t.layout, groupId, fn) } : t)),
+    tabs: root.tabs.map((t) => {
+      let out = t;
+      if (t.layout) out = { ...out, layout: mapGroup(t.layout, groupId, fn) };
+      if (t.floats?.length) {
+        out = {
+          ...out,
+          floats: t.floats.map((fp) => ({ ...fp, group: mapGroup(fp.group as unknown as LayoutNode, groupId, fn) as unknown as typeof fp.group })),
+        };
+      }
+      return out;
+    }),
   };
 }
 
@@ -3274,6 +3523,112 @@ export function removeTabFloat(groupId: string, tabId: string, floatId: string):
     }),
   }));
   return found;
+}
+
+/**
+ * 从内部浮窗 group 里摘掉一个标签（票 36 关闭路径）。内部浮窗的 group 通常是单 tab 的
+ * `WindowTabGroup`，也可能是 split（`TabFloatingWindow.group` 的类型是 WindowTabGroup，
+ * 但 `serializeNode` 允许 split；这里兼容两种）：从所有组里递归摘掉该 tab，空组丢弃；
+ * 若浮窗整个被摘空 → 用 `removeTabFloat` 删掉该内部浮窗。返回是否发生了移除。
+ *
+ * 同时处理 `childTabId`（复合子标签命中）：只摘子项，不连浮窗标签一起关。
+ */
+function removeTabFromFloatGroup(
+  root: LayoutNode,
+  tabId: string,
+  childTabId?: string,
+): { node: LayoutNode | null; changed: boolean } {
+  if (root.type === "split") {
+    let changed = false;
+    const children: LayoutNode[] = [];
+    const sizes: number[] = [];
+    for (let i = 0; i < root.children.length; i++) {
+      const r = removeTabFromFloatGroup(root.children[i], tabId, childTabId);
+      if (r.changed) changed = true;
+      if (r.node) {
+        children.push(r.node);
+        sizes.push(root.sizes[i] ?? 1);
+      } else {
+        changed = true;
+      }
+    }
+    if (!changed) return { node: root, changed: false };
+    if (children.length === 0) return { node: null, changed: true };
+    if (children.length === 1) return { node: children[0], changed: true };
+    const total = sizes.reduce((a, b) => a + b, 0);
+    return {
+      node: {
+        ...root, children,
+        sizes: total > 0 ? sizes.map((s) => (s / total) * 100) : children.map(() => 100 / children.length),
+      },
+      changed: true,
+    };
+  }
+  // group
+  let changed = false;
+  const tabs: TabInstance[] = [];
+  for (const t of root.tabs) {
+    if (t.id !== tabId) { tabs.push(t); continue; }
+    if (childTabId && t.children?.length) {
+      // 复合子标签：只摘那个子项（解散/回退逻辑与 removeChildFromCompoundTab 一致）
+      const next: TabInstance = {
+        ...t,
+        children: t.children.map((c) => ({ ...c })),
+        activeChildId: t.activeChildId,
+      };
+      if (removeChildFromCompoundTab(next, childTabId)) {
+        tabs.push(next);
+        changed = true;
+        continue;
+      }
+    }
+    // 普通 tab（或子项摘不掉）→ 整条摘掉
+    changed = true;
+  }
+  if (!changed) return { node: root, changed: false };
+  const nextActive = tabs.some((t) => t.id === root.activeTabId)
+    ? root.activeTabId
+    : (tabs[tabs.length - 1]?.id ?? null);
+  return { node: { ...root, tabs, activeTabId: nextActive }, changed: true };
+}
+
+/** 关闭命中标签内部浮窗的某一处（票 36）：从 float.group 摘该标签，摘空则删整个内部浮窗。 */
+function closeTabFloatPanel(loc: PanelLocation): void {
+  const floatId = loc.tabFloatId;
+  const outerTabId = loc.outerTabId;
+  if (!floatId || !outerTabId) return;
+  const host = findTabFloatHost(floatId);
+  if (!host) return;
+  // 宿主组：树内命中用 outerGroupId；窗口内命中的宿主组 = loc.outerGroupId
+  const hostGroupId = loc.outerGroupId ?? host.groupId;
+  const hostTabId = outerTabId ?? host.tabId;
+
+  // 内部浮窗里该标签所在组：命中时 innerGroupId 记的是命中所在的组 `loc.groupId`（浮窗 group 的
+  // 根/子组）。用整棵 float.group 摘（兼容 split 根），保持「宿主其余 tabs/floats 不变」。
+  const res = removeTabFromFloatGroup(host.float.group as LayoutNode, loc.tabId, loc.childTabId ?? undefined);
+  if (!res.changed) return;
+  // 浮窗被摘空（null 或 0 个标签）→ 删掉整个内部浮窗（空则 floats 键一并去掉）
+  if (res.node === null || !nodeHasAnyTab(res.node)) {
+    removeTabFloat(hostGroupId, hostTabId, floatId);
+    return;
+  }
+  // 写回 float.group（保留浮窗的坐标/外壳/最小化等）
+  mapGroupAcrossRoots(hostGroupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== hostTabId || !t.floats?.some((f) => f.id === floatId)) return t;
+      return {
+        ...t,
+        floats: t.floats.map((f) => (f.id === floatId ? { ...f, group: res.node as WindowTabGroup } : f)),
+      };
+    }),
+  }));
+}
+
+/** 树里是否还剩任何标签（浮窗摘完判定用）。 */
+function nodeHasAnyTab(node: LayoutNode): boolean {
+  if (node.type === "group") return node.tabs.length > 0;
+  return node.children.some((c) => nodeHasAnyTab(c));
 }
 
 /** 置顶内部浮窗（只在所属标签内部比较 zIndex）。 */

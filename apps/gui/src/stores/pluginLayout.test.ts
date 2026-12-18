@@ -78,4 +78,85 @@ describe("removePanelsFromTree — 移除插件面板", () => {
     const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
     expect(out).toEqual(group("g2", [tab("t2", "chat")]));
   });
+
+  // ── 票 37：tab.floats（标签内部浮窗）里的插件面板也要清掉 ──
+
+  const mkFloat = (id: string, groupId: string, tabs: TabInstance[]) => ({
+    type: "floating" as const, id, x: 0, y: 0, width: 100, height: 80, zIndex: 10,
+    group: { type: "group" as const, id: groupId, activeTabId: tabs[0]?.id ?? null, tabs },
+  });
+
+  const hostWithFloats = (floats: any[]): LayoutNode => ({
+    type: "group", id: "g1", activeTabId: "host",
+    tabs: [{
+      id: "host", panelId: "chat", title: "Host",
+      layout: split("inner", [
+        group("inner-a", [tab("ia", "plugin:other:z")]),
+        group("inner-b", [tab("ib", "chat")]),
+      ]),
+      floats,
+    }] as TabInstance[],
+  } as LayoutNode);
+
+  it("removes the plugin panel from tab.floats → 整 float 被丢弃、floats 字段被清掉", () => {
+    const tree = hostWithFloats([mkFloat("f1", "fg1", [tab("ft1", "plugin:a:p1")])]);
+    const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
+    const host = (out as any).tabs[0];
+    expect(host.id).toBe("host");
+    expect("floats" in host).toBe(false);
+    expect(JSON.stringify(out)).not.toContain("plugin:a:p1");
+    expect(JSON.stringify(out)).not.toContain("fg1");
+  });
+
+  it("floats 里有多标签的 float → 只摘掉插件标签，float 与剩余标签保留（activeTabId 指向剩余）", () => {
+    const tree = hostWithFloats([
+      mkFloat("f1", "fg1", [tab("ft1", "plugin:a:p1"), tab("ft2", "sk-a")]),
+    ]);
+    const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
+    const host = (out as any).tabs[0];
+    expect(host.floats).toHaveLength(1);
+    expect(host.floats[0].id).toBe("f1");
+    expect(host.floats[0].group.tabs.map((x: any) => x.id)).toEqual(["ft2"]);
+    expect(host.floats[0].group.activeTabId).toBe("ft2");
+  });
+
+  it("多个 floats：只有含插件的那个被丢，不含插件且无变化的那个引用不变", () => {
+    const safeFloat = mkFloat("safe", "fg-safe", [tab("ft-safe", "sk-a")]);
+    const tree = hostWithFloats([
+      mkFloat("hit", "fg-hit", [tab("ft-hit", "plugin:a:p1")]),
+      safeFloat,
+    ]);
+    const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
+    const host = (out as any).tabs[0];
+    expect(host.floats).toHaveLength(1);
+    expect(host.floats[0]).toBe(safeFloat); // 无变化的 float 引用不变（=== 同一对象）
+    expect(host.floats[0].id).toBe("safe");
+  });
+
+  it("不含插件面板的 floats：该 float 引用不变、树内容不变", () => {
+    const safeFloat = mkFloat("f1", "fg1", [tab("ft1", "sk-a")]);
+    const tree = hostWithFloats([safeFloat]);
+    const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
+    expect((out as any).tabs[0].floats[0]).toBe(safeFloat);
+    expect(out).toEqual(tree);
+  });
+
+  it("浮窗 group 里是 split（非单 group 根）也能递归摘掉", () => {
+    const tree = hostWithFloats([{
+      type: "floating", id: "f-split", x: 0, y: 0, width: 100, height: 80, zIndex: 10,
+      group: {
+        type: "split", id: "fg-split", direction: "vertical", sizes: [50, 50],
+        children: [
+          group("fg-split-a", [tab("sa", "plugin:a:p1")]),
+          group("fg-split-b", [tab("sb", "sk-a")]),
+        ],
+      },
+    }]);
+    const out = removePanelsFromTree(tree, ["plugin:a:p1"]);
+    const host = (out as any).tabs[0];
+    // split 剩一个子 → 顶替成那个 group；float 仍在
+    expect(host.floats).toHaveLength(1);
+    expect(host.floats[0].group.tabs.map((x: any) => x.id)).toEqual(["sb"]);
+    expect(JSON.stringify(out)).not.toContain("plugin:a:p1");
+  });
 });

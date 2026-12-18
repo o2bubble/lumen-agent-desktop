@@ -4,7 +4,7 @@ import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFl
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
-import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, LayoutNodeView, resolveTabContentMode } from "./LayoutRenderer";
+import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, LayoutNodeView, resolveTabContentMode, TabFloatsLayer } from "./LayoutRenderer";
 import { showCtxMenu, ctxMenuSeq } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
 import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
@@ -307,9 +307,13 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
             minWidth: 0,
             minHeight: 0,
             position: "relative",
+            overflow: "hidden",
           }}
         >
           <LayoutNodeView node={activeTab.layout} scope={tabScope(activeTab.id)} />
+          {/* 票 35：标签内部浮窗（tab.floats）+ 最小化还原入口 —— 与主树 TabLayoutMount 共用
+              同一层。groupId 传外层组 id：updateTabFloat 已跨根寻址。 */}
+          <TabFloatsLayer tab={activeTab} groupId={group.id} />
         </div>
       );
     } else {
@@ -517,7 +521,9 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
       }}
       style={{
         ...FLOATING_WIN_BASE,
-        ...(anchor === "container" ? { position: "absolute" as const } : null),
+        // 容器浮窗挂在 TabFloatsLayer（pointer-events:none 的空层）里：显式 auto 才收得到
+        // 点击/拖动（pointer-events 可继承，否则整个内部浮窗都点不到）。
+        ...(anchor === "container" ? { position: "absolute" as const, pointerEvents: "auto" as const } : null),
         // 收缩成条时不要背景/边框/投影 —— 它只是一条可点中的细边
         ...(stripped ? null : chrome.background ? FLOATING_BG : null),
         ...(stripped ? null : chrome.border ? FLOATING_BORDER : null),

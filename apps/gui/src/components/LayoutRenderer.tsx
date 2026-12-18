@@ -2321,16 +2321,24 @@ export function resolveTabContentMode(
   return "single";
 }
 
-/** 带布局标签的挂载容器 —— 标签生命周期内**保持挂载**，非活动时 display:none。
- *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
- *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
-function TabLayoutMount({ tab, active, groupId, probe }: {
-  tab: TabInstance; active: boolean; groupId: string;
-  probe?: (tab: TabInstance, branch: string) => void;
-}) {
+/**
+ * 标签内部浮窗层（`tab.floats`）—— 可复用的渲染片段。
+ *
+ * 带内部布局的外层标签可能有挂在它上面的内部浮窗（`TabFloatingWindow[]`）：
+ * 浮窗面板本身（`anchor="container"`，坐标相对本组件容器）＋最小化浮窗的还原入口。
+ * 两个宿主共用：主树的 `TabLayoutMount` 与浮窗 nested 路径（`FloatingRenderer`，
+ * 票 35）—— 抽出来避免两处漂移。
+ *
+ * 自带 hostRef + ResizeObserver：容器尺寸要等布局完成才知道，挂载后量一次，
+ * 尺寸变化时再量；`containerSize` 用于拖拽/缩放的夹取。
+ * 必须是 `position: relative; overflow: hidden` 的祖先，浮窗坐标才相对它且不越界。
+ *
+ * `groupId` 是宿主组的 id（主树内 = 外层组 id；浮窗 nested 内 = `panel.group.id`），
+ * `updateTabFloat(groupId, tab.id, ...)` 已跨根寻址，传外层组 id 即可生效。
+ */
+export function TabFloatsLayer({ tab, groupId }: { tab: TabInstance; groupId: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [, tick] = useState(0);
-  // 容器尺寸要等布局完成才知道 —— 挂载后量一次，窗口尺寸变化时再量
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
@@ -2338,37 +2346,23 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  const containerSize = {
+    width: hostRef.current?.clientWidth ?? 0,
+    height: hostRef.current?.clientHeight ?? 0,
+  };
   return (
     <div
       ref={hostRef}
-      data-tab-layout={tab.id}
-      style={{
-        display: active ? "flex" : "none",
-        flexDirection: "column",
-        // 活动 = 撑满内容区。内容区（CONTENT_AREA）是 overflow:auto 的**块**容器，
-        // 不是 flex 容器 —— flex-grow 在这里不生效，只写 grow 会以内容高度为底
-        // （dev 实测只有 104px）。块容器里靠 height:100% 撑满。
-        height: active ? "100%" : undefined,
-        minWidth: 0,
-        minHeight: 0,
-        overflow: "hidden",
-        // 内部浮窗的定位上下文：坐标相对这里，且被上面的 overflow 裁切
-        position: "relative",
-      }}
+      data-tab-floats-layer={tab.id}
+      style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}
     >
-      {/* 内部布局根是 split 时，其 children 由 SplitView 用 node.direction 传下去，
-          折叠方向自然正确；根是单个 group 时没有父级可参考，按竖条处理。 */}
-      <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
       {/* 标签内部浮窗：覆盖在内部布局之上，坐标相对本容器，超出部分被裁掉 */}
       {tab.floats?.map((fp) => (
         <FloatingPanelView
           key={fp.id}
           panel={fp}
           anchor="container"
-          containerSize={{
-            width: hostRef.current?.clientWidth ?? 0,
-            height: hostRef.current?.clientHeight ?? 0,
-          }}
+          containerSize={containerSize}
           onUpdate={(patch) => updateTabFloat(groupId, tab.id, fp.id, patch)}
           onChromeChange={(chrome) => updateTabFloat(groupId, tab.id, fp.id, { chrome })}
           onClose={() => removeTabFloat(groupId, tab.id, fp.id)}
@@ -2405,6 +2399,7 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
               alignItems: "center",
               gap: 4,
               maxWidth: "60%",
+              pointerEvents: "auto",
               padding: "3px 8px",
               border: "1px solid var(--border-medium)",
               borderRadius: 999,
@@ -2425,6 +2420,38 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
           </button>
         );
       })}
+    </div>
+  );
+}
+
+/** 带布局标签的挂载容器 —— 标签生命周期内**保持挂载**，非活动时 display:none。
+ *  与浮窗最小化同款（FloatingRenderer：`panel.minimized ? { display: "none" } : null`）：
+ *  切走/切回不重置滚动位置、编辑器状态、iframe。千万不要改成 `return null`。 */
+function TabLayoutMount({ tab, active, groupId, probe }: {
+  tab: TabInstance; active: boolean; groupId: string;
+  probe?: (tab: TabInstance, branch: string) => void;
+}) {
+  return (
+    <div
+      data-tab-layout={tab.id}
+      style={{
+        display: active ? "flex" : "none",
+        flexDirection: "column",
+        // 活动 = 撑满内容区。内容区（CONTENT_AREA）是 overflow:auto 的**块**容器，
+        // 不是 flex 容器 —— flex-grow 在这里不生效，只写 grow 会以内容高度为底
+        // （dev 实测只有 104px）。块容器里靠 height:100% 撑满。
+        height: active ? "100%" : undefined,
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+        // 内部浮窗的定位上下文：坐标相对这里，且被上面的 overflow 裁切
+        position: "relative",
+      }}
+    >
+      {/* 内部布局根是 split 时，其 children 由 SplitView 用 node.direction 传下去，
+          折叠方向自然正确；根是单个 group 时没有父级可参考，按竖条处理。 */}
+      <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
+      <TabFloatsLayer tab={tab} groupId={groupId} />
     </div>
   );
 }
