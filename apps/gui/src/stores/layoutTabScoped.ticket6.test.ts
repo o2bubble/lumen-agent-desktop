@@ -165,6 +165,46 @@ describe("激活路径：面板下拉 / 聊天引用走同一路径", () => {
     expect(findGroup(getTree(), "op-g")?.activeTabId).toBe("tab-A");
     expect(findGroup(getTree(), "inner-b")?.activeTabId).toBe("in-b");
   });
+
+  it("onReveal：内部布局命中 + 复合子标签 → 内层组 activeTabId 切到复合父标签，activeChildId 切到目标子项（票 26）", () => {
+    // 外层组 op-g：tab-A（带内部布局）+ tab-B（普通），活动 tab-B。
+    // 内层组 inner-c：t-other（活动）+ 复合 cmp[plan(c1), files(c2)]。
+    const innerGroup: TabGroup = {
+      type: "group", id: "inner-c", activeTabId: "t-other",
+      tabs: [
+        tab("notes", "t-other"),
+        {
+          id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+          children: [
+            { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+            { id: "c2", panelId: "files", title: "Files", icon: "files" },
+          ],
+          activeChildId: "c1",
+        } as TabInstance,
+      ],
+    };
+    const layoutTab: TabInstance = { ...tab("sk-outer", "tab-A"), layout: innerGroup };
+    setTree(split("root", [group("op-g", [layoutTab, tab("terminal", "tab-B")], "tab-B")]));
+
+    // 先用 onReveal 直接验：内层组要切到 cmp + c2（修复前只 setActiveChild，activeTabId 还是 t-other）
+    const loc = findPanelLocation("files")!;
+    expect(loc).toMatchObject({ where: "tree", groupId: "inner-c", tabId: "cmp", childTabId: "c2" });
+    if (loc.where === "tree") loc.onReveal?.();
+    let inner = findGroup(getTree(), "inner-c")!;
+    expect(inner.activeTabId).toBe("cmp");
+    expect(inner.tabs.find((t) => t.id === "cmp")!.activeChildId).toBe("c2");
+    expect(findGroup(getTree(), "op-g")?.activeTabId).toBe("tab-A");
+
+    // 复位后用 activatePanel 走同一条路径（activateLocation → onReveal）
+    setTree(split("root", [
+      group("op-g", [{ ...tab("sk-outer", "tab-A"), layout: innerGroup }, tab("terminal", "tab-B")], "tab-B"),
+    ]));
+    expect(activatePanel("files")).toBe(true);
+    inner = findGroup(getTree(), "inner-c")!;
+    expect(inner.activeTabId).toBe("cmp");
+    expect(inner.tabs.find((t) => t.id === "cmp")!.activeChildId).toBe("c2");
+    expect(findGroup(getTree(), "op-g")?.activeTabId).toBe("tab-A");
+  });
 });
 
 describe("标题镜像：带 layout 的标签跟随当前活动的内部面板", () => {

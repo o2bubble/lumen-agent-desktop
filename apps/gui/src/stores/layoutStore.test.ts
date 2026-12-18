@@ -5,7 +5,7 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront, isRightmostColumn } from "./layoutStore";
 import { registerPanel, getPanel, resolveTabRender } from "./panelRegistry";
-import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs } from "./layoutStore";
+import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs, activatePanel } from "./layoutStore";
 import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest, applyLayoutPreset, resolveRootEdgeGroup } from "./layoutStore";
 import type { TabGroup, TabInstance } from "../types/layout";
 
@@ -1270,5 +1270,209 @@ describe("restoreLayout — 关掉不再存在的旧原生窗口（票 25）", (
     expect(closer).toHaveBeenCalledWith("float-sessions--drop");
     expect(closer).not.toHaveBeenCalledWith("float-notes--keep");
     expect(getTauriWindows().map((w) => w.label)).toEqual(["float-notes--keep"]);
+  });
+});
+
+// ── 复合子标签的激活要切父标签；toggle 不能删掉整个父标签/窗口（票 26）──
+//
+// 背景（已实测复现）：
+//   1. activateLocation / revealTreeLocation 的 tree 分支命中 childTabId 时只
+//      setActiveChild，不把父标签设为该组 activeTabId → 父标签不是当前活动 tab 时
+//      用户看不到命中（group.activeTabId 仍是别的标签）。
+//   2. togglePanelInTree 的「开着就关」直接 removeTab(loc.groupId, loc.tabId)——
+//      命中复合子标签时 loc.tabId 是父复合 tab → 整个复合 tab（含其它子项）被删；
+//      浮窗/原生窗口命中复合子标签时同理把整个窗口关掉。
+describe("复合子标签激活 / toggle（票 26）", () => {
+  const createdLabels: string[] = [];
+
+  /** 保证测试面板已注册（同一注册表跨用例共享；重复 register 只打 warn 不覆盖）。 */
+  function ensurePanel(id: string, title = id) {
+    if (!getPanel(id)) {
+      registerPanel({
+        id, title, icon: "default" as const, defaultView: "main",
+        views: [{ id: "main", title, render: (() => null) as any }],
+      });
+    }
+  }
+
+  /** 一个组：t-other（活动）+ 复合 cmp[plan, files]（cmp.activeChildId=c1）。 */
+  function treeOtherPlusCompound(): TabGroup {
+    ensurePanel("t-other"); ensurePanel("plan"); ensurePanel("files");
+    return {
+      type: "group",
+      id: "g-cmp",
+      tabs: [
+        { id: "t-other", panelId: "t-other", title: "other", icon: "default" },
+        {
+          id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+          children: [
+            { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+            { id: "c2", panelId: "files", title: "Files", icon: "files" },
+          ],
+          activeChildId: "c1",
+        } as TabInstance,
+      ],
+      activeTabId: "t-other",
+    };
+  }
+
+  afterEach(() => {
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  it("activatePanel：命中复合子标签 → 父标签 cmp 成为活动 tab，且 activeChildId 切到 c2", () => {
+    setTree(treeOtherPlusCompound());
+    expect(activatePanel("files")).toBe(true);
+    const g = findGroup(getTree(), "g-cmp")!;
+    expect(g.activeTabId).toBe("cmp");
+    const cmp = g.tabs.find((t) => t.id === "cmp")!;
+    expect(cmp.activeChildId).toBe("c2");
+    // 别的标签没被动
+    expect(g.tabs.map((t) => t.id)).toEqual(["t-other", "cmp"]);
+  });
+
+  it("openPanelInTree：命中复合子标签 → 同 activatePanel（切父标签 + activeChildId）", () => {
+    setTree(treeOtherPlusCompound());
+    expect(openPanelInTree("files")).toBe(true);
+    const g = findGroup(getTree(), "g-cmp")!;
+    expect(g.activeTabId).toBe("cmp");
+    expect(g.tabs.find((t) => t.id === "cmp")!.activeChildId).toBe("c2");
+    expect(g.tabs.some((t) => t.panelId === "files")).toBe(false); // 没另开一份
+  });
+
+  it("togglePanelInTree：可见复合子标签 → 只摘 files，plan 仍在 cmp 里（不删整个 tab）", () => {
+    setTree(treeOtherPlusCompound());
+    expect(togglePanelInTree("files")).toBe(true);
+    const g = findGroup(getTree(), "g-cmp")!;
+    const cmp = g.tabs.find((t) => t.id === "cmp")!;
+    expect(cmp, "复合 tab 不该被整个删掉").toBeTruthy();
+    // 2 子项关 1 个 → 自动解散到剩余子面板
+    expect(cmp.children).toBeUndefined();
+    expect(cmp.panelId).toBe("plan");
+    expect(cmp.title).toBe("Plan");
+    // 另一个标签 t-other 仍在
+    expect(g.tabs.map((t) => t.id)).toEqual(["t-other", "cmp"]);
+    expect(isPanelOpenInTree("plan")).toBe(true);
+    expect(isPanelOpenInTree("files")).toBe(false);
+  });
+
+  it("复合 3 子项关 1 个 → 剩 2 子项仍复合；2 子项关 1 个 → 自动解散到剩余子面板", () => {
+    ensurePanel("plan"); ensurePanel("files"); ensurePanel("notes");
+    setTree({
+      type: "group", id: "g-cmp", activeTabId: "cmp",
+      tabs: [{
+        id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+        children: [
+          { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+          { id: "c2", panelId: "files", title: "Files", icon: "files" },
+          { id: "c3", panelId: "notes", title: "Notes", icon: "notes" },
+        ],
+        activeChildId: "c1",
+      } as TabInstance],
+    });
+    // 3 → 2：仍是复合
+    expect(togglePanelInTree("files")).toBe(true);
+    let cmp = findGroup(getTree(), "g-cmp")!.tabs.find((t) => t.id === "cmp")!;
+    expect(cmp.children?.map((c) => c.panelId)).toEqual(["plan", "notes"]);
+    expect(cmp.activeChildId).toBe("c1");
+    expect(cmp.icon).toBe("compoundGroup");
+    // 2 → 1：自动解散到剩余子面板
+    expect(togglePanelInTree("notes")).toBe(true);
+    cmp = findGroup(getTree(), "g-cmp")!.tabs.find((t) => t.id === "cmp")!;
+    expect(cmp.children).toBeUndefined();
+    expect(cmp.activeChildId).toBeUndefined();
+    expect(cmp.panelId).toBe("plan");
+    expect(cmp.title).toBe("Plan");
+  });
+
+  it("浮窗里复合子标签 toggle → 只摘子项、浮窗仍在", () => {
+    ensurePanel("plan"); ensurePanel("files"); ensurePanel("notes");
+    // 默认布局树里 sidebar-left 自带 files 标签，findPanelLocation 会先命中树 → 清空树，
+    // 让「唯一挂载」落在浮窗（floating 分支）。
+    setTree({ type: "group", id: "g-empty", tabs: [], activeTabId: null });
+    const id = addFloatingPanel({
+      type: "group", id: "g-float", activeTabId: "cmp",
+      tabs: [{
+        id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+        children: [
+          { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+          { id: "c2", panelId: "files", title: "Files", icon: "files" },
+          { id: "c3", panelId: "notes", title: "Notes", icon: "notes" },
+        ],
+        activeChildId: "c1",
+      } as TabInstance],
+    }, 10, 10, 400, 300);
+
+    expect(togglePanelInTree("files")).toBe(true);
+    const fp = getFloatingPanels().find((f) => f.id === id);
+    expect(fp, "浮窗不该被整个关掉").toBeTruthy();
+    const cmp = fp!.group.tabs[0];
+    expect(cmp.children?.map((c) => c.panelId)).toEqual(["plan", "notes"]);
+    expect(isPanelOpenInTree("files")).toBe(false);
+    expect(isPanelOpenInTree("notes")).toBe(true);
+
+    // 2 子项再关 1 个 → 解散到剩余子面板，浮窗仍在
+    expect(togglePanelInTree("notes")).toBe(true);
+    const fp2 = getFloatingPanels().find((f) => f.id === id);
+    expect(fp2).toBeTruthy();
+    expect(fp2!.group.tabs[0].children).toBeUndefined();
+    expect(fp2!.group.tabs[0].panelId).toBe("plan");
+  });
+
+  it("原生窗口里复合子标签 toggle → 只摘子项、原生窗口仍在", () => {
+    ensurePanel("plan"); ensurePanel("files"); ensurePanel("notes");
+    // 同上：默认树里的 files 会抢先命中 tree 分支，清空树让唯一挂载落在原生窗口。
+    setTree({ type: "group", id: "g-empty", tabs: [], activeTabId: null });
+    const label = `float-ticket26-${crypto.randomUUID().slice(0, 8)}`;
+    createdLabels.push(label);
+    createTauriWindowFromTab({
+      _customLabel: label,
+      id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+      children: [
+        { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+        { id: "c2", panelId: "files", title: "Files", icon: "files" },
+        { id: "c3", panelId: "notes", title: "Notes", icon: "notes" },
+      ],
+      activeChildId: "c1",
+    } as TabInstance);
+
+    expect(togglePanelInTree("files")).toBe(true);
+    const tw = getTauriWindows().find((w) => w.label === label);
+    expect(tw, "原生窗口不该被整个关掉").toBeTruthy();
+    expect(tw!.group.tabs[0].children?.map((c) => c.panelId)).toEqual(["plan", "notes"]);
+    expect(isPanelOpenInTree("files")).toBe(false);
+    expect(isPanelOpenInTree("plan")).toBe(true);
+
+    // 2 子项再关 1 个 → 解散到剩余子面板，原生窗口仍在
+    expect(togglePanelInTree("notes")).toBe(true);
+    const tw2 = getTauriWindows().find((w) => w.label === label);
+    expect(tw2).toBeTruthy();
+    expect(tw2!.group.tabs[0].children).toBeUndefined();
+    expect(tw2!.group.tabs[0].panelId).toBe("plan");
+  });
+
+  it("浮窗里复合子标签激活（回归保护）：activeTabId / activeChildId 都正确", () => {
+    ensurePanel("plan"); ensurePanel("files");
+    // 清空树 → findPanelLocation 的「唯一挂载」落在浮窗。
+    setTree({ type: "group", id: "g-empty", tabs: [], activeTabId: null });
+    addFloatingPanel({
+      type: "group", id: "g-float2", activeTabId: "t-other",
+      tabs: [
+        { id: "t-other", panelId: "t-other", title: "other", icon: "default" },
+        {
+          id: "cmp", panelId: "", title: "Group", icon: "compoundGroup",
+          children: [
+            { id: "c1", panelId: "plan", title: "Plan", icon: "plan" },
+            { id: "c2", panelId: "files", title: "Files", icon: "files" },
+          ],
+          activeChildId: "c1",
+        } as TabInstance,
+      ],
+    }, 10, 10, 400, 300);
+    expect(activatePanel("files")).toBe(true);
+    const fp = getFloatingPanels().find((f) => f.group.id === "g-float2");
+    expect(fp).toBeTruthy();
+    expect(fp!.group.activeTabId).toBe("cmp");
+    expect(fp!.group.tabs.find((t) => t.id === "cmp")!.activeChildId).toBe("c2");
   });
 });

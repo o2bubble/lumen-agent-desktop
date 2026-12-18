@@ -1419,8 +1419,10 @@ function revealTreeLocation(hit: LocatedTab): void {
     setActiveTab(hit.outerGroupId, hit.outerTabId);
   }
   ensureGroupVisible(hit.groupId);
+  // 命中复合子标签时**也**要先把父标签设为活动 tab：父标签不是当前活动 tab 时
+  // 只设 activeChildId，用户看到的仍是别的标签（票 26）。
+  setActiveTab(hit.groupId, hit.tabId);
   if (hit.childTabId) setActiveChild(hit.groupId, hit.tabId, hit.childTabId);
-  else setActiveTab(hit.groupId, hit.tabId);
 }
 
 /** 把焦点落到 findPanelLocation 找到的位置上（展开 + 激活对应 tab）。 */
@@ -1429,8 +1431,9 @@ function activateLocation(loc: PanelLocation): void {
     // 内部命中：走「展开外层组 → 切到外层标签 → 激活内层」
     if (loc.onReveal) { loc.onReveal(); return; }
     ensureGroupVisible(loc.groupId);
+    // 复合子标签命中也要先把父标签设为活动 tab（与浮窗/原生窗口分支对齐，票 26）
+    setActiveTab(loc.groupId, loc.tabId);
     if (loc.childTabId) setActiveChild(loc.groupId, loc.tabId, loc.childTabId);
-    else setActiveTab(loc.groupId, loc.tabId);
     return;
   }
   if (loc.where === "floating") {
@@ -1564,29 +1567,22 @@ export function isPanelOpenInTree(panelId: string): boolean {
 }
 
 /** 切换面板开关（Toolbar 面板下拉 & 命令面板共用）：
- *  已打开 → removeTab 隐藏；已存在但隐藏 → 显示并激活；不存在 → addTab 到默认组 */
+ *  已打开且可见 → 关闭（经 closePanelLocation：复合子标签只摘子项）；
+ *  已存在但隐藏 → 显示并激活；不存在 → addTab 到默认组 */
 export function togglePanelInTree(panelId: string): boolean {
   const panel = getPanel(panelId as string);
   if (!panel) return false;
   const loc = findPanelLocation(panelId);
   if (!loc) return openPanelInTree(panelId);
 
-  if (loc.where === "tree") {
-    // 「已打开 → 收起」只按命中所在组判断，**不去碰外层标签的活动组**：用户停在别的
-    // 标签页上点下拉「关掉这个面板」，不该被切走。内部组隐藏时走激活路径（先展开
-    // 内层组；有外层标签时一并切过去）—— 与 activatePanel / openPanelInTree 同一条路。
-    if (!loc.hidden) removeTab(loc.groupId, loc.tabId);
-    else activateLocation(loc);
-    return true;
-  }
-  if (loc.where === "floating") {
-    // 开着就整个关掉（与树里的「再点一次收起」同语义）
-    removeFloatingPanel(loc.floatingId);
-    return true;
-  }
-  // 原生窗口：与浮窗同语义 —— 再点一次收起。早先这里没有分支，会落到
-  // openPanelInTree 再开一个（同一面板出现在两个原生窗口里）。
-  removeTauriWindow(loc.label);
+  // 「已打开且可见 → 关闭」直接走 closePanelLocation —— 它已按 childTabId 分流：
+  // 复合子标签只摘掉该**子项**（树 removeChildFromCompound / 浮窗 removeChildFromFloatingTab /
+  // 原生窗口 removeChildFromCompoundTab），不连父标签/整个窗口一起关。早先这里直接
+  // removeTab(groupId, tabId) / removeFloatingPanel / removeTauriWindow，会删掉整个
+  // 父标签或整个窗口（票 26）。无 childTabId 时 closePanelLocation 的行为与原来完全一致。
+  // 隐藏时走激活路径（展开组并激活；内部布局命中带 onReveal，先切外层再切内层）。
+  if (!loc.hidden) closePanelLocation(loc);
+  else activateLocation(loc);
   return true;
 }
 
