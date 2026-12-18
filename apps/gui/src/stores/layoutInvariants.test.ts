@@ -650,3 +650,41 @@ describe("deserializeLayout — 畸形持久化条目容错（票 15）", () => 
     }
   });
 });
+
+// ── 票 20：畸形 zIndex 不能让 _floatingZCounter 变 NaN ──
+describe("deserializeLayout — 浮窗 zIndex 有限数兜底（票 20）", () => {
+  const rawWithZ = (zIndex: unknown) => ({
+    tree: { type: "group", id: "g", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+    floatingPanels: [{
+      type: "floating", id: "fp-z", x: 0, y: 0, width: 400, height: 300, zIndex,
+      group: { type: "group", id: "g-fp", tabs: [tab("notes", "t-fp")], activeTabId: "t-fp" },
+    }],
+    tauriWindows: [],
+  });
+
+  it("zIndex 非有限数（\"bad\" / null / undefined / NaN / Infinity）→ 回退 10，与 deserializeTabFloats 一致", () => {
+    for (const bad of ["bad", null, undefined, {}, NaN, Infinity, -Infinity]) {
+      const r = deserializeLayout(rawWithZ(bad) as any);
+      expect(r.floatingPanels, `zIndex=${String(bad)}`).toHaveLength(1);
+      expect(r.floatingPanels[0].zIndex, `zIndex=${String(bad)}`).toBe(10);
+    }
+  });
+
+  it("正常 zIndex 保持原值（不被改成 10）", () => {
+    expect(deserializeLayout(rawWithZ(1005) as any).floatingPanels[0].zIndex).toBe(1005);
+    expect(deserializeLayout(rawWithZ(0) as any).floatingPanels[0].zIndex).toBe(0);
+  });
+
+  it("restoreLayout 畸形 zIndex 后新浮窗 zIndex 仍是有限数（计数器没被 NaN 污染）", () => {
+    restoreLayout(rawWithZ("bad") as any);
+    expect(getFloatingPanels()[0].zIndex).toBe(10);
+    addFloatingPanel({
+      type: "group", id: "g-z20",
+      tabs: [{ id: "t-z20", panelId: "notes", title: "notes" }],
+      activeTabId: "t-z20",
+    } as any, 0, 0, 300, 200);
+    const added = getFloatingPanels()[getFloatingPanels().length - 1];
+    expect(Number.isFinite(added.zIndex)).toBe(true);
+    expect(added.zIndex).toBeGreaterThan(1000);
+  });
+});

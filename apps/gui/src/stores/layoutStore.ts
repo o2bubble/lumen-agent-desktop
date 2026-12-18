@@ -497,7 +497,11 @@ function deserializeFloating(data: any): FloatingWindow | null {
   if (group.type !== "group") return null; // corrupted data — skip
   return {
     type: "floating", id: data.id,
-    x: data.x, y: data.y, width: data.width, height: data.height, zIndex: data.zIndex,
+    x: data.x, y: data.y, width: data.width, height: data.height,
+    // 畸形 zIndex（"bad" / null / undefined / NaN）→ 回退 10，与 deserializeTabFloats 一致。
+    // 不校验的话 restoreLayout 的 `Math.max(1000, ...floatingPanels.map(f => f.zIndex))`
+    // 会变 NaN，之后所有新浮窗 zIndex 全是 NaN、层叠次序从此全乱。
+    zIndex: Number.isFinite(data.zIndex) ? data.zIndex : 10,
     // 老数据无该字段 → undefined → resolveChrome 视作全 true（传统浮窗）。
     // 形状不校验：resolveChrome 用 `!== false` 判定，垃圾值安全降级为传统形态。
     ...(data.chrome ? { chrome: data.chrome } : {}),
@@ -681,7 +685,9 @@ export function restoreLayout(data: any) {
     ...tw,
     group: refreshTitles(tw.group) as TabGroup,
   }));
-  _floatingZCounter = Math.max(1000, ...restored.floatingPanels.map((f) => f.zIndex)) + 1;
+  // 再防御一次 Number.isFinite：deserializeFloating 已兜底，但浮窗数组里混进非数值
+  // zIndex（或将来有别的入口绕过 deserializeFloating）时也不能让计数器变 NaN。
+  _floatingZCounter = Math.max(1000, ...restored.floatingPanels.map((f) => Number.isFinite(f.zIndex) ? f.zIndex : 10)) + 1;
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
   windowBus.emit(Events.LAYOUT_FLOATING_CHANGED, { floatingPanels: [...floatingPanels] }, { sticky: true });
   setTimeout(() => { _skipSave = false; }, 100);
@@ -1011,11 +1017,14 @@ export function createTauriWindowFromTab(tab: TabInstance): string {
   };
   // Dedup: skip for desktop-item-view (multiple items can have separate windows)
   if (tab.panelId !== "desktop-item-view") {
-    const existingIdx = tauriWindows.findIndex((tw) =>
+    const existing = tauriWindows.find((tw) =>
       tw.group.tabs[0]?.panelId === tab.panelId
     );
-    if (existingIdx !== -1) {
-      tauriWindows.splice(existingIdx, 1);
+    if (existing) {
+      // 走 removeTauriWindow（splice + notify + best-effort 关旧 OS 窗口），
+      // 不能直接 splice：只删注册项不关窗的话，旧原生窗口会留在屏幕上成为僵尸窗口
+      // （注册表/持久化里只剩新的）。
+      removeTauriWindow(existing.label);
     }
   }
 
@@ -3577,6 +3586,9 @@ export function applyLayoutPreset(id: string): boolean {
   if (!preset) return false;
   tree = refreshTitles(preset.build());
   floatingPanels = [];
+  // tauriWindows 刻意保留：原生子窗口是独立的 OS 窗口，不属于主布局树/预设；
+  // 切预设（含 resetLayout）只换主窗口布局，不应把用户开着的原生窗口关掉或从注册表删掉。
+  // （票 19 的语义决定：保留。「关掉原生窗口」属于 removeTauriWindow 的职责，不是预设的。）
   _floatingZCounter = 1000;
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
   windowBus.emit(Events.LAYOUT_FLOATING_CHANGED, { floatingPanels: [] }, { sticky: true });

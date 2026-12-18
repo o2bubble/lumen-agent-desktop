@@ -6,7 +6,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront, isRightmostColumn } from "./layoutStore";
 import { registerPanel, getPanel, resolveTabRender } from "./panelRegistry";
 import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs } from "./layoutStore";
-import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest } from "./layoutStore";
+import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest, applyLayoutPreset } from "./layoutStore";
 import type { TabGroup, TabInstance } from "../types/layout";
 
 // 测试环境没有 __TAURI_INTERNALS__：createTauriWindowFromTab 内部的 `invoke("create_floating_window")`
@@ -877,5 +877,183 @@ describe("isRightmostColumn — 子树全 hidden 的 split 要按不可见处理
       { ...spl("wrap", "vertical", [grp("vis-in-hidden-split")]), visibility: "hidden" },
     ]));
     expect(isRightmostColumn(getTree(), "left")).toBe(true);
+  });
+});
+
+// ── 票 18：createTauriWindowFromTab 替换同面板旧原生窗口时要关掉旧窗口 ──
+//
+// 早先对同 panelId 的已有窗口直接 `tauriWindows.splice(existingIdx, 1)` —— 不走
+// removeTauriWindow → 不关旧 OS 窗口（僵尸窗口，注册表里只剩新的）。
+describe("createTauriWindowFromTab — 替换同面板旧窗口（票 18）", () => {
+  // resetLayout（applyLayoutPreset）只清 floatingPanels，**不清 tauriWindows** → 用例自己清理
+  const createdLabels: string[] = [];
+
+  afterEach(() => {
+    setNativeWindowCloserForTest(null);
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  function create(panelId: string, label: string) {
+    createdLabels.push(label);
+    createTauriWindowFromTab({
+      id: `tab-${panelId}`,
+      panelId,
+      title: panelId,
+      icon: "notes",
+      _customLabel: label,
+    } as any);
+    return label;
+  }
+
+  it("连续两次同 panelId → registry 只剩新 label，旧 label 的 closer 被调用（只旧不新）", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const oldLabel = create("notes", "float-ticket18-old");
+    expect(getTauriWindows().filter((w) => w.group.tabs[0]?.panelId === "notes").map((w) => w.label))
+      .toEqual([oldLabel]);
+
+    const newLabel = create("notes", "float-ticket18-new");
+
+    // 注册表里只剩新窗口（旧的已被替换掉）
+    const notesWindows = getTauriWindows().filter((w) => w.group.tabs[0]?.panelId === "notes");
+    expect(notesWindows.map((w) => w.label)).toEqual([newLabel]);
+
+    // 旧窗口走了 removeTauriWindow → closer(oldLabel) 被调用一次；新窗口不关
+    expect(closer).toHaveBeenCalledTimes(1);
+    expect(closer).toHaveBeenCalledWith(oldLabel);
+    expect(closer).not.toHaveBeenCalledWith(newLabel);
+  });
+
+  it("desktop-item-view 不去重：连续两次都保留，且都不触发关窗", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const a = create("desktop-item-view", "float-desktop-item-view--item--a");
+    const b = create("desktop-item-view", "float-desktop-item-view--item--b");
+
+    const desktop = getTauriWindows().filter((w) => w.group.tabs[0]?.panelId === "desktop-item-view");
+    expect(desktop.map((w) => w.label)).toEqual([a, b]);
+    expect(closer).not.toHaveBeenCalled();
+  });
+
+  it("替换的是「第一个同 panelId 窗口」时的其他 panelId 窗口不受影响", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+
+    const notesOld = create("notes", "float-ticket18-notes-old");
+    const other = create("terminal", "float-ticket18-terminal");
+    create("notes", "float-ticket18-notes-new");
+
+    const labels = getTauriWindows().map((w) => w.label);
+    expect(labels).not.toContain(notesOld);
+    expect(labels).toContain(other);
+    expect(labels).toContain("float-ticket18-notes-new");
+    expect(closer).toHaveBeenCalledTimes(1);
+    expect(closer).toHaveBeenCalledWith(notesOld);
+  });
+});
+
+// ── 票 19：applyLayoutPreset 保留 tauriWindows（原生窗口不属于预设） ──
+describe("applyLayoutPreset — 保留 tauriWindows（票 19）", () => {
+  const createdLabels: string[] = [];
+
+  afterEach(() => {
+    while (createdLabels.length) removeTauriWindow(createdLabels.pop()!);
+  });
+
+  function create(panelId: string, label: string) {
+    createdLabels.push(label);
+    createTauriWindowFromTab({
+      id: `tab-${panelId}`, panelId, title: panelId, icon: "notes", _customLabel: label,
+    } as any);
+    return label;
+  }
+
+  it("applyLayoutPreset(\"dense\") 后 1 个 tauri 窗口仍在；浮窗被清空", () => {
+    const label = create("notes", "float-ticket19-dense");
+    const grp: TabGroup = {
+      type: "group", id: "g-fp19",
+      tabs: [{ id: "t-fp19", panelId: "terminal", title: "Terminal", icon: "terminal" }],
+      activeTabId: "t-fp19", tabStyle: "tabs",
+    };
+    addFloatingPanel(grp, 0, 0, 300, 200);
+
+    const ok = applyLayoutPreset("dense");
+    expect(ok).toBe(true);
+
+    expect(getTauriWindows().map((w) => w.label)).toContain(label);
+    expect(getFloatingPanels()).toHaveLength(0);
+  });
+
+  it("resetLayout() 后 tauri 窗口仍在（不抛错）", () => {
+    const label = create("notes", "float-ticket19-reset");
+    expect(() => resetLayout()).not.toThrow();
+    expect(getTauriWindows().map((w) => w.label)).toContain(label);
+  });
+
+  it("applyLayoutPreset 切换不调关窗（原生窗口是独立 OS 窗口，不属于预设）", () => {
+    const closer = vi.fn(async () => {});
+    setNativeWindowCloserForTest(closer);
+    const label = create("notes", "float-ticket19-noclose");
+
+    applyLayoutPreset("dense");
+    resetLayout();
+
+    expect(getTauriWindows().map((w) => w.label)).toContain(label);
+    expect(closer).not.toHaveBeenCalled();
+    setNativeWindowCloserForTest(null);
+  });
+});
+
+// ── 票 20：畸形 zIndex 不能让 _floatingZCounter 变 NaN ──
+describe("畸形浮窗 zIndex 容错（票 20）", () => {
+  const floatingSnapshot = (zIndex: unknown) => ({
+    tree: { type: "group", id: "g", tabs: [{ id: "t1", panelId: "notes", title: "notes" }], activeTabId: "t1" },
+    floatingPanels: [{
+      type: "floating", id: "fp-z", x: 0, y: 0, width: 400, height: 300, zIndex,
+      group: { type: "group", id: "g-fp", tabs: [{ id: "t-fp", panelId: "terminal", title: "Terminal" }], activeTabId: "t-fp" },
+    }],
+    tauriWindows: [],
+  });
+
+  it("deserializeLayout 浮窗 zIndex: \"bad\" / null / undefined / {} → 10", () => {
+    for (const bad of ["bad", null, undefined, {}, [], true]) {
+      const r = deserializeLayout(floatingSnapshot(bad) as any);
+      expect(r.floatingPanels, `zIndex=${JSON.stringify(bad)}`).toHaveLength(1);
+      expect(r.floatingPanels[0].zIndex, `zIndex=${JSON.stringify(bad)}`).toBe(10);
+    }
+  });
+
+  it("正常 zIndex（1005）保持原值，不被改成 10", () => {
+    const r = deserializeLayout(floatingSnapshot(1005) as any);
+    expect(r.floatingPanels[0].zIndex).toBe(1005);
+  });
+
+  it("restoreLayout 畸形 zIndex 快照后 addFloatingPanel 得到有限 zIndex（不是 NaN），且恢复的浮窗 zIndex=10", () => {
+    restoreLayout(floatingSnapshot("bad") as any);
+    expect(getFloatingPanels()[0].zIndex).toBe(10);
+
+    const grp: TabGroup = {
+      type: "group", id: "g-new20",
+      tabs: [{ id: "t-new20", panelId: "terminal", title: "Terminal", icon: "terminal" }],
+      activeTabId: "t-new20", tabStyle: "tabs",
+    };
+    addFloatingPanel(grp, 0, 0, 300, 200);
+    const added = getFloatingPanels()[getFloatingPanels().length - 1];
+    expect(Number.isFinite(added.zIndex)).toBe(true);
+    expect(added.zIndex).toBeGreaterThan(1000);
+  });
+
+  it("restoreLayout 正常高 zIndex（2000）→ 新浮窗 zIndex 有限且大于旧值", () => {
+    restoreLayout(floatingSnapshot(2000) as any);
+    expect(getFloatingPanels()[0].zIndex).toBe(2000);
+    addFloatingPanel({
+      type: "group", id: "g-new20b",
+      tabs: [{ id: "t-new20b", panelId: "terminal", title: "Terminal", icon: "terminal" }],
+      activeTabId: "t-new20b",
+    }, 0, 0, 300, 200);
+    const added = getFloatingPanels()[getFloatingPanels().length - 1];
+    expect(added.zIndex).toBe(2001);
   });
 });
