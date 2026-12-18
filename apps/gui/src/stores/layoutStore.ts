@@ -362,7 +362,9 @@ function deserializeTab(data: any): TabInstance {
   // 只有字符串才是有效图标说明符（内置键或 `svg:`）；旧版遗留数据把 icon 存成了
   // ReactNode 对象（truthy 但非法），必须丢弃回退 registry
   const iconKey = (typeof data.icon === "string" ? data.icon as IconSpec : undefined) ?? getPanel(data.panelId)?.icon;
-  const children = Array.isArray(data.children) ? data.children.map(deserializeTab) : undefined;
+  const children = Array.isArray(data.children)
+    ? data.children.filter((c: any) => c && typeof c === "object").map(deserializeTab)
+    : undefined;
   return {
     id: data.id,
     panelId: data.panelId,
@@ -459,7 +461,9 @@ function sanitizeSizes(raw: unknown, n: number): number[] {
 
 function deserializeNode(data: any): LayoutNode {
   if (data.type === "split") {
-    const children = Array.isArray(data.children) ? data.children.map(deserializeNode) : [];
+    const children = Array.isArray(data.children)
+      ? data.children.filter((c: any) => c && typeof c === "object").map(deserializeNode)
+      : [];
     return {
       type: "split", id: data.id, direction: data.direction === "vertical" ? "vertical" : "horizontal",
       children,
@@ -471,7 +475,11 @@ function deserializeNode(data: any): LayoutNode {
   }
   return {
     type: "group", id: data.id,
-    tabs: data.tabs.map(deserializeTab),
+    // 畸形持久化数据：`tabs` 可能不是数组（null/字符串/缺字段）→ 按空组处理，
+    // 而不是让 `.map` 抛错把整份用户布局带走（restoreLayout 一抛就回退默认布局）
+    tabs: Array.isArray(data.tabs)
+      ? data.tabs.filter((t: any) => t && typeof t === "object").map(deserializeTab)
+      : [],
     activeTabId: data.activeTabId,
     ...(data.tabStyle ? { tabStyle: data.tabStyle } : {}),
     ...(data.visibility ? { visibility: data.visibility } : {}),
@@ -483,6 +491,8 @@ function deserializeNode(data: any): LayoutNode {
 }
 
 function deserializeFloating(data: any): FloatingWindow | null {
+  // 畸形条目（null / 非对象 / 缺 group）直接丢弃，单个坏条目不能把整份布局带走
+  if (!data || typeof data !== "object" || !data.group || typeof data.group !== "object") return null;
   const group = deserializeNode(data.group);
   if (group.type !== "group") return null; // corrupted data — skip
   return {
@@ -501,6 +511,7 @@ function deserializeFloating(data: any): FloatingWindow | null {
 }
 
 function deserializeTauriWindow(data: any): TauriWindow | null {
+  if (!data || typeof data !== "object" || !data.group || typeof data.group !== "object") return null;
   const group = deserializeNode(data.group);
   if (group.type !== "group") return null;
   return { type: "tauri", id: data.id, label: data.label, x: data.x, y: data.y, width: data.width, height: data.height, group };
@@ -508,7 +519,7 @@ function deserializeTauriWindow(data: any): TauriWindow | null {
 
 /** 与 serializeLayout 的 isEphemeral 语义一致 — 复合组 tab(panelId="") 的 getPanel 为 undefined，不算 ephemeral */
 function isEphemeralTab(t: any): boolean {
-  return getPanel(t.panelId)?.userManaged === false;
+  return getPanel(t?.panelId)?.userManaged === false;
 }
 
 export function deserializeLayout(raw: any): {
@@ -528,10 +539,10 @@ export function deserializeLayout(raw: any): {
     // 回显当前版本：serializeLayout 写什么、deserializeLayout 就回什么（对称）
     version: LAYOUT_SCHEMA_VERSION,
     tree: deserializeNode(data.tree),
-    floatingPanels: ((data.floatingPanels || []) as any[])
+    floatingPanels: (Array.isArray(data.floatingPanels) ? data.floatingPanels : [])
       .map(deserializeFloating)
       .filter((fp: any) => fp && !fp.group?.tabs?.some(isEphemeralTab)) as FloatingWindow[],
-    tauriWindows: ((data.tauriWindows || []) as any[])
+    tauriWindows: (Array.isArray(data.tauriWindows) ? data.tauriWindows : [])
       .map(deserializeTauriWindow)
       .filter((tw: any) => tw && !tw.group?.tabs?.some(isEphemeralTab)) as TauriWindow[],
   };
@@ -607,11 +618,14 @@ function refreshTitles(node: LayoutNode): LayoutNode {
   if (node.type === "group") {
     const tabs = node.tabs.map((t) => {
       // 先刷新复合 tab 的 children — 旧持久化数据(合并面板时)把硬编码英文标题存进了
-      // children,不刷新会一直在 bar 上显示英文
+      // children,不刷新会一直在 bar 上显示英文；icon 同理（旧值/已弃用键）也要
+      // 按 registry 优先刷新 —— 与 deserializeTab 对单标签的规则一致。
       const children = t.children?.map((c) => {
         const cp = getPanel(c.panelId);
         const cTitle = cp?.title ?? c.title;
-        return cTitle !== c.title ? { ...c, title: cTitle } : c;
+        const cIcon = cp?.icon ?? c.icon;
+        if (cTitle === c.title && cIcon === c.icon) return c;
+        return { ...c, title: cTitle, ...(cIcon ? { icon: cIcon } : {}) };
       });
       // 复合 tab 本身无 panel 定义，标题跟随活跃子面板（已刷新）；普通 tab 从 registry 取。
       // 判据用 activeChildOf（与渲染/序列化同一套），不各写一份 children 查找。
@@ -627,6 +641,14 @@ function refreshTitles(node: LayoutNode): LayoutNode {
           return { ...t, title, layout };
         }
         return { ...t, title: m.title, icon: m.icon, layout };
+      }
+      // 幂等：title / children / layout 全都没变 → 返回原对象，不造新引用
+      if (
+        title === t.title &&
+        (children === undefined ? t.children === undefined : !!t.children && children.every((c, i) => c === t.children![i])) &&
+        layout === t.layout
+      ) {
+        return t;
       }
       return {
         ...t,
@@ -2062,8 +2084,10 @@ export function isRightmostColumn(root: LayoutNode, groupId: string): boolean {
     if (p.split.direction === "horizontal") {
       sawHorizontal = true;
       const rightSide = p.split.children.slice(p.index + 1);
-      // 右边还有**可见**兄弟 → 这一列不是最右
-      if (rightSide.some((c) => (c.visibility ?? "expanded") !== "hidden")) return false;
+      // 右边还有**可见**兄弟 → 这一列不是最右。
+      // 用 isSubtreeHidden（与渲染层 getVis 同一判据）：子树全 hidden 的 split
+      // 自身 visibility 还是 expanded，只查直接兄弟会把整列的隐藏包装当成可见。
+      if (rightSide.some((c) => !isSubtreeHidden(c))) return false;
     }
     cursor = p.split.id;
   }

@@ -3,7 +3,7 @@
 // 旧版持久化数据没有 icon 字段 → 回退到 registry 图标。
 
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
-import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront } from "./layoutStore";
+import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront, isRightmostColumn } from "./layoutStore";
 import { registerPanel, getPanel, resolveTabRender } from "./panelRegistry";
 import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs } from "./layoutStore";
 import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest } from "./layoutStore";
@@ -832,5 +832,50 @@ describe("removeTauriWindow — 关原生窗口（票 13）", () => {
     await Promise.resolve();
     expect(getTauriWindows().some((w) => w.label === label)).toBe(false);
     expect(closer).toHaveBeenCalledWith(label);
+  });
+});
+
+// ── 票 16：isRightmostColumn — 子树全 hidden 的 split 不算「右侧可见」──
+describe("isRightmostColumn — 子树全 hidden 的 split 要按不可见处理（票 16）", () => {
+  const grp = (id: string, extra: Record<string, unknown> = {}): TabGroup =>
+    ({ type: "group", id, tabs: [{ id: `${id}-t`, panelId: "sessions", title: id }], activeTabId: `${id}-t`, ...extra });
+  const spl = (id: string, dir: "horizontal" | "vertical", children: any[]): any =>
+    ({ type: "split", id, direction: dir, children, sizes: children.map(() => 100 / children.length) });
+
+  it("右侧是「split(expanded) + 唯一孩子 group hidden」→ 左侧组算最右", () => {
+    setTree(spl("root", "horizontal", [
+      grp("left"),
+      spl("wrap", "vertical", [grp("hidden-col", { visibility: "hidden" })]),
+    ]));
+    expect(isRightmostColumn(getTree(), "left")).toBe(true);
+  });
+
+  it("右侧 split 自身 visibility 显式 expanded、孩子全 hidden → 仍算最右", () => {
+    setTree(spl("root", "horizontal", [
+      grp("left"),
+      { ...spl("wrap", "vertical", [grp("h1", { visibility: "hidden" }), grp("h2", { visibility: "hidden" })]), visibility: "expanded" },
+    ]));
+    expect(isRightmostColumn(getTree(), "left")).toBe(true);
+  });
+
+  it("右侧 split 里有至少一个可见孩子 → 仍不是最右（不回归）", () => {
+    setTree(spl("root", "horizontal", [
+      grp("left"),
+      spl("wrap", "vertical", [grp("h1", { visibility: "hidden" }), grp("vis")]),
+    ]));
+    expect(isRightmostColumn(getTree(), "left")).toBe(false);
+  });
+
+  it("右侧有可见组（直接兄弟）→ 不是最右（不回归）", () => {
+    setTree(spl("root", "horizontal", [grp("left"), grp("right")]));
+    expect(isRightmostColumn(getTree(), "left")).toBe(false);
+  });
+
+  it("右侧 split 自身 visibility hidden → 算最右", () => {
+    setTree(spl("root", "horizontal", [
+      grp("left"),
+      { ...spl("wrap", "vertical", [grp("vis-in-hidden-split")]), visibility: "hidden" },
+    ]));
+    expect(isRightmostColumn(getTree(), "left")).toBe(true);
   });
 });

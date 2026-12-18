@@ -1337,6 +1337,17 @@ function executeDrop(explicitTarget?: DropTarget) {
       ? (document.querySelector(`[data-tab-layout="${ownerTabId}"]`) as HTMLElement | null)
       : null;
     if (tab && owner && hostEl) {
+      // 票 14：内部布局只剩 1 个标签时不能「拖到空白 → 变内部浮窗」——
+      // 先判再建（`removeTab` 的保护在创建之后，建完再被拦 = 复制一份）。
+      // compound 子标签的浮出不在本保护适用范围（走 removeChildFromCompound，不清空内部布局）。
+      if (!dragState.compoundParentId) {
+        const innerN = getInnerLayoutTabCount(dragState.sourceGroupId, tab.id);
+        if (innerN !== null && innerN <= 1) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          dragState.tab = null;
+          return;
+        }
+      }
       const r = hostEl.getBoundingClientRect();
       const newId = createTabFloatFromTab(
         owner.groupId, owner.tab.id, tab,
@@ -1725,10 +1736,23 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
   // （owner 是它所属的外层标签，浮窗挂在那里、跟着那个标签一起隐藏/恢复。）
   const owner = tabInGroup ? null : findOwnerOfInnerGroup(getTree(), groupId);
+  // ⚠️ 「浮到本标签内」的语义是「从内部布局搬进浮窗」—— 内部布局只剩 1 个标签时
+  // 搬走会让内部布局清空：`removeTab` 的「最后内部标签保护」会拦下它，但浮窗已经
+  // 建好了 → 同一面板同时出现在内部布局和浮窗里（票 14：实测 floats=1 且 inner-a
+  // tabs 仍 1）。所以「先判再建」：菜单项 disabled，action 里再兜底。
+  // disabled 只是 UI 层的事，React 不会拦直接调用 action → 兜底必须留。
   const floatInsideItem: ContextMenuItem[] = owner && !isCompoundChild
     ? [{
         label: t("layout.floatInsideTab"),
+        disabled: lastInnerTab,
         action: () => {
+          // 兜底：disabled 拦不住直接调用 action；且菜单建好到点击之间布局可能变过
+          // （用户又往内部布局里拖了一个标签）→ 点击时按此刻的树重新判。
+          const n = getInnerLayoutTabCount(groupId, tab.id);
+          if (n !== null && n <= 1) {
+            addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+            return;
+          }
           floatTabInsideHost(owner.groupId, owner.tabId, tab);
           removeTab(groupId, tab.id);
         },
@@ -2161,6 +2185,13 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
       const hostTabId = scope.slice("tab:".length);
       const owner = findOuterGroupOfTabId(getTree(), hostTabId);
       if (owner) {
+        // 票 14：先判再建 —— 内部布局只剩 1 个标签时，`removeTab` 的保护会拦下移除，
+        // 但浮窗已经建好了 → 复制一份。这里提前拒绝，不建浮窗、不调 removeTab。
+        const n = getInnerLayoutTabCount(groupId, dragTab.id);
+        if (n !== null && n <= 1) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
         floatTabInsideHost(owner.groupId, owner.tab.id, dragTab);
         removeTab(groupId, dragTab.id);
         return;

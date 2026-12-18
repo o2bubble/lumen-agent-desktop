@@ -150,6 +150,81 @@ describe("buildTabMenu — 在标签内新建布局", () => {
   });
 });
 
+// ── 「浮到本标签内」：最后一个内部标签不能浮出（票 14）──
+//
+// 现场（2026-12-18）：内部布局只剩 1 个标签时，「浮到本标签内」先
+// `floatTabInsideHost` 建好浮窗、再 `removeTab` —— removeTab 被「最后内部标签
+// 保护」拦下，但浮窗已经建好 → 同一面板同时在内部布局和浮窗里出现。
+// 修法：先判再建 —— 菜单项 disabled；action 里再兜底（disabled 不拦直接调用）。
+
+describe("buildTabMenu — 最后一个内部标签不能「浮到本标签内」（票 14）", () => {
+  /** 外层 GID 里一个带内部布局的标签（内部布局 split 左右两组各一个标签）。 */
+  function twoInnerTabs() {
+    makeTree([tab("t-host", "sessions")]);
+    createTabLayout(GID, "t-host", "files");
+    const layout = findGroup(getTree(), GID)!.tabs[0].layout as SplitNode;
+    return {
+      left: layout.children[0] as TabGroup,
+      right: layout.children[1] as TabGroup,
+    };
+  }
+
+  function soleInnerTab() {
+    const { left, right } = twoInnerTabs();
+    closeGroup(right.id); // 内部布局只剩左组 1 个内层标签
+    const sole = findGroup(getTree(), GID)!.tabs[0].layout as TabGroup;
+    // split 收起后根直接是组，id 与 GID 不同
+    expect(sole.id).not.toBe(GID);
+    return { gid: sole.id, tab: sole.tabs[0] };
+  }
+
+  it("内部布局只剩 1 个标签时「浮到本标签内」disabled", () => {
+    const { gid, tab: innerTab } = soleInnerTab();
+    const menu = buildTabMenu(gid, innerTab);
+    const item = findItem(menu, "浮到本标签内");
+    expect(item).toBeDefined();
+    expect(item!.disabled).toBe(true);
+  });
+
+  it("内部布局有 2 个标签时「浮到本标签内」可用", () => {
+    const { left } = twoInnerTabs();
+    const item = findItem(buildTabMenu(left.id, left.tabs[0]), "浮到本标签内");
+    expect(item).toBeDefined();
+    expect(item!.disabled).toBeFalsy();
+  });
+
+  it("兜底：直接调 action（绕过 disabled）也不建浮窗、源标签仍在原组", () => {
+    const { gid, tab: innerTab } = soleInnerTab();
+    const innerTabId = innerTab.id;
+    const item = findItem(buildTabMenu(gid, innerTab), "浮到本标签内")!;
+    item.action!(); // disabled 只是 UI 层；React 不拦直接调用
+    expect(findGroup(getTree(), gid)!.tabs.map((t) => t.id)).toContain(innerTabId);
+    expect(findGroup(getTree(), GID)!.tabs[0].floats ?? []).toHaveLength(0);
+  });
+
+  it("有 2 个标签时调 action：源组少一个、浮窗多一个", () => {
+    const { left } = twoInnerTabs();
+    const innerTab = left.tabs[0];
+    const item = findItem(buildTabMenu(left.id, innerTab), "浮到本标签内")!;
+    item.action!();
+    const layout = findGroup(getTree(), GID)!.tabs[0].layout as SplitNode;
+    const allInnerTabs = (layout.children as TabGroup[]).flatMap((g) => g.tabs.map((t) => t.id));
+    expect(allInnerTabs).not.toContain(innerTab.id);
+    expect(findGroup(getTree(), GID)!.tabs[0].floats ?? []).toHaveLength(1);
+  });
+
+  it("外层标签自己带单标签内部布局时：外层标签不出「浮到本标签内」（保护只适用内部标签）", () => {
+    // 复用上面票 04 的场景：外层标签不是内层标签，菜单不给「浮到本标签内」
+    const ngid = "g-outer-not-pinned-14";
+    setTree({ type: "group", id: ngid, tabs: [tab("t-sessions", "sessions")], activeTabId: "t-sessions" });
+    createTabLayout(ngid, "t-sessions", "files");
+    const layout = findGroup(getTree(), ngid)!.tabs[0].layout as SplitNode;
+    closeGroup((layout.children[1] as TabGroup).id);
+    const menu = buildTabMenu(ngid, findGroup(getTree(), ngid)!.tabs[0]);
+    expect(findItem(menu, "浮到本标签内")).toBeUndefined();
+  });
+});
+
 // ── 更换图标：带内部布局的标签也必须有入口 ──
 //
 // 2026-12-08 用户实测报「内部包含布局的这个标签我现在怎么更换图标呢」——

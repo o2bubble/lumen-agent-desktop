@@ -543,3 +543,110 @@ describe("面板位置查找：树 / 浮窗 / 原生窗口", () => {
     expect(getTauriWindows().some((w) => w.group.tabs.some((t) => t.panelId === FREE2))).toBe(false);
   });
 });
+
+// ── 票 15：畸形持久化条目容错（不抛错、坏条目丢弃、好条目照常恢复）──
+describe("deserializeLayout — 畸形持久化条目容错（票 15）", () => {
+  it("floatingPanels: [null] / tauriWindows: [null] → 不抛错，坏条目丢弃", () => {
+    const raw = {
+      tree: { type: "group", id: "g", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+      floatingPanels: [null],
+      tauriWindows: [null],
+    };
+    expect(() => deserializeLayout(raw)).not.toThrow();
+    const r = deserializeLayout(raw);
+    expect(r.floatingPanels).toEqual([]);
+    expect(r.tauriWindows).toEqual([]);
+    // 树照常恢复，不被坏条目连累
+    expect((r.tree as any).tabs[0].panelId).toBe("sessions");
+  });
+
+  it("{ floatingPanels: [good, null] } → 好条目保留、null 丢弃", () => {
+    const goodFloating = {
+      type: "floating", id: "fp-good", x: 10, y: 20, width: 400, height: 300, zIndex: 1001,
+      group: { type: "group", id: "g-fp", tabs: [tab("notes", "t-note")], activeTabId: "t-note" },
+    };
+    const goodTauri = {
+      type: "tauri", id: "tw-good", label: "float-notes-1", x: 0, y: 0, width: 600, height: 400,
+      group: { type: "group", id: "g-tw", tabs: [tab("terminal", "t-term")], activeTabId: "t-term" },
+    };
+    const raw = {
+      tree: { type: "group", id: "g", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+      floatingPanels: [goodFloating, null],
+      tauriWindows: [goodTauri, null],
+    };
+    expect(() => deserializeLayout(raw)).not.toThrow();
+    const r = deserializeLayout(raw);
+    expect(r.floatingPanels).toHaveLength(1);
+    expect(r.floatingPanels[0].id).toBe("fp-good");
+    expect(r.floatingPanels[0].group.tabs[0].panelId).toBe("notes");
+    expect(r.tauriWindows).toHaveLength(1);
+    expect(r.tauriWindows[0].id).toBe("tw-good");
+    expect(r.tauriWindows[0].label).toBe("float-notes-1");
+  });
+
+  it("非对象 / 缺 group 的浮窗与原生窗口条目 → 丢弃不抛错", () => {
+    const raw = {
+      tree: { type: "group", id: "g", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+      floatingPanels: [42, "x", true, {}, { id: "no-group" }, { id: "bad-group", group: null }],
+      tauriWindows: [0, "y", {}, { id: "no-group" }],
+    };
+    expect(() => deserializeLayout(raw)).not.toThrow();
+    const r = deserializeLayout(raw);
+    expect(r.floatingPanels).toEqual([]);
+    expect(r.tauriWindows).toEqual([]);
+  });
+
+  it("group 的 tabs 非数组（null / undefined / 缺字段）→ 当空组，不抛 data.tabs.map", () => {
+    for (const badTabs of [null, undefined, 42, "oops", {}]) {
+      const raw = {
+        tree: { type: "group", id: "g", tabs: badTabs, activeTabId: "t1" },
+        floatingPanels: [], tauriWindows: [],
+      };
+      expect(() => deserializeLayout(raw), `tabs=${JSON.stringify(badTabs)}`).not.toThrow();
+      const r = deserializeLayout(raw);
+      expect(r.tree.type).toBe("group");
+      expect((r.tree as any).tabs).toEqual([]);
+    }
+  });
+
+  it("tabs / children 里混入 null 子项 → 过滤掉，好标签保留", () => {
+    const raw = {
+      tree: {
+        type: "group", id: "g",
+        tabs: [null, { id: "t1", panelId: "sessions", title: "sessions" }, null],
+        activeTabId: "t1",
+      },
+      floatingPanels: [{
+        type: "floating", id: "fp", x: 0, y: 0, width: 400, height: 300, zIndex: 1001,
+        group: {
+          type: "group", id: "gf",
+          tabs: [null, {
+            id: "cmp", panelId: "", title: "G",
+            children: [null, { id: "c1", panelId: "notes", title: "notes" }],
+          }],
+          activeTabId: "cmp",
+        },
+      }],
+      tauriWindows: [],
+    };
+    expect(() => deserializeLayout(raw)).not.toThrow();
+    const r = deserializeLayout(raw);
+    expect((r.tree as any).tabs).toHaveLength(1);
+    expect((r.tree as any).tabs[0].panelId).toBe("sessions");
+    expect(r.floatingPanels).toHaveLength(1);
+    expect(r.floatingPanels[0].group.tabs[0].children?.map((c) => c.panelId)).toEqual(["notes"]);
+  });
+
+  it("floatingPanels / tauriWindows 不是数组（null / 对象）→ 按空数组", () => {
+    for (const bad of [null, undefined, {}, "x"]) {
+      const raw = {
+        tree: { type: "group", id: "g", tabs: [tab("sessions", "t1")], activeTabId: "t1" },
+        floatingPanels: bad, tauriWindows: bad,
+      };
+      expect(() => deserializeLayout(raw)).not.toThrow();
+      const r = deserializeLayout(raw);
+      expect(r.floatingPanels).toEqual([]);
+      expect(r.tauriWindows).toEqual([]);
+    }
+  });
+});
