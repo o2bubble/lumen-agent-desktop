@@ -6,9 +6,8 @@ import type { ContextMenuItem } from "./ContextMenu";
 import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
-import { ROOT_EDGE_GROUPS } from "../stores/layoutAnchors";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef } from "../stores/layoutStore";
+import { getTree, findSplit, findParentSplit, findOwnerOfInnerGroup, isRightmostColumn, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabId, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1404,7 +1403,11 @@ function executeDrop(explicitTarget?: DropTarget) {
   });
 
   if (target.kind === "root-edge") {
-    const gid = ROOT_EDGE_GROUPS[target.side];
+    // 票 23：锚点组可能不在树里（chat 预设没有 chat-messages-group）——
+    // 必须解析到实际存在的组；解析不到（空树）就保持原样，绝不能 addTab 静默失败后
+    // 还 cleanSource 把标签删掉。
+    const gid = resolveRootEdgeGroup(target.side);
+    if (!gid) { dragState.tab = null; return; }
     ensureGroupVisible(gid);
     addTab(gid, newTab());
     cleanSource();

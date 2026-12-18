@@ -4,7 +4,7 @@ import { Events } from "../services/events";
 import { addStatusMessage } from "./statusMsgStore";
 import { t } from "../i18n";
 import { getPanel, getAllPanels, type PanelArea, type PanelDefinition } from "./panelRegistry";
-import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS } from "./layoutAnchors";
+import { LAYOUT_GROUP_IDS as G, PINNED_GROUPS, ROOT_EDGE_GROUPS } from "./layoutAnchors";
 
 export { PINNED_GROUPS };
 // ── 默认布局树 — 替换旧的固定四槽位 ──
@@ -1136,6 +1136,48 @@ export function findFirstGroup(node: LayoutNode): TabGroup | null {
     if (g) return g;
   }
   return null;
+}
+
+/**
+ * 找树里第一个 `tabStyle` 匹配的组（前序；递归进 tag.layout）。
+ *
+ * 用 `walkChildren` 走 —— 与 findGroup / findFirstGroup 同一套遍历，
+ * 不会漏掉内部布局里的组。
+ */
+function findFirstGroupByStyle(node: LayoutNode, style: TabGroup["tabStyle"]): TabGroup | null {
+  if (node.type === "group" && node.tabStyle === style) return node;
+  for (const child of walkChildren(node)) {
+    const g = findFirstGroupByStyle(child, style);
+    if (g) return g;
+  }
+  return null;
+}
+
+/**
+ * 拖到窗口四边（root-edge）时，标签实际落进哪个组。
+ *
+ * `ROOT_EDGE_GROUPS[side]` 只是历史锚点 —— 某些预设里那个组根本不存在
+ *（票 23：chat 预设没有 `chat-messages-group`，消息区在 `editor-area` 标签的
+ * 内部布局里）→ 若照旧 `addTab(ROOT_EDGE_GROUPS[side])`，`mapGroup` 找不到组会
+ * 静默不添加，调用方却接着 `cleanSource()` 删掉源标签 → **标签凭空消失**。
+ *
+ * 回退顺序：
+ *  - 首选锚点组在树里存在 → 用它；
+ *  - `side === "right"`：第一个 `activity-right` 组 → 第一个 `activity` 组
+ *    → 第一个组（树里实在没有 activity 风格的组时兜底）；
+ *  - 其它侧：第一个组。
+ * 空树（一个组都没有）→ `null`：调用方必须「不添加、不删源」。
+ */
+export function resolveRootEdgeGroup(side: "left" | "right" | "top" | "bottom"): string | null {
+  const preferred = ROOT_EDGE_GROUPS[side];
+  if (findGroup(tree, preferred)) return preferred;
+  if (side === "right") {
+    const activityRight = findFirstGroupByStyle(tree, "activity-right");
+    if (activityRight) return activityRight.id;
+    const activity = findFirstGroupByStyle(tree, "activity");
+    if (activity) return activity.id;
+  }
+  return findFirstGroup(tree)?.id ?? null;
 }
 
 /**

@@ -6,7 +6,7 @@ import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { resetLayout, serializeLayout, deserializeLayout, addFloatingPanel, addTab, mergeIntoTab, removeChildFromCompound, dissolveCompoundGroup, getTree, findGroup, setTree, toggleLeftColumn, minimizeFloating, restoreFloating, getMinimizedFloatingPanels, getFloatingPanels, bringFloatingToFront, isRightmostColumn } from "./layoutStore";
 import { registerPanel, getPanel, resolveTabRender } from "./panelRegistry";
 import { openPanelInTree, togglePanelInTree, isPanelOpenInTree, removeFloatingPanel, closePanelLocation, moveChildBetweenTabs } from "./layoutStore";
-import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest, applyLayoutPreset } from "./layoutStore";
+import { createTauriWindowFromTab, getTauriWindows, removeTauriWindow, restoreLayout, setNativeWindowCloserForTest, applyLayoutPreset, resolveRootEdgeGroup } from "./layoutStore";
 import type { TabGroup, TabInstance } from "../types/layout";
 
 // 测试环境没有 __TAURI_INTERNALS__：createTauriWindowFromTab 内部的 `invoke("create_floating_window")`
@@ -1055,5 +1055,100 @@ describe("畸形浮窗 zIndex 容错（票 20）", () => {
     }, 0, 0, 300, 200);
     const added = getFloatingPanels()[getFloatingPanels().length - 1];
     expect(added.zIndex).toBe(2001);
+  });
+});
+
+// ── 票 23：root-edge 落点目标组不存在时回退（chat 预设右缘 → 别丢标签） ──
+describe("resolveRootEdgeGroup — root-edge 落点回退（票 23）", () => {
+  it("default 预设：right → chat-messages-group（锚点组存在，原样返回）", () => {
+    applyLayoutPreset("default");
+    expect(resolveRootEdgeGroup("right")).toBe("chat-messages-group");
+  });
+
+  it("dense 预设：right → chat-messages-group（锚点组存在）", () => {
+    applyLayoutPreset("dense");
+    expect(resolveRootEdgeGroup("right")).toBe("chat-messages-group");
+  });
+
+  it("chat 预设：right → 非 chat-messages-group，且返回的组在树里真实存在", () => {
+    applyLayoutPreset("chat");
+    const gid = resolveRootEdgeGroup("right");
+    expect(gid).not.toBe("chat-messages-group");
+    expect(gid).toBeTruthy();
+    expect(findGroup(getTree(), gid!)).not.toBeNull();
+    // chat 预设没有 activity-right 组 → 退到第一个 activity 组（sidebar-left）
+    expect(findGroup(getTree(), gid!)?.tabStyle).toBe("activity");
+  });
+
+  it("chat 预设：解析出的组 addTab 之后新 tab 真的在树里（不再静默丢）", () => {
+    applyLayoutPreset("chat");
+    const gid = resolveRootEdgeGroup("right")!;
+    const before = findGroup(getTree(), gid)!.tabs.length;
+    addTab(gid, { id: "moved-tab-23", panelId: "notes", title: "Notes" });
+
+    const after = findGroup(getTree(), gid)!;
+    expect(after.tabs.map((t) => t.id)).toContain("moved-tab-23");
+    expect(after.tabs.length).toBe(before + 1);
+
+    // 对照：旧的锚点组 addTab 仍是静默 no-op（证明上面的解析确实必要）
+    addTab("chat-messages-group", { id: "ghost-tab-23", panelId: "notes", title: "Notes" });
+    expect(findGroup(getTree(), "chat-messages-group")).toBeNull();
+  });
+
+  it("其它侧别：锚点缺失时退到树里第一个组；空树返回 null", () => {
+    applyLayoutPreset("chat");
+    // chat 预设有 sidebar-left / editor-area / bottom-panel → 照常命中锚点
+    expect(resolveRootEdgeGroup("left")).toBe("sidebar-left");
+    expect(resolveRootEdgeGroup("top")).toBe("editor-area");
+    expect(resolveRootEdgeGroup("bottom")).toBe("bottom-panel");
+
+    // 只含一个普通组的树：left 锚点(sidebar-left)缺失 → findFirstGroup
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [{ type: "group", id: "only-group", tabs: [{ id: "t1", panelId: "notes", title: "Notes" }], activeTabId: "t1" }],
+    });
+    expect(resolveRootEdgeGroup("left")).toBe("only-group");
+    expect(resolveRootEdgeGroup("right")).toBe("only-group");
+  });
+
+  it("right 兜底顺序：无 activity-right → activity；两者都没有 → findFirstGroup", () => {
+    // 只有 activity 组（无 activity-right、无 chat-messages-group）
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [
+        { type: "group", id: "plain-first", tabs: [{ id: "t1", panelId: "notes", title: "Notes" }], activeTabId: "t1" },
+        { type: "group", id: "act", tabStyle: "activity", tabs: [{ id: "t2", panelId: "files", title: "Files" }], activeTabId: "t2" },
+      ],
+    });
+    expect(resolveRootEdgeGroup("right")).toBe("act");
+
+    // 两者都没有 → 第一个组
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [{ type: "group", id: "plain-first", tabs: [{ id: "t1", panelId: "notes", title: "Notes" }], activeTabId: "t1" }],
+    });
+    expect(resolveRootEdgeGroup("right")).toBe("plain-first");
+  });
+
+  it("right 兜底会递归进 tab.layout（内部布局里的 activity-right 组也算）", () => {
+    setTree({
+      type: "split", id: "root", direction: "horizontal", sizes: [100],
+      children: [
+        { type: "group", id: "outer", tabs: [
+          { id: "t1", panelId: "notes", title: "Notes" },
+          {
+            id: "t-host", panelId: "", title: "host",
+            layout: {
+              type: "split", id: "in-root", direction: "horizontal", sizes: [100],
+              children: [
+                { type: "group", id: "inner-plain", tabs: [{ id: "it1", panelId: "files", title: "Files" }], activeTabId: "it1" },
+                { type: "group", id: "inner-right", tabStyle: "activity-right", tabs: [{ id: "it2", panelId: "plan", title: "Plan" }], activeTabId: "it2" },
+              ],
+            },
+          },
+        ], activeTabId: "t1" },
+      ],
+    });
+    expect(resolveRootEdgeGroup("right")).toBe("inner-right");
   });
 });

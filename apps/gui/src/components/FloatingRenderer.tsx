@@ -1,10 +1,10 @@
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
 import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
-import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFloatingChrome, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating } from "../stores/layoutStore";
+import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFloatingChrome, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating, resolveRootEdgeGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
-import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, ROOT_EDGE_GROUPS } from "./LayoutRenderer";
+import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget } from "./LayoutRenderer";
 import { showCtxMenu, ctxMenuSeq } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
 import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
@@ -564,7 +564,10 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
                     icon: t.icon,
                   });
                   if (target.kind === "root-edge") {
-                    const gid = ROOT_EDGE_GROUPS[target.side];
+                    // 票 23：锚点组可能不在树里（chat 预设没有 chat-messages-group）——
+                    // 用解析后的实际组；解析不到（空树）就保持原样，不要关掉浮窗把标签弄丢。
+                    const gid = resolveRootEdgeGroup(target.side);
+                    if (!gid) return;
                     ensureGroupVisible(gid);
                     group.tabs.forEach((t) => addTab(gid, newTab(t)));
                   } else {
