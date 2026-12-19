@@ -337,6 +337,15 @@ export function computeAbsorb(node: SplitNode): number[] {
 
 // ── Resize hook（DOM 直写 + RAF，松手同步，保证 60fps） ──
 
+/**
+ * 正在拖分隔条（按下 → 松手）。
+ *
+ * 悬停展开的折叠列被拖它的分隔条时，指针停在分隔条上（在组 DOM 之外）→ mouseleave
+ * 安排 1.5s 收回；不阻塞收回的话拖到一半列自己收起、wrapper 变回 `0 0 auto`，
+ * 拖动被打断（用户实测拖不动/拖一下就断）。`hoverCollapseBlocked` 把这段算「正在交互」。
+ */
+let dividerDragActive = false;
+
 function useSplitResize(
   splitId: string,
   dividerIndex: number,
@@ -371,6 +380,7 @@ function useSplitResize(
     const elA = childRefs.current[dividerIndex];
     const elB = childRefs.current[dividerIndex + 1];
     if (!elA || !elB) return;
+    dividerDragActive = true;
 
     // ⚠️ 不能用 filter(Boolean) —— 有隐藏子节点时它把数组压缩, 索引整体前移,
     // 而 dividerIndex 是**原始 children 索引** → px[dividerIndex+1] 取到 undefined
@@ -436,6 +446,7 @@ function useSplitResize(
       document.removeEventListener("mouseup", onUp);
       document.body.style.userSelect = prevUserSelect;
       iframes.forEach((f) => { (f as HTMLElement).style.pointerEvents = ""; });
+      dividerDragActive = false;
 
       // 用 DOM 最终尺寸反算百分比, 写回完整的 sizes(含隐藏节点)。
       // 折叠条保留 originalSizes；吸收者要扣掉重排时 flex-grow 会分走的部分（见 sizesFromDomPx）。
@@ -675,9 +686,14 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
   const containerRef = useRef<HTMLDivElement>(null);
   const childRefs = useRef<(HTMLDivElement | null)[]>([]);
   /** 子节点是否折叠成条（与 children 对齐）—— 每次渲染刷新，drag 起始时快照。
-   *  折叠条不参与分隔条拖动的 px 归一化（见 useSplitResize / sizesFromDomPx）。 */
+   *  折叠条不参与分隔条拖动的 px 归一化（见 useSplitResize / sizesFromDomPx）。
+   *  ⚠️ 悬停展开 / 钉住（hold）的折叠列此刻渲染的是正常面板（`0 1 X%`），
+   *  不再是一条 48px 的条 —— 必须按参与节点算，否则拖它旁边的分隔条时
+   *  applyDividerDelta 第一行就因 participates[A]=false 直接 return null（用户实测拖不动）。 */
   const collapsedFlagsRef = useRef<boolean[]>([]);
-  collapsedFlagsRef.current = node.children.map((c) => getVis(c) === "collapsed");
+  collapsedFlagsRef.current = node.children.map(
+    (c) => getVis(c) === "collapsed" && !isChildHoverOpened(c),
+  );
   /** 折叠包装列的悬停计时器（每个子列一个）—— 与组内的 hoverTimer 同一套 300ms 语义 */
   const colHoverTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useCollapseAnimation(node, childRefs);
@@ -994,12 +1010,15 @@ export const HOVER_COLLAPSE_RECHECK_MS = 500;
  *  1. 右键菜单开着（`peekCtxMenu()` 非空 —— 菜单是 App 根渲染的，不在组的 DOM 里，
  *     不能靠「指针是否在组内」判断）；
  *  2. 有模态对话框开着（`[data-modal-root]` 元素存在 —— 各对话框根节点统一打的标记）；
- *  3. 焦点仍在组的 DOM 里（输入框 / 弹层里的表单）。
+ *  3. 焦点仍在组的 DOM 里（输入框 / 弹层里的表单）；
+ *  4. 正在拖分隔条（用户实测：悬停展开的侧栏，指针移到分隔条上就 mouseleave，
+ *     1.5s 后自己收起 → 拖到一半被收回打断）。
  */
 export function hoverCollapseBlocked(groupEl: Element | null): boolean {
   if (typeof document === "undefined") return false;
   if (peekCtxMenu() !== null) return true;
   if (document.querySelector("[data-modal-root]")) return true;
+  if (dividerDragActive) return true;
   return !!groupEl && groupEl.contains(document.activeElement);
 }
 
