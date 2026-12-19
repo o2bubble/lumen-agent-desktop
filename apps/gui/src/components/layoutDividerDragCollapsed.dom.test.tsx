@@ -104,26 +104,29 @@ function mouseup(clientX: number) {
 }
 
 describe("拖动 A|B 分隔条时折叠条 C 的份额不被写进 sizes", () => {
-  it("拖完：sizes[2] 仍 = 30，A+B = 70 按 px 比例，总和 100（旧实现 sizes[2] ≈ 6.3）", () => {
+  it("拖完：sizes[2] 仍 = 30，A/B 还原拖动位置（吸收者扣掉 flex-grow 的 free），总和 100", () => {
     act(() => setTree(tree()));
     act(() => { root.render(<LayoutRenderer />); });
 
     const { divider, split, kids } = splitParts();
-    // 初始 px：A 500、B 200、折叠条 C 48（条宽，不是份额）
-    // 拖 100px：A 500→600、B 200→300（模拟浏览器的 flex 重新分配结果）
-    const setWidths = mockWidths(kids, split, [500, 0, 200, 0, 48]);
+    // 浏览器实际渲染（容器 1000px，TAG 条 48、分隔条 2×8）：
+    //   A basis 50% = 500；B basis 20% = 200、grow 30（absorb）分走 free 236 → 436
+    //   → 初始 [500, 436, 48]
+    // 拖 100px：onMove 写 A=60.00%、B=33.60%（百分比按**容器总宽** 1000）：
+    //   → 最终 [600, 336, 48]（600+336+48+16 = 1000，不溢出）
+    const setWidths = mockWidths(kids, split, [500, 0, 436, 0, 48]);
 
     mousedown(divider, 500);
-    setWidths([600, 0, 300, 0, 48]);
+    setWidths([600, 0, 336, 0, 48]);
     mousemove(600);
     mouseup(600);
 
     const sizes = (getTree() as any).sizes as number[];
     // 折叠条份额原样保留（旧实现被压成 48/(600+300+48)*100 ≈ 5.07 或实测场景的 6.3）
     expect(sizes[2]).toBe(30);
-    // 参与节点按 keepTotal = 100 - 30 = 70 归一化：600/900*70、300/900*70
-    expect(sizes[0]).toBeCloseTo((600 / 900) * 70, 1);
-    expect(sizes[1]).toBeCloseTo((300 / 900) * 70, 1);
+    // 回写：A 600px → 60%；B (336 - 236 free) → 10%；重渲染 B=100+236=336 == 松手位置
+    expect(sizes[0]).toBeCloseTo(60, 1);
+    expect(sizes[1]).toBeCloseTo(10, 1);
     expect(sizes.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 5);
   });
 

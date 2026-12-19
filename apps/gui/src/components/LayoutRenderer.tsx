@@ -192,53 +192,147 @@ const ICON_BAR_BASE = {
 // ── 分隔条拖动数学（纯函数, 供单测锁定回归）──
 
 /** 拖动中：把 delta 施加到相邻两个可见面板, 返回归一化后的百分比数组。
- *  px[i] 与 children 索引对齐；px[i] <= 0 表示该子节点隐藏(display:none 无 DOM)。
- *  返回 null = 本次 delta 不可应用(相邻面板不可见/总量为 0)。 */
+ *  px[i] 与 children 索引对齐；hidden 的 px 为 0、visible 为 false(不参与)。
+ *
+ *  `totalSize`（容器总宽/高）—— 传了就用它当分母 = `flex: 0 0 X%` 的真实解析基准。
+ *  不传时退回「参与节点像素和」(旧语义)。折叠条(48px)/分隔条(8px)这些固定像素
+ *  不在参与和里 → 分母偏小 → 拖动时 pct 偏大；松手回写又按另一套分母算
+ *  → 用户实测「松手后侧边栏比松手位置窄一截」。
+ *  返回 null = 本次 delta 不可应用(相邻面板不可见/分母为 0)。 */
 export function applyDividerDelta(
   px: number[],
   dividerIndex: number,
   delta: number,
   visible: boolean[],
+  totalSize?: number,
 ): number[] | null {
   // 相邻不可见 → 不拖动(否则空间会"分"给隐藏节点, 松手比例错乱)
   if (!visible[dividerIndex] || !visible[dividerIndex + 1]) return null;
+  const a = px[dividerIndex];
+  const b = px[dividerIndex + 1];
+  const min = 80;
+  // 相邻两面板此消彼长, 各自保留最小宽度。
+  // 夹 delta 而不是分别夹两边: 分别夹会让 a + b 的总和漂移(拖动就溢出/留白)。
+  const d = Math.max(min - a, Math.min(b - min, delta));
   const next = [...px];
-  next[dividerIndex] = Math.max(80, next[dividerIndex] + delta);
-  next[dividerIndex + 1] = Math.max(80, next[dividerIndex + 1] - delta);
-  // 归一化只用可见元素的总和: 隐藏节点保留原值但 display:none,
-  // 若计入 total 会让可见面板永远填不满容器(留白)。
-  const total = next.reduce((a, b, i) => (visible[i] ? a + b : a), 0);
-  if (total <= 0) return null;
-  return next.map((v, i) => (visible[i] ? (v / total) * 100 : 0));
+  next[dividerIndex] = a + d;
+  next[dividerIndex + 1] = b - d;
+  // 归一化到 100% 的分母：`flex: 0 0 X%` 的百分比解析基准是**容器总宽**。
+  // 传了 totalSize 就必须用它 —— 除以「参与节点像素和」会漏掉折叠条/分隔条
+  // 这些固定像素；没传（旧调用形态）才退回参与和。
+  const partTotal = next.reduce((s, v, i) => (visible[i] ? s + v : s), 0);
+  const denom = totalSize != null && totalSize > 0 ? totalSize : partTotal;
+  if (denom <= 0) return null;
+  return next.map((v, i) => (visible[i] ? (v / denom) * 100 : 0));
+}
+
+/** 松手回写用的额外信息 —— 见 sizesFromDomPx 注释。 */
+export interface DividerDropOptions {
+  /** 与 children 对齐：折叠条（DOM 尺寸是内容条宽，不是布局份额） */
+  collapsed?: boolean[];
+  /** 与 children 对齐：渲染时的 flex-grow 权重（absorb，与 SplitView 同一份计算） */
+  absorb?: number[];
+  /** 容器尺寸（offsetWidth/offsetHeight）—— 有折叠条时用来扣掉吸收者将分走的 grow */
+  totalSize?: number;
 }
 
 /** 松手时：用 DOM 实测像素反算百分比, 写回完整 sizes(隐藏位归 0)。
  *  index 与 children 对齐——曾用顺序游标, 隐藏节点不占位时游标错位,
  *  把可见面板的尺寸写到隐藏节点上。
  *
- *  `collapsed`（可选；与 children 对齐）标出**折叠条**子节点：它们的 DOM 宽度
+ *  `collapsed`（与 children 对齐）标出**折叠条**子节点：它们的 DOM 宽度
  *  是内容条尺寸（~48px），不是布局份额 —— 若按 px 摊进归一化，折叠条会把
- *  「虚拟权重」压成几个 percent（实测 C 折叠后 30 → 6.3，展开时只成一条窄缝），
- *  同时邻位也因分母混入了条宽而变形。折叠条保留 `originalSizes[i]`，其余
- *  参与节点按 `keepTotal = 100 - 折叠份额` 归一化；总和仍为 100。
- *  未传 / 无折叠条时与旧行为逐位一致。 */
+ *  「虚拟权重」压成几个 percent（实测 C 折叠后 30 → 6.3，展开时只成一条窄缝）。
+ *  折叠条保留 `originalSizes[i]`，其余参与节点按 `keepTotal = 100 - 折叠份额` 归一化。
+ *
+ *  ⚠️ 折叠条在场时，重排会把**回收的空间按 absorb 权重 grow 给相邻兄弟**
+ *  （SplitView 的 `flex: ${absorb[i]} 1 ${normPct}%`）。直接把像素按 keepTotal
+ *  折算等于没扣掉这份 grow：吸收者重排后会多涨 `free`，另一侧少 `free`
+ *  → 松手后右侧面板比松手位置窄一截（用户实测，1920 宽约 57px）。
+ *  所以要先把 grow 份额从目标像素里扣掉再归一化：
+ *      s_i = (t_i - free * absorb_i / Σabsorb) * 100 / W
+ *      free = Σt - keepTotal/100 * W（重排时的剩余空间，即吸收者分走的总量）
+ *  没有折叠条 / 没提供 totalSize 时与旧行为逐位一致。 */
 export function sizesFromDomPx(
   finalPx: number[],
   visible: boolean[],
   originalSizes: number[],
-  collapsed?: boolean[],
+  opts: DividerDropOptions = {},
 ): number[] | null {
   const total = finalPx.reduce((a, b) => a + b, 0);
   if (total <= 0) return null;
-  const coll = collapsed ?? [];
+  const coll = opts.collapsed ?? [];
   const collTotal = originalSizes.reduce((a, v, i) => (coll[i] ? a + v : a), 0);
   const keepTotal = Math.max(0, 100 - collTotal);
   const partTotal = finalPx.reduce((a, v, i) => (visible[i] && !coll[i] ? a + v : a), 0);
   // 只有折叠条参与（没有可拖动的展开节点）：没有比例可写，保留原值
   if (partTotal <= 0) return [...originalSizes];
+
+  const absorb = opts.absorb ?? [];
+  const absorbTotal = absorb.reduce((a, v, i) => (visible[i] && !coll[i] ? a + v : a), 0);
+  const W = opts.totalSize ?? 0;
+  // 重排后的剩余空间（被吸收者用 flex-grow 分走的份额）；没折叠条时不存在
+  const free = collTotal > 0 && W > 0 ? partTotal - (keepTotal * W) / 100 : 0;
+  if (free > 0 && absorbTotal > 0) {
+    const raw = originalSizes.map((orig, i) => {
+      if (coll[i]) return orig;
+      if (!visible[i]) return 0;
+      const growShare = (free * (absorb[i] ?? 0)) / absorbTotal;
+      return Math.max(0, ((finalPx[i] - growShare) * 100) / W);
+    });
+    // 正常情况 sum(非折叠) 恰好 = keepTotal；(finalPx - growShare) < 0 的极端位置
+    // 被夹到 0 后差额要再摊回，否则 sizes 总和不再是 100。
+    const sumNonColl = raw.reduce((s, v, i) => (coll[i] ? s : s + v), 0);
+    if (sumNonColl > 0 && Math.abs(sumNonColl - keepTotal) > 1e-6) {
+      return raw.map((v, i) => (coll[i] ? v : (v / sumNonColl) * keepTotal));
+    }
+    return raw;
+  }
   return originalSizes.map((orig, i) =>
     coll[i] ? orig : visible[i] ? (finalPx[i] / partTotal) * keepTotal : 0,
   );
+}
+
+/** 折叠收回的空间由**同方向相邻**的兄弟吸收（用户实测：早先给「最大兄弟」，
+ *  收起一个组会让隔着好几个位置的另一个区域跳变）。
+ *
+ *  absorb[i] = 相邻（优先后一个，否则前一个）折叠兄弟的尺寸之和；grow 权重
+ *  用它 —— 有多个吸收者时 flex-grow 按各自吸收量比例分配剩余空间。
+ *
+ *  2026-12-18 修复：吸收者不能是 **hidden** 兄弟，也不能是另一个**折叠条**
+ *  （它没有可涨的空间）—— 否则折叠收回的空间没人接，界面出空白。
+ *  朝右逐格找最近的「非 hidden 且非折叠（含 hover 打开的判定）」兄弟；
+ *  右边找不到再朝左找；都没有就不计（不配给折叠条自己）。
+ *
+ *  SplitView 渲染（flex-grow 权重）与 useSplitResize 的松手回写共用这一份 ——
+ *  两处各算一遍就会漂移。 */
+export function computeAbsorb(node: SplitNode): number[] {
+  // 一个子节点此刻是否「可展开」（hidden 不算；折叠态除非正被 hover 打开也不算）
+  const canAbsorb = (c: LayoutNode): boolean => {
+    const v = getVis(c);
+    if (v === "hidden") return false;
+    if (v !== "collapsed") return true;
+    return isChildHoverOpened(c);
+  };
+  return node.children.map((_, i) => {
+    let w = 0;
+    node.children.forEach((c, j) => {
+      if (getVis(c) !== "collapsed") return;
+      // 朝右找最近的可吸收兄弟
+      let target = -1;
+      for (let k = j + 1; k < node.children.length; k++) {
+        if (canAbsorb(node.children[k])) { target = k; break; }
+      }
+      // 右边没有 → 朝左找
+      if (target === -1) {
+        for (let k = j - 1; k >= 0; k--) {
+          if (canAbsorb(node.children[k])) { target = k; break; }
+        }
+      }
+      if (target === i) w += node.sizes[j] ?? 0;
+    });
+    return w;
+  });
 }
 
 // ── Resize hook（DOM 直写 + RAF，松手同步，保证 60fps） ──
@@ -254,7 +348,6 @@ function useSplitResize(
   collapsedFlagsRef: React.MutableRefObject<boolean[]>,
 ) {
   const stateRef = useRef({
-    totalSize: 0,
     startPos: 0,
     initialPx: [] as number[],
     rafId: 0,
@@ -300,7 +393,6 @@ function useSplitResize(
     const participates = allEls.map((el, i) => !!el && !collapsedFlags[i]);
 
     const st = stateRef.current;
-    st.totalSize = initialPx.reduce((a, b) => a + b, 0);
     st.startPos = direction === "horizontal" ? e.clientX : e.clientY;
     st.initialPx = initialPx;
 
@@ -315,6 +407,8 @@ function useSplitResize(
 
     // 保存原始 sizes（包含隐藏节点），用于松手时恢复完整数组
     const originalSizes = split.sizes;
+    // 渲染时的 flex-grow 权重（与 SplitView 用同一份计算）—— 松手回写要扣掉这部分
+    const absorb = computeAbsorb(split);
 
     function onMove(ev: MouseEvent) {
       if (st.rafId) return;
@@ -323,7 +417,8 @@ function useSplitResize(
         const currentPos = direction === "horizontal" ? ev.clientX : ev.clientY;
         const delta = currentPos - st.startPos;
 
-        const pcts = applyDividerDelta(st.initialPx, dividerIndex, delta, participates);
+        // 分母用容器总宽 → 写进去的 % 解析出来正好是目标像素（见 applyDividerDelta）
+        const pcts = applyDividerDelta(st.initialPx, dividerIndex, delta, participates, totalSize);
         if (!pcts) return;
         allEls.forEach((el, i) => {
           if (!el || !participates[i]) return; // 折叠条保持 `0 0 auto`（不被写成百分比）；hidden 无 DOM
@@ -343,11 +438,15 @@ function useSplitResize(
       iframes.forEach((f) => { (f as HTMLElement).style.pointerEvents = ""; });
 
       // 用 DOM 最终尺寸反算百分比, 写回完整的 sizes(含隐藏节点)。
-      // 折叠条不计入归一化（保留 originalSizes），其余按 keepTotal 归一化 → 折叠份额不变、总和 100。
+      // 折叠条保留 originalSizes；吸收者要扣掉重排时 flex-grow 会分走的部分（见 sizesFromDomPx）。
       const finalPx = allEls.map((el) =>
         el ? (direction === "horizontal" ? el.offsetWidth : el.offsetHeight) : 0
       );
-      const fullSizes = sizesFromDomPx(finalPx, participates, originalSizes, collapsedFlags);
+      const fullSizes = sizesFromDomPx(finalPx, participates, originalSizes, {
+        collapsed: collapsedFlags,
+        absorb,
+        totalSize,
+      });
       if (fullSizes) updateSizes(splitId, fullSizes);
     }
 
@@ -603,44 +702,7 @@ function SplitView({ node, probe, scope, hidden }: { node: SplitNode; probe?: (t
     >
       {(() => {
       const anyCollapsed = node.children.some(c => getVis(c) === "collapsed");
-      /**
-       * 折叠收回的空间由**同方向相邻**的兄弟吸收（用户实测：早先给「最大兄弟」，
-       * 收起一个组会让隔着好几个位置的另一个区域跳变）。
-       *
-       * absorb[i] = 相邻（优先后一个，否则前一个）折叠兄弟的尺寸之和；grow 权重
-       * 用它 —— 有多个吸收者时 flex-grow 按各自吸收量比例分配剩余空间。
-       *
-       * 2026-12-18 修复：吸收者不能是 **hidden** 兄弟，也不能是另一个**折叠条**
-       * （它没有可涨的空间）—— 否则折叠收回的空间没人接，界面出空白。
-       * 朝右逐格找最近的「非 hidden 且非折叠（含 hover 打开的判定）」兄弟；
-       * 右边找不到再朝左找；都没有就不计（不配给折叠条自己）。
-       */
-      // 一个子节点此刻是否「可展开」（hidden 不算；折叠态除非正被 hover 打开也不算）
-      const canAbsorb = (c: LayoutNode): boolean => {
-        const v = getVis(c);
-        if (v === "hidden") return false;
-        if (v !== "collapsed") return true;
-        return isChildHoverOpened(c);
-      };
-      const absorb: number[] = node.children.map((_, i) => {
-        let w = 0;
-        node.children.forEach((c, j) => {
-          if (getVis(c) !== "collapsed") return;
-          // 朝右找最近的可吸收兄弟
-          let target = -1;
-          for (let k = j + 1; k < node.children.length; k++) {
-            if (canAbsorb(node.children[k])) { target = k; break; }
-          }
-          // 右边没有 → 朝左找
-          if (target === -1) {
-            for (let k = j - 1; k >= 0; k--) {
-              if (canAbsorb(node.children[k])) { target = k; break; }
-            }
-          }
-          if (target === i) w += node.sizes[j] ?? 0;
-        });
-        return w;
-      });
+      const absorb = computeAbsorb(node);
       // Normalize visible sizes to 100% when some children are hidden
       const visibleTotal = node.children.reduce((sum, c, i) =>
         getVis(c) !== "hidden" ? sum + node.sizes[i] : sum, 0
