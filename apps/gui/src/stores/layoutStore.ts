@@ -4135,7 +4135,12 @@ function isLastNonEmptyInnerGroup(groupId: string): boolean {
     }
     for (const c of node.children) visit(c);
   };
-  visit(tree);
+  // 票 51：主树之外的内部布局（浮窗 `floatingPanels[].group` / 原生窗口 `tauriWindows[].group`）
+  // 也要扫 —— 只 `visit(tree)` 会漏掉浮窗/原生窗口里唯一非空的内部组，closeGroup 不拦。
+  for (const root of allLayoutRoots()) {
+    visit(root);
+    if (result) break;
+  }
   return result;
 }
 
