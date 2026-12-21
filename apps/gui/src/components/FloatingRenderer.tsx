@@ -1,6 +1,6 @@
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
 import { LAYOUT_GROUP_IDS } from "../stores/layoutAnchors";
-import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFloatingChrome, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating, resolveRootEdgeGroup } from "../stores/layoutStore";
+import { getFloatingPanels, updateFloatingPosition, updateFloatingSize, updateFloatingChrome, bringFloatingToFront, removeFloatingPanel, setActiveTabInFloating, setActiveChildInFloating, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, addTab, ensureGroupVisible, minimizeFloating, resolveRootEdgeGroup, findTabFloatHost } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutFloatingChangedPayload } from "../services/events";
 import { resolveTabRender } from "../stores/panelRegistry";
@@ -140,7 +140,10 @@ function _FloatingRenderer() {
 function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?: string): ContextMenuItem[] {
   const fps = getFloatingPanels();
   const fp = fps.find((f) => f.id === floatingId);
-  const tabCount = fp?.group.tabs.length ?? 0;
+  // 票 56（Batch 23）：`floatingId` 也可能是标签内部浮窗（`tab.floats`）的 id —— 不在
+  // `floatingPanels` 里时按 `findTabFloatHost` 回退取 float.group 的标签数，
+  // 否则 tabCount 恒 0 →「浮动标签」恒 disabled。
+  const tabCount = fp?.group.tabs.length ?? findTabFloatHost(floatingId)?.float.group.tabs.length ?? 0;
 
   return [
     {
@@ -763,6 +766,10 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
                   if (fp) {
                     const pt = fp.group.tabs.find((t) => t.id === activeTab!.id);
                     if (pt) pt.activeChildId = ct.id;
+                  } else {
+                    // 票 55（Batch 23）：容器浮窗（`tab.floats`）的复合子标签 —— 没有 fp 可改，
+                    // 交 store 回退写 float.group 里的 activeChildId。
+                    setActiveChildInFloating(panel.id, activeTab!.id, ct.id);
                   }
                   setActiveTabInFloating(panel.id, activeTab!.id);
                 }}

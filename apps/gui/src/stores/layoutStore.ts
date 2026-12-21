@@ -1105,7 +1105,14 @@ export function updateFloatingChrome(id: string, chrome?: FloatingChrome) {
 
 export function removeFloatingPanel(id: string) {
   const idx = floatingPanels.findIndex((fp) => fp.id === id);
-  if (idx === -1) return;
+  if (idx === -1) {
+    // 票 55（Batch 23）回退：`id` 可能是标签内部浮窗（`tab.floats`）的 id。
+    // `FloatingPanelView` 以 `anchor="container"` 渲染时也走这个函数（关闭组 / 停靠收尾），
+    // 找不到全局浮窗 → 按 internal float id 删掉那个内部浮窗（宿主与宿主 layout 不动）。
+    const host = findTabFloatHost(id);
+    if (host) removeTabFloat(host.groupId, host.tabId, id);
+    return;
+  }
   floatingPanels.splice(idx, 1);
   notifyFloatingChange();
 }
@@ -1181,7 +1188,26 @@ export function addTabToFloating(floatingId: string, tab: TabInstance) {
 
 export function removeTabFromFloating(floatingId: string, tabId: string) {
   const fp = floatingPanels.find((fp) => fp.id === floatingId);
-  if (!fp) return;
+  if (!fp) {
+    // 票 55（Batch 23）回退：`floatingId` 是标签内部浮窗（`tab.floats`）的 id。
+    // 从 float.group 摘掉该标签；兼容 float.group 是 split 根（复用 `removeTabFromFloatGroup`）；
+    // 摘空 → `removeTabFloat` 删掉整个内部浮窗（floats 键一并去掉，不留空数组）。
+    const host = findTabFloatHost(floatingId);
+    if (!host) return;
+    let emptyFloat = false;
+    mapTabFloatGroup(floatingId, (group) => {
+      const res = removeTabFromFloatGroup(group, tabId);
+      if (!res.changed) return null;
+      // 摘空 → 标记待删（回调里不能直接 removeTabFloat：那是另一次 mapGroupAcrossRoots）
+      if (res.node === null || !nodeHasAnyTab(res.node)) {
+        emptyFloat = true;
+        return group; // 原样返回 = 不改写；下面统一删
+      }
+      return res.node;
+    });
+    if (emptyFloat) removeTabFloat(host.groupId, host.tabId, floatingId);
+    return;
+  }
   const g = fp.group;
   const next = g.tabs.filter((t) => t.id !== tabId);
   const active = g.activeTabId === tabId ? (next[next.length - 1]?.id ?? null) : g.activeTabId;
@@ -1191,11 +1217,123 @@ export function removeTabFromFloating(floatingId: string, tabId: string) {
   notifyFloatingChange();
 }
 
+/**
+ * 标签内部浮窗（`tab.floats`）的回退写回（票 55 / Batch 23）。
+ * 全局浮窗 store 函数找不到 `floatingPanels` 里的同 id 时，按 id 找内部浮窗宿主
+ * `(groupId, tabId, float)`，把 `fn(float.group)` 的结果写回 `tab.floats[i].group`。
+ * 找不到宿主或 fn 返回 null → no-op。`fn` 返回内容为 `TabGroup`（float.group 是
+ * `WindowTabGroup`，但序列化允许 split 根，故也接受 `LayoutNode`）。
+ */
+function mapTabFloatGroup(
+  floatId: string,
+  fn: (group: LayoutNode) => LayoutNode | null,
+): boolean {
+  const host = findTabFloatHost(floatId);
+  if (!host) return false;
+  let changed = false;
+  const ok = mapGroupAcrossRoots(host.groupId, (g) => ({
+    ...g,
+    tabs: g.tabs.map((t) => {
+      if (t.id !== host.tabId || !t.floats?.some((f) => f.id === floatId)) return t;
+      return {
+        ...t,
+        floats: t.floats.map((f) => {
+          if (f.id !== floatId) return f;
+          const next = fn(f.group as LayoutNode);
+          if (!next || next === (f.group as LayoutNode)) return f;
+          changed = true;
+          return { ...f, group: next as WindowTabGroup };
+        }),
+      };
+    }),
+  }));
+  return ok && changed;
+}
+
+/**
+ * 只在 `root` 自己的组/分裂树里按 id 改组（不递归进 `tab.layout` / `tab.floats`）。
+ * `mapGroup` 会递归进嵌套节点，在「待改的树本身也是 tab.floats 之一」时容易改错层
+ * （Batch 23 实测：回调里调 `mapGroup(group, inner.id, ...)` 返回了外层宿主组）。
+ */
+function mapDirectGroup(root: LayoutNode, groupId: string, fn: (g: TabGroup) => TabGroup): LayoutNode {
+  if (root.type === "group") return root.id === groupId ? fn(root) : root;
+  return { ...root, children: root.children.map((c) => mapDirectGroup(c, groupId, fn)) };
+}
+
+/** 只在 `root` 自己的组/分裂树里找**含 tabId 的组**（不递归进 `tab.layout` / `tab.floats`）。 */
+function findDirectGroupContainingTab(root: LayoutNode, tabId: string): TabGroup | null {
+  if (root.type === "group") return root.tabs.some((t) => t.id === tabId) ? root : null;
+  for (const c of root.children) {
+    const g = findDirectGroupContainingTab(c, tabId);
+    if (g) return g;
+  }
+  return null;
+}
+
 export function setActiveTabInFloating(floatingId: string, tabId: string) {
   const fp = floatingPanels.find((fp) => fp.id === floatingId);
-  if (!fp) return;
+  if (!fp) {
+    // 票 55（Batch 23）回退：`floatingId` 是标签内部浮窗（`tab.floats`）的 id。
+    // 把 float.group 里含该标签的组（通常就是 float.group 本身）的 activeTabId 设为 tabId。
+    mapTabFloatGroup(floatingId, (group) => setActiveTabInGroup(group, tabId));
+    return;
+  }
   fp.group.activeTabId = tabId;
   notifyFloatingChange();
+}
+
+/**
+ * 复合父标签里切活动子项（票 55 / Batch 23）：`FloatingPanelView` 的复合条 onClick 对
+ * 全局浮窗是直接就地改 `pt.activeChildId`，对容器浮窗（`tab.floats`）原先没有写回路径。
+ * 全局浮窗同样支持（找不到 → 按 `findTabFloatHost` 回退写 float.group）。
+ */
+export function setActiveChildInFloating(floatingId: string, parentTabId: string, childId: string) {
+  const fp = floatingPanels.find((fp) => fp.id === floatingId);
+  if (!fp) {
+    mapTabFloatGroup(floatingId, (group) => {
+      if (group.type === "group") {
+        const parent = group.tabs.find((t) => t.id === parentTabId);
+        if (!parent?.children?.some((c) => c.id === childId)) return null;
+        return {
+          ...group,
+          tabs: group.tabs.map((t) => (t.id === parentTabId ? { ...t, activeChildId: childId } : t)),
+        };
+      }
+      const direct = findDirectGroupContainingTab(group, parentTabId);
+      const parent = direct?.tabs.find((t) => t.id === parentTabId);
+      if (!direct || !parent?.children?.some((c) => c.id === childId)) return null;
+      return mapDirectGroup(group, direct.id, (g) => ({
+        ...g,
+        tabs: g.tabs.map((t) => (t.id === parentTabId ? { ...t, activeChildId: childId } : t)),
+      }));
+    });
+    return;
+  }
+  const parent = fp.group.tabs.find((t) => t.id === parentTabId);
+  if (!parent?.children?.some((c) => c.id === childId)) return;
+  parent.activeChildId = childId;
+  notifyFloatingChange();
+}
+
+/**
+ * 在 `group`（float.group，可能是 group 或 split 根）里把含 `tabId` 的组的
+ * `activeTabId` 设为 `tabId`。不递归进 `tab.layout` / `tab.floats`（与
+ * `removeTabFromFloatGroup` 的「只认 float.group 自己的标签」语义对齐）。
+ * 找不到 → null。
+ */
+function setActiveTabInGroup(group: LayoutNode, tabId: string): LayoutNode | null {
+  if (group.type === "group") {
+    if (!group.tabs.some((t) => t.id === tabId)) return null;
+    return { ...group, activeTabId: tabId };
+  }
+  let changed = false;
+  const children = group.children.map((c) => {
+    const next = setActiveTabInGroup(c, tabId);
+    if (next) changed = true;
+    return next ?? c;
+  });
+  if (!changed) return null;
+  return { ...group, children };
 }
 
 /**
@@ -1236,7 +1374,39 @@ function removeChildFromCompoundTab(
 /** 从浮窗的复合父 tab 中移除一个子 tab，collapsing 逻辑与 removeChildFromCompound 一致 */
 export function removeChildFromFloatingTab(floatingId: string, parentTabId: string, childId: string) {
   const fp = floatingPanels.find((fp) => fp.id === floatingId);
-  if (!fp) return;
+  if (!fp) {
+    // 票 55（Batch 23）回退：`floatingId` 是标签内部浮窗（`tab.floats`）的 id。
+    // 在 float.group 里找 `parentTabId` 的复合 tab → 复制后调 `removeChildFromCompoundTab`
+    // （就地改，所以先浅拷贝 children 避免改到旧节点）→ 不可变写回。找不到 / 没 children → no-op。
+    mapTabFloatGroup(floatingId, (group) => {
+      if (group.type === "group") {
+        const parentTab = group.tabs.find((t) => t.id === parentTabId);
+        if (!parentTab?.children) return null;
+        const next: TabInstance = {
+          ...parentTab,
+          children: parentTab.children.map((c) => ({ ...c })),
+        };
+        if (!removeChildFromCompoundTab(next, childId)) return null;
+        return {
+          ...group,
+          tabs: group.tabs.map((t) => (t.id === parentTabId ? next : t)),
+        };
+      }
+      const parentGroup = findDirectGroupContainingTab(group, parentTabId);
+      const parentTab = parentGroup?.tabs.find((t) => t.id === parentTabId);
+      if (!parentGroup || !parentTab?.children) return null;
+      const next: TabInstance = {
+        ...parentTab,
+        children: parentTab.children.map((c) => ({ ...c })),
+      };
+      if (!removeChildFromCompoundTab(next, childId)) return null;
+      return mapDirectGroup(group, parentGroup.id, (g) => ({
+        ...g,
+        tabs: g.tabs.map((t) => (t.id === parentTabId ? next : t)),
+      }));
+    });
+    return;
+  }
   const parentTab = fp.group.tabs.find((t) => t.id === parentTabId);
   if (!parentTab?.children) return;
   removeChildFromCompoundTab(parentTab, childId);
@@ -1946,8 +2116,10 @@ function revealTreeLocation(hit: LocatedTab): void {
   if (hit.childTabId) setActiveChild(hit.groupId, hit.tabId, hit.childTabId);
 }
 
-/** 内部浮窗（票 36）按 id 找：跨全部根找含该 float 的 `(groupId, tabId)` 宿主位置。 */
-function findTabFloatHost(floatId: string): {
+/** 内部浮窗（票 36）按 id 找：跨全部根找含该 float 的 `(groupId, tabId)` 宿主位置。
+ *  导出（Batch 23 / 票 56）：`FloatingRenderer` 的 `floatingTabMenu` 用它在全局浮窗
+ *  找不到时回退取 `float.group.tabs.length`。 */
+export function findTabFloatHost(floatId: string): {
   groupId: string; tabId: string; float: TabFloatingWindow;
 } | null {
   for (const root of allLayoutRoots()) {
