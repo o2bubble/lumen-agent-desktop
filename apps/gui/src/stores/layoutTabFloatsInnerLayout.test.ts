@@ -504,9 +504,10 @@ describe("票 44 — 折叠上移与 restore 对账递归 tab.floats", () => {
     expect(findSplit(getTree(), "wrap-col")!.visibility).toBe("collapsed");
   });
 
-  it("layoutTabCount 经 getInnerLayoutTabCount 可观察：floats 内层标签再带 floats 也计数", () => {
-    // floats 内层 layout 的 inner-a 里有一个标签，它自己还带一个 floats（sk-b）
-    // → layoutTabCount = 1(ia) + 1(ft-sk-b) + 1(ib) = 3
+  it("layoutTabCount 经 getInnerLayoutTabCount 可观察：floats 内层标签再带 floats 不计（票 46 新语义）", () => {
+    // floats 内层 layout 的 inner-a 里有一个标签，它自己还带一个 floats（sk-b）。
+    // 票 46：`tab.floats` 是覆盖在标签上的浮窗，不是布局标签 → layoutTabCount = 1(ia) + 1(ib) = 2
+    // （Batch 17 曾计入 ft-sk-b 得 3，导致内层唯一标签自带浮窗时 removeTab 保护失效）。
     const tree = floatsInnerTree({
       layout: {
         type: "split", id: "inner-split", direction: "horizontal", sizes: [50, 50],
@@ -529,6 +530,6 @@ describe("票 44 — 折叠上移与 restore 对账递归 tab.floats", () => {
       } as unknown as LayoutNode,
     });
     setTree(tree);
-    expect(getInnerLayoutTabCount("inner-a", "ia")).toBe(3);
+    expect(getInnerLayoutTabCount("inner-a", "ia")).toBe(2);
   });
 });

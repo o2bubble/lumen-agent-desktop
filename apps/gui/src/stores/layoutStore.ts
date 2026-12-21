@@ -3235,10 +3235,12 @@ function findTabHits(tabId: string): TabHit[] {
       for (const t of node.tabs) {
         if (t.id === tabId) hits.push({ groupId: node.id, item: t, ownerTabId });
       }
-      // 内部布局的宿主仍是外层标签 → ownerTabId 传 t.id（票 41：`tab.floats` 里的 layout 同算内部）
+      // 内部布局的宿主仍是外层标签 → ownerTabId 传 t.id
       for (const t of node.tabs) {
         if (t.layout) visit(t.layout, t.id);
-        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, t.id);
+        // 票 47：`tab.floats[].group` 是独立的外层作用域 —— 浮窗组里的标签不是内部标签
+        // （ownerTabId = null）；但它自己的 `t.layout` 仍以 t.id 为宿主。
+        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, null);
       }
       return;
     }
@@ -3258,8 +3260,9 @@ function isInnerGroupId(groupId: string): boolean {
       if (node.id === groupId && inside) inLayout = true;
       for (const t of node.tabs) {
         if (t.layout) visit(t.layout, true);
-        // 票 41：`tab.floats` 也是树的一部分 —— 内部浮窗里的组同属「内部」
-        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, true);
+        // 票 47：`tab.floats[].group` 是独立的外层作用域（浮窗组里的标签是它自己 layout
+        // 的外层标签，不是「内部组」）→ inside=false；其 `t.layout` 内的组仍是内部组。
+        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, false);
       }
       return;
     }
@@ -3367,11 +3370,25 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
         const fg = fp.group as TabGroup;
         const ft = fg.tabs.find((x) => x.layout && findGroup(x.layout, innerGroupId)) ?? fg.tabs.find((x) => x.layout);
         if (!ft) return fp;
-        // 镜像源是 innerGroupId 所在的 layout（不是 ft.layout 的启发式 —— 活动组已切到 inner-a 时
-        // 启发式会继续取「最右非空组」= inner-b，要按组内 activeTabId 取当前活动标签）。
-        const g = findGroup(ownerLayout!, innerGroupId);
-        const active = g ? (g.tabs.find((x) => x.id === g.activeTabId) ?? g.tabs[0]) : null;
-        const m = active ? panelMetaOf(active) : mirrorInnerMeta({ ...ft, layout: ft.layout ?? ownerLayout });
+        // 票 48：按 ft.titleSource 决定镜像源（与主树 mirrorInnerMeta 语义一致）：
+        //  - undefined：不镜像内层，用 ft 自己的面板（registry 优先，幂等）；
+        //  - "active"：innerGroupId 所在组的活动标签（按组内 activeTabId，不是启发式 ——
+        //    活动组已切到 inner-a 时启发式会继续取「最右非空组」= inner-b）；
+        //  - 其它字符串：innerGroupId 所在作用域里 id 等于该值的标签（找不到回退自己面板）。
+        const src = ft.titleSource;
+        let m: { title: string; icon?: IconSpec };
+        if (src === undefined) {
+          m = mirrorInnerMeta({ ...ft, layout: undefined });
+        } else if (src === "active") {
+          const g = findGroup(ownerLayout!, innerGroupId);
+          const active = g ? (g.tabs.find((x) => x.id === g.activeTabId) ?? g.tabs[0]) : null;
+          const pm = active ? panelMetaOf(active) : null;
+          m = pm ? { title: pm.title, icon: ft.iconOverride ?? pm.icon } : mirrorInnerMeta({ ...ft, layout: undefined });
+        } else {
+          const picked = findInnerTabById(ownerLayout!, src);
+          const pm = picked ? panelMetaOf(picked) : null;
+          m = pm ? { title: pm.title, icon: ft.iconOverride ?? pm.icon } : mirrorInnerMeta({ ...ft, layout: undefined });
+        }
         if (ft.title === m.title && ft.icon === m.icon) return fp;
         return { ...fp, group: { ...fg, tabs: fg.tabs.map((x) => (x === ft ? { ...x, title: m.title, icon: m.icon } : x)) } };
       });
@@ -3590,12 +3607,10 @@ export function dissolveTabLayout(groupId: string, tabId: string): boolean {
 /** 子树里的标签数（正常只有一层嵌套，不会重复计数） */
 function layoutTabCount(node: LayoutNode): number {
   if (node.type === "group") {
-    // 票 44：`tab.floats` 里的标签同算（与 `t.layout` 同等递归）
+    // 票 46：`tab.floats` 是覆盖在标签上的浮窗，**不是**布局标签 —— 只递归 `t.layout`
+    // （Batch 17 曾把 floats 也计入 → 内层布局唯一标签自带浮窗时计数变 2，removeTab 保护失效）。
     return node.tabs.reduce(
-      (s, t) =>
-        s + 1
-        + (t.layout ? layoutTabCount(t.layout) : 0)
-        + (t.floats ?? []).reduce((fs, fp) => fs + layoutTabCount(fp.group as unknown as LayoutNode), 0),
+      (s, t) => s + 1 + (t.layout ? layoutTabCount(t.layout) : 0),
       0,
     );
   }
@@ -3623,7 +3638,15 @@ export function findOuterGroupOfTabId(root: LayoutNode, tabId: string): { groupI
   }
   // 只在**顶层组**里找带 layout 的那一份（内部布局里的副本不算）
   const tab = root.tabs.find((t) => t.id === tabId && !!t.layout);
-  return tab ? { groupId: root.id, tab } : null;
+  if (tab) return { groupId: root.id, tab };
+  // 票 47：`tab.floats[].group` 也是外层作用域 —— 浮窗里带 layout 的宿主标签同样要找到
+  for (const t of root.tabs) {
+    for (const fp of t.floats ?? []) {
+      const f = findOuterGroupOfTabId(fp.group as unknown as LayoutNode, tabId);
+      if (f) return f;
+    }
+  }
+  return null;
 }
 
 /**
@@ -3962,9 +3985,10 @@ function isLastNonEmptyInnerGroup(groupId: string): boolean {
       for (const t of node.tabs) {
         if (t.layout) checkInner(t.layout);
         if (result) return;
-        // 票 43：`tab.floats` 里的 layout 与 `t.layout` 同等处理
+        // 票 43/45：`tab.floats` 是独立的组作用域 —— 不能直接 checkInner(fp.group)（那会把
+        // 浮窗里的宿主标签自己算进内层计数，3 - 1 <= 0 恒假）；往下走，宿主 t.layout 再走 checkInner。
         for (const fp of t.floats ?? []) {
-          checkInner(fp.group as unknown as LayoutNode);
+          visit(fp.group as unknown as LayoutNode);
           if (result) return;
         }
         if (result) return;
