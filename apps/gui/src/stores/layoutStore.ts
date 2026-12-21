@@ -2349,7 +2349,11 @@ function isSplitAnyRoot(id: string): boolean {
 function nodeContainsId(n: LayoutNode, id: string): boolean {
   if (n.id === id) return true;
   if (n.type === "split") return n.children.some((c) => nodeContainsId(c, id));
-  return n.tabs.some((t) => !!t.layout && nodeContainsId(t.layout, id));
+  return n.tabs.some((t) =>
+    (!!t.layout && nodeContainsId(t.layout, id))
+    // 票 44：`tab.floats` 也是树的一部分 —— 内部浮窗里的节点同算「包含」
+    || (t.floats ?? []).some((fp) => nodeContainsId(fp.group as unknown as LayoutNode, id)),
+  );
 }
 
 /** 找到「某个内部布局节点所属的标签」（该节点位于它的 tab.layout 里） */
@@ -2363,6 +2367,10 @@ function findOwnerTabOfNode(root: LayoutNode, nodeId: string): { groupId: string
   }
   for (const t of root.tabs) {
     if (t.layout && nodeContainsId(t.layout, nodeId)) return { groupId: root.id, tabId: t.id };
+    // 票 44：内部浮窗里的 layout 节点，宿主仍是外层标签
+    for (const fp of t.floats ?? []) {
+      if (nodeContainsId(fp.group as unknown as LayoutNode, nodeId)) return { groupId: root.id, tabId: t.id };
+    }
   }
   return null;
 }
@@ -2398,7 +2406,11 @@ function normalizeActivityWrappers(root: LayoutNode): LayoutNode {
           wrapperIds.push(wrapperId);
         }
       }
-      for (const t of n.tabs) if (t.layout) visit(t.layout);
+      for (const t of n.tabs) {
+        if (t.layout) visit(t.layout);
+        // 票 44：`tab.floats` 里的 layout 同样要对账（mapTree 已会改 floats 里的 split）
+        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode);
+      }
       return;
     }
     for (const c of n.children) visit(c);
@@ -3223,7 +3235,11 @@ function findTabHits(tabId: string): TabHit[] {
       for (const t of node.tabs) {
         if (t.id === tabId) hits.push({ groupId: node.id, item: t, ownerTabId });
       }
-      for (const t of node.tabs) if (t.layout) visit(t.layout, t.id);
+      // 内部布局的宿主仍是外层标签 → ownerTabId 传 t.id（票 41：`tab.floats` 里的 layout 同算内部）
+      for (const t of node.tabs) {
+        if (t.layout) visit(t.layout, t.id);
+        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, t.id);
+      }
       return;
     }
     for (const c of node.children) visit(c, ownerTabId);
@@ -3240,7 +3256,11 @@ function isInnerGroupId(groupId: string): boolean {
     if (inLayout) return;
     if (node.type === "group") {
       if (node.id === groupId && inside) inLayout = true;
-      for (const t of node.tabs) if (t.layout) visit(t.layout, true);
+      for (const t of node.tabs) {
+        if (t.layout) visit(t.layout, true);
+        // 票 41：`tab.floats` 也是树的一部分 —— 内部浮窗里的组同属「内部」
+        for (const fp of t.floats ?? []) visit(fp.group as unknown as LayoutNode, true);
+      }
       return;
     }
     for (const c of node.children) visit(c, inside);
@@ -3271,8 +3291,11 @@ export function findOwnerOfInnerGroup(
     return null;
   }
   for (const t of root.tabs) {
-    if (!t.layout) continue;
-    if (findGroup(t.layout, groupId)) return { groupId: root.id, tabId: t.id };
+    // 票 42：`tab.floats` 也是树的一部分 —— 内部浮窗里的 layout 同样属于宿主标签
+    if (t.layout && findGroup(t.layout, groupId)) return { groupId: root.id, tabId: t.id };
+    for (const fp of t.floats ?? []) {
+      if (findGroup(fp.group as unknown as LayoutNode, groupId)) return { groupId: root.id, tabId: t.id };
+    }
   }
   return null;
 }
@@ -3298,13 +3321,63 @@ export function findOwnerOfInnerGroupAnyRoot(groupId: string): { groupId: string
 function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNode {
   const owner = findOwnerOfInnerGroup(root, innerGroupId);
   if (!owner) return root;
+  // 票 42：owner 也可能是 `tab.floats[].group` 里的宿主 —— 它的 layout 挂在 float 内的那份
+  // tab 上、不是外层 t.layout；mirrorInnerMeta 只看 `t.layout`，所以这里先把实际
+  // 带 layout 的 tab 取出来（外层优先，其次各 float group 里的 tabs）。
+  const findOwnerLayout = (node: LayoutNode): LayoutNode | undefined => {
+    if (node.type === "split") {
+      for (const c of node.children) {
+        const f = findOwnerLayout(c);
+        if (f) return f;
+      }
+      return undefined;
+    }
+    for (const t of node.tabs) {
+      if (t.id === owner.tabId && t.layout) return t.layout;
+    }
+    // 票 42：宿主在 floats 里时 layout 挂在 float 内某份带 layout 的 tab 上（id 可能是
+    // float 克隆出的 id），按「owner 组恰好就在这个 float 的 layout 里」来认。
+    for (const t of node.tabs) {
+      if (t.id !== owner.tabId) continue;
+      for (const fp of t.floats ?? []) {
+        for (const ft of (fp.group as TabGroup).tabs) {
+          if (ft.layout && findGroup(ft.layout, innerGroupId)) return ft.layout;
+        }
+      }
+    }
+    return undefined;
+  };
+  const ownerLayout = findOwnerLayout(root);
   return mapGroup(root, owner.groupId, (g) => ({
     ...g,
     tabs: g.tabs.map((t) => {
-      if (t.id !== owner.tabId || !t.layout) return t;
-      const m = mirrorInnerMeta(t);
-      if (m.title === t.title && m.icon === t.icon) return t; // 幂等：没变就不造新引用
-      return { ...t, title: m.title, icon: m.icon };
+      if (t.id !== owner.tabId) return t;
+      // mirrorInnerMeta 只看 t.layout → 宿主不带 layout 时（layout 在 floats 里）补上
+      if (t.layout) {
+        const m = mirrorInnerMeta(t);
+        if (m.title === t.title && m.icon === t.icon) return t; // 幂等：没变就不造新引用
+        return { ...t, title: m.title, icon: m.icon };
+      }
+      // 票 42：宿主在 floats 里，layout 挂在 float group 内某份 tab 上 —— 把镜像结果写回
+      // float 内的宿主 tab（title/icon 跟随活动内层），外层 tab 不动（它的面板仍是自己）。
+      if (!ownerLayout) return t;
+      // mirrorInnerMeta(t) 用 t.panelId / t.titleSource（宿主自身的）—— t 不带 layout
+      // 时先借 float 内那份 tab 的 titleSource（它才是「跟活动内层」的那份）。
+      const nextFloats = t.floats?.map((fp) => {
+        const fg = fp.group as TabGroup;
+        const ft = fg.tabs.find((x) => x.layout && findGroup(x.layout, innerGroupId)) ?? fg.tabs.find((x) => x.layout);
+        if (!ft) return fp;
+        // 镜像源是 innerGroupId 所在的 layout（不是 ft.layout 的启发式 —— 活动组已切到 inner-a 时
+        // 启发式会继续取「最右非空组」= inner-b，要按组内 activeTabId 取当前活动标签）。
+        const g = findGroup(ownerLayout!, innerGroupId);
+        const active = g ? (g.tabs.find((x) => x.id === g.activeTabId) ?? g.tabs[0]) : null;
+        const m = active ? panelMetaOf(active) : mirrorInnerMeta({ ...ft, layout: ft.layout ?? ownerLayout });
+        if (ft.title === m.title && ft.icon === m.icon) return fp;
+        return { ...fp, group: { ...fg, tabs: fg.tabs.map((x) => (x === ft ? { ...x, title: m.title, icon: m.icon } : x)) } };
+      });
+      if (!nextFloats) return t;
+      if (nextFloats.every((fp, i) => fp === t.floats![i])) return t;
+      return { ...t, floats: nextFloats };
     }),
   }));
 }
@@ -3331,10 +3404,20 @@ export function getTabLayoutTabCount(groupId: string, tabId: string): number {
   return ref?.layout ? layoutTabCount(ref.layout) : 0;
 }
 
-/** 内层标签所属的外层标签 */
+/** 内层标签所属的外层标签。
+ *  ownerTabId 位于某个标签的 `tab.floats[].group` 里时，外层那份标签本身也是「内部
+ *  命中」（ownerTabId = 它的宿主标签）—— 所以「不是内部的那份」= hits 里 ownerTabId
+ *  为 null 或命中的不是带 layout 的那一份。用 host-tab 定位：沿 owner 链取第一份
+ *  ownerTabId === null 的 item；对 floats 内的宿主取不到时回退到 ownerTabId 那一项的
+ *  item（它带着 layout，只是自身也在 float 里）。 */
 function findOwningTab(hit: TabHit): TabInstance | null {
   if (!hit.ownerTabId) return null;
-  return findTabHits(hit.ownerTabId).find((h) => h.ownerTabId === null)?.item ?? null;
+  const hits = findTabHits(hit.ownerTabId);
+  const outer = hits.find((h) => h.ownerTabId === null && h.item.layout)?.item
+    ?? hits.find((h) => h.ownerTabId === null)?.item;
+  if (outer) return outer;
+  // 宿主标签本身位于另一层 floats 里 → 取其 item（带 layout 的那一份）
+  return hits.find((h) => !!h.item.layout)?.item ?? null;
 }
 
 /**
@@ -3507,7 +3590,14 @@ export function dissolveTabLayout(groupId: string, tabId: string): boolean {
 /** 子树里的标签数（正常只有一层嵌套，不会重复计数） */
 function layoutTabCount(node: LayoutNode): number {
   if (node.type === "group") {
-    return node.tabs.reduce((s, t) => s + 1 + (t.layout ? layoutTabCount(t.layout) : 0), 0);
+    // 票 44：`tab.floats` 里的标签同算（与 `t.layout` 同等递归）
+    return node.tabs.reduce(
+      (s, t) =>
+        s + 1
+        + (t.layout ? layoutTabCount(t.layout) : 0)
+        + (t.floats ?? []).reduce((fs, fp) => fs + layoutTabCount(fp.group as unknown as LayoutNode), 0),
+      0,
+    );
   }
   return node.children.reduce((s, c) => s + layoutTabCount(c), 0);
 }
@@ -3836,9 +3926,16 @@ function isLastInnerTab(groupId: string, tabId: string): boolean {
 function tabCountOfGroup(node: LayoutNode, groupId: string): number {
   if (node.type === "group") {
     if (node.id === groupId) return node.tabs.length;
-    for (const t of node.tabs) if (t.layout) {
-      const n = tabCountOfGroup(t.layout, groupId);
-      if (n) return n;
+    for (const t of node.tabs) {
+      // 票 43：`tab.floats` 也是树的一部分 —— 内部浮窗里的组同样可被计数
+      if (t.layout) {
+        const n = tabCountOfGroup(t.layout, groupId);
+        if (n) return n;
+      }
+      for (const fp of t.floats ?? []) {
+        const n = tabCountOfGroup(fp.group as unknown as LayoutNode, groupId);
+        if (n) return n;
+      }
     }
     return 0;
   }
@@ -3855,12 +3952,21 @@ function isLastNonEmptyInnerGroup(groupId: string): boolean {
   const visit = (node: LayoutNode) => {
     if (result) return;
     if (node.type === "group") {
-      for (const t of node.tabs) {
-        if (!t.layout) continue;
-        const n = tabCountOfGroup(t.layout, groupId);
+      /** 检查一块内部布局（`t.layout` 或某个 `t.floats[].group`）里是否只剩 groupId 一组 */
+      const checkInner = (inner: LayoutNode) => {
+        const n = tabCountOfGroup(inner, groupId);
         if (n > 0) {
-          result = layoutTabCount(t.layout) - n <= 0;
-        } else visit(t.layout);
+          result = layoutTabCount(inner) - n <= 0;
+        } else visit(inner);
+      };
+      for (const t of node.tabs) {
+        if (t.layout) checkInner(t.layout);
+        if (result) return;
+        // 票 43：`tab.floats` 里的 layout 与 `t.layout` 同等处理
+        for (const fp of t.floats ?? []) {
+          checkInner(fp.group as unknown as LayoutNode);
+          if (result) return;
+        }
         if (result) return;
       }
       return;
@@ -3933,7 +4039,7 @@ export function closeGroup(groupId: string) {
   const kind = rootKindOfId(groupId);
   if (!kind) return;
   if (kind === "tree") {
-    setTree(removeAndMerge(tree, groupId));
+    setTree(withSyncedOwnerTitle(removeAndMerge(tree, groupId), groupId));
     return;
   }
   if (kind === "floating") {
@@ -3951,17 +4057,37 @@ export function closeGroup(groupId: string) {
 
 function removeAndMerge(root: LayoutNode, targetId: string): LayoutNode {
   if (root.type === "group") {
-    // 内部布局里的组同样可关闭
-    if (!root.tabs.some((t) => t.layout)) return root;
-    return {
-      ...root,
-      tabs: root.tabs.map((t) => (t.layout ? { ...t, layout: removeAndMerge(t.layout, targetId) } : t)),
-    };
+    // 内部布局里的组同样可关闭 —— 含 `tab.floats` 内部浮窗里的 layout（票 43）
+    if (!root.tabs.some((t) => t.layout || t.floats?.length)) return root;
+    let changed = false;
+    const tabs = root.tabs.map((t) => {
+      let out = t;
+      if (t.layout) {
+        const next = removeAndMerge(t.layout, targetId);
+        if (next !== t.layout) { out = { ...out, layout: next }; changed = true; }
+      }
+      if (t.floats?.length) {
+        let fpChanged = false;
+        const floats = t.floats.map((fp) => {
+          const g = fp.group as unknown as LayoutNode;
+          const next = removeAndMerge(g, targetId);
+          if (next === g) return fp;
+          fpChanged = true;
+          return { ...fp, group: next as unknown as WindowTabGroup };
+        });
+        if (fpChanged) { out = { ...out, floats }; changed = true; }
+      }
+      return out;
+    });
+    // 幂等：整棵子树都没变化 → 返回原节点（不多造引用，setTree 不白通知）
+    return changed ? { ...root, tabs } : root;
   }
   const idx = root.children.findIndex((c) => c.type === "group" && c.id === targetId);
   if (idx === -1) {
-    // 目标不在这一层 —— 递归进孩子（孩子可能自带内部布局）
-    return { ...root, children: root.children.map((c) => removeAndMerge(c, targetId)) };
+    // 目标不在这一层 —— 递归进孩子（孩子可能自带内部布局 / 内部浮窗）
+    const children = root.children.map((c) => removeAndMerge(c, targetId));
+    if (children.every((c, i) => c === root.children[i])) return root;
+    return { ...root, children };
   }
   // 找到目标，移除它
   const newChildren = root.children.filter((_, i) => i !== idx);
