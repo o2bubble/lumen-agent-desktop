@@ -179,16 +179,46 @@ export const LAYOUT_SCHEMA_VERSION = 2;
 export function serializeLayout(): object {
   // 落盘前清掉「隐藏空组」——先剔 ephemeral（可能把组剔空），再清空壳
   const pruned = pruneEmptyGroups(filterEphemeralTab(tree)) ?? createDefaultTree();
+  // 顶层 ephemeral：整窗丢弃（既有语义，本轮不改）；之后的组级清理 = 票 52（嵌套 ephemeral）
+  // + 票 53（隐藏空壳，整组为空壳 → 丢窗）。直接作用于 raw 组，再交给 serializeFloating / serializeTauriWindow。
+  const floatEntries = floatingPanels
+    .filter((fp) => !fp.group.tabs.some((t) => isEphemeral(t.panelId)))
+    .map((fp) => ({ fp, group: cleanRootGroup(fp.group) }))
+    .filter((e): e is { fp: FloatingWindow; group: TabGroup } => e.group !== null);
+  const tauriEntries = tauriWindows
+    .filter((tw) => !tw.group.tabs.some((t) => isEphemeral(t.panelId)))
+    .map((tw) => ({ tw, group: cleanRootGroup(tw.group) }))
+    .filter((e): e is { tw: TauriWindow; group: TabGroup } => e.group !== null);
   return {
     version: LAYOUT_SCHEMA_VERSION,
     tree: pruned,
-    floatingPanels: floatingPanels
-      .filter((fp) => !fp.group.tabs.some((t) => isEphemeral(t.panelId)))
-      .map(serializeFloating),
-    tauriWindows: tauriWindows
-      .filter((tw) => !tw.group.tabs.some((t) => isEphemeral(t.panelId)))
-      .map(serializeTauriWindow),
+    floatingPanels: floatEntries.map(({ fp, group }) => serializeFloating({ ...fp, group })),
+    tauriWindows: tauriEntries.map(({ tw, group }) => serializeTauriWindow({ ...tw, group })),
   };
+}
+
+/**
+ * 浮窗 / 原生窗口根组的组级清理（票 52 + 53）：
+ *  1. 嵌套 ephemeral 过滤 —— 与主树 `filterEphemeralTab` 同规则（`filterEphemeralTabInstance`
+ *     剔 `tab.layout` / `tab.floats` 里的 ephemeral、全 ephemeral 的 float 丢、floats 清空删键），
+ *     再剔顶层 ephemeral tab 并修正 `activeTabId`。
+ *     ⚠️ 直接作用于 raw 组对象，**不**走 `filterEphemeralTab`（那会先 `serializeTab`），
+ *     最终序列化交给调用方的 `serializeFloating` / `serializeTauriWindow` 做一遍。
+ *  2. `pruneEmptyGroups` —— 整组是 hidden 空组时返回 null（调用方丢弃该浮窗/窗口）。
+ */
+function cleanRootGroup(g: TabGroup): TabGroup | null {
+  const tabs = g.tabs
+    .map(filterEphemeralTabInstance)
+    .filter((t) => !isEphemeral(t.panelId));
+  const activeKept = tabs.some((t) => t.id === g.activeTabId);
+  const filtered: TabGroup = {
+    ...g,
+    tabs,
+    activeTabId: activeKept ? g.activeTabId : tabs[0]?.id ?? null,
+  };
+  const pruned = pruneEmptyGroups(filtered);
+  // filtered 是 group、pruneEmptyGroups 对 group 只会返回 group 或 null
+  return pruned === null || pruned.type !== "group" ? null : pruned;
 }
 
 /**
@@ -781,18 +811,25 @@ export function restoreLayout(data: any) {
   tree = normalizeActivityWrappers(
     refreshTitles(pruneEmptyGroups(restored.tree) ?? createDefaultTree()),
   );
-  floatingPanels = restored.floatingPanels.map((fp) => ({
-    ...fp,
-    group: refreshTitles(fp.group) as TabGroup,
-  }));
+  // 浮窗 / 原生窗口同样先做组级 ephemeral 过滤（票 52，旧数据自愈）再 prune（票 53，整组空壳 → 丢条目）
+  floatingPanels = restored.floatingPanels
+    .map((fp) => ({ fp, group: cleanRootGroup(fp.group) }))
+    .filter((e): e is { fp: FloatingWindow; group: TabGroup } => e.group !== null)
+    .map(({ fp, group }) => ({
+      ...fp,
+      group: refreshTitles(group) as TabGroup,
+    }));
   // 替换前先记下旧窗口的 label：替换后「旧有、新无」的原生窗口要关掉，
   // 否则切工作区（WORKSPACE_BOUND → restoreLayout）后旧窗留在屏幕上成为僵尸窗口（票 25）。
   // 用 Set 去重（同一 label 理论上只出现一次，但防重复调用 closer）。
   const prevLabels = new Set(tauriWindows.map((tw) => tw.label));
-  tauriWindows = restored.tauriWindows.map((tw) => ({
-    ...tw,
-    group: refreshTitles(tw.group) as TabGroup,
-  }));
+  tauriWindows = restored.tauriWindows
+    .map((tw) => ({ tw, group: cleanRootGroup(tw.group) }))
+    .filter((e): e is { tw: TauriWindow; group: TabGroup } => e.group !== null)
+    .map(({ tw, group }) => ({
+      ...tw,
+      group: refreshTitles(group) as TabGroup,
+    }));
   // 再防御一次 Number.isFinite：deserializeFloating 已兜底，但浮窗数组里混进非数值
   // zIndex（或将来有别的入口绕过 deserializeFloating）时也不能让计数器变 NaN。
   _floatingZCounter = Math.max(1000, ...restored.floatingPanels.map((f) => Number.isFinite(f.zIndex) ? f.zIndex : 10)) + 1;
