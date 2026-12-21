@@ -3139,6 +3139,8 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     //    外层标签，内层激活才落在用户看得见的那一块上。
     //  · 复合子标签命中：located.tabId 是父标签、located.childTabId 才是子项 —— 切到父标签后
     //    还要 setActiveChild，否则组展开后仍停在旧的 activeChildId。
+    //  · 标签内部浮窗（票 54）：浮窗最小化时整块是 display:none —— 展开组之后还要走
+    //    revealTabFloat 把 minimized 清掉（并切到浮窗里的目标标签），否则「展开」承诺落空。
     if (located.tabFloatId && located.floatHostTabId) {
       // 票 49：命中 floats 内层 layout —— 与 revealTreeLocation 同序按层激活：
       //  1. 浮窗宿主标签层（带 floats 的 `host-tab`）
@@ -3160,6 +3162,15 @@ export function handlePanelDataUpdate(panelId: string): boolean {
     setActiveTab(group.id, located.tabId);
     if (located.childTabId) {
       setActiveChild(group.id, located.tabId, located.childTabId);
+    }
+    if (located.tabFloatId) {
+      // 票 54：取消浮窗最小化并把浮窗切到目标标签（最小化的浮窗整块 display:none，不清掉的话
+      // 上面展开的组 / 切过去的标签用户都看不见）。走与 revealTreeLocation / activateLocation
+      // 同一个 revealTabFloat：它按 innerGroupId 找浮窗内的目标组（票 49 场景下 `located.tabId`
+      // 是内层标签 `ia`、`located.groupId` 是内层组 `inner-a`，不能拿 `located.tabId` 去切
+      // float group 本身的 activeTabId），并且只删 minimized 字段、不做别的状态改动。
+      // 顺序放最后：宿主层（outer-g / fg-1-group / 内层组）上面已激活，由内向外层序不变。
+      revealTabFloat(located.tabFloatId, located.groupId, located.tabId, located.childTabId);
     }
 
     // 简单提示「数据有变动，预览 5 秒」—— success 级才会进 Toast（info 只进历史）；
