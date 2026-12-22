@@ -2183,6 +2183,48 @@ function findTabFloatHostInRoot(root: LayoutNode, floatId: string): {
   return null;
 }
 
+/**
+ * Batch 31 / 票 66：某个组是否位于某个标签的**内部浮窗**（`tab.floats[].group`）里 ——
+ * 命中返回该 float 的 id，否则 null。
+ *
+ * 拖拽来源作用域判定用：内部浮窗的标签条由 `LayoutRenderer` 的 `TabGroupView` 渲染
+ * （经 `LayoutNodeView`，`prepareDrag` 不带 `sourceFloatingId`）；`findOwnerOfInnerGroup*`
+ * （票 42 起）又把 `tab.floats` 里的组也归到宿主标签 → `sourceScope = tabScope(宿主标签)`
+ * → 拖到主树被 `same-scope` 拒绝。而 group 根 float 的 tab bar 走 `FloatingPanelView`
+ * 自己的分支（`sourceFloatingId = panel.id` → `sourceScope = null` → 一律放行）。
+ *
+ * **只查 `tab.floats[].group`**（不查 `tab.layout` —— 内部布局里的组仍按宿主标签作用域裁决）；
+ * 兼容 float.group 是 split 根（Batch 25 起）—— 用 `findGroup` 递归；宿主也可嵌套在
+ * `tab.layout` 里（与 `findTabFloatHost` 同一递归范围）。
+ */
+export function findTabFloatIdOfGroup(groupId: string): string | null {
+  for (const root of allLayoutRoots()) {
+    const id = findTabFloatIdOfGroupInRoot(root, groupId);
+    if (id) return id;
+  }
+  return null;
+}
+
+function findTabFloatIdOfGroupInRoot(root: LayoutNode, groupId: string): string | null {
+  if (root.type === "split") {
+    for (const c of root.children) {
+      const id = findTabFloatIdOfGroupInRoot(c, groupId);
+      if (id) return id;
+    }
+    return null;
+  }
+  for (const t of root.tabs) {
+    for (const fp of t.floats ?? []) {
+      if (findGroup(fp.group as unknown as LayoutNode, groupId)) return fp.id;
+    }
+    if (t.layout) {
+      const id = findTabFloatIdOfGroupInRoot(t.layout, groupId);
+      if (id) return id;
+    }
+  }
+  return null;
+}
+
 /** 激活/还原一个内部浮窗的目标 tab（票 36）。
  *  · 宿主的激活（外层组/外层标签）由调用方先做（树内 `revealTreeLocation` / 浮窗 / 原生窗口分支）。
  *  · 取消浮窗最小化（去掉 minimized 字段，与 `updateTabFloat({minimized:false})` 语义一致）。

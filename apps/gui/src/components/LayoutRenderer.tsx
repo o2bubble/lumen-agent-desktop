@@ -7,7 +7,7 @@ import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup } from "../stores/layoutStore";
+import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -898,15 +898,22 @@ export function subscribeDragState(fn: () => void) { dragStateListeners.add(fn);
 export function prepareDrag(groupId: string, tab: TabInstance, x: number, y: number, compoundParentId?: string, sourceFloatingId?: string) {
   dragDidStart = false;
   dragState.sourceGroupId = groupId;
-  dragState.sourceFloatingId = sourceFloatingId ?? null;
+  // 票 66（Batch 31）：split 根 `tab.floats` 的标签条由 `TabGroupView` 渲染（经 `LayoutNodeView`），
+  // 调用方不带 `sourceFloatingId`；而 `findOwnerOfInnerGroupAnyRoot`（票 42 起）把 `tab.floats` 的组
+  // 也归到宿主标签 → `sourceScope = tabScope(宿主)` → 拖到主树被 same-scope 拒绝。
+  // 与 group 根 float（`FloatingPanelView` 传 `panel.id` → `sourceScope = null` 一律放行）对齐：
+  // 来源组位于某标签的 `tab.floats` 里 → 按浮窗来源处理。`tab.layout` 里的组不受影响（helper 只查 floats）。
+  let srcFloatingId = sourceFloatingId ?? null;
+  if (!srcFloatingId) srcFloatingId = findTabFloatIdOfGroup(groupId);
+  dragState.sourceFloatingId = srcFloatingId;
   dragState.tab = tab;
   dragState.startX = x;
   dragState.startY = y;
   dragState.compoundParentId = compoundParentId ?? null;
   // 来源作用域由**源组属于哪棵树**反查 —— 不能读渲染栈（子先于父入栈、
   // 隐藏的挂载层也会入栈，栈顶恒为 root，两个方向的跨层都会被判反）。
-  const owner = sourceFloatingId ? null : findOwnerOfInnerGroupAnyRoot(groupId);
-  dragState.sourceScope = resolveSourceScope(owner?.tabId ?? null, !!sourceFloatingId);
+  const owner = srcFloatingId ? null : findOwnerOfInnerGroupAnyRoot(groupId);
+  dragState.sourceScope = resolveSourceScope(owner?.tabId ?? null, !!srcFloatingId);
 }
 
 let dragDidStart = false; // onClick 用，防止拖拽误触发 tab 切换
