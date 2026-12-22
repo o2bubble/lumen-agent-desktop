@@ -7,9 +7,10 @@ import { resolveTabRender } from "../stores/panelRegistry";
 import { prepareDrag, ensureGlobalDragListeners, subscribeDragState, computeDropTarget, LayoutNodeView, resolveTabContentMode, TabFloatsLayer } from "./LayoutRenderer";
 import { showCtxMenu, ctxMenuSeq } from "./ContextMenu";
 import type { ContextMenuItem } from "./ContextMenu";
-import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow } from "../types/layout";
+import type { FloatingWindow, FloatingChrome, TabInstance, TabFloatingWindow, LayoutNode, SplitNode } from "../types/layout";
+import { firstTabInNode, countTabsInNode } from "../types/layout";
 import { clampTabFloatToArea, updateFloatingPanel } from "../stores/layoutStore";
-import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, tabScope, type EdgeSide } from "../stores/dragScope";
+import { snapToEdge, edgeStripRect, EDGE_STRIP_PX, tabScope, ROOT_SCOPE, type EdgeSide, type DragScope } from "../stores/dragScope";
 import { iconFor } from "../utils/icons";
 import { Pin } from "lucide-react";
 import { t } from "../i18n";
@@ -143,7 +144,12 @@ function floatingTabMenu(floatingId: string, tab: TabInstance, compoundParentId?
   // 票 56（Batch 23）：`floatingId` 也可能是标签内部浮窗（`tab.floats`）的 id —— 不在
   // `floatingPanels` 里时按 `findTabFloatHost` 回退取 float.group 的标签数，
   // 否则 tabCount 恒 0 →「浮动标签」恒 disabled。
-  const tabCount = fp?.group.tabs.length ?? findTabFloatHost(floatingId)?.float.group.tabs.length ?? 0;
+  // 票 59 / 60（Batch 26）：`fp.group` 或 `findTabFloatHost(...).float.group` 都可能是
+  // split 根（`tab.floats[].group`，Batch 25）—— 直接 `.tabs.length` 对 split 根是
+  // `undefined.length` 崩。统一走 `countTabsInNode`（group 根结果同 `.tabs.length`）。
+  const tabCount = fp
+    ? countTabsInNode(fp.group as unknown as LayoutNode)
+    : countTabsInNode(findTabFloatHost(floatingId)?.float.group as unknown as LayoutNode | undefined);
 
   return [
     {
@@ -229,9 +235,15 @@ export function clampContainerResize(
  *  - `"container"`：`position: absolute`，x/y 是**所属容器**（标签内容区）坐标，
  *    拖动/缩放结果都被夹在容器内 —— 内部浮窗不能露出标签范围。
  */
-export function FloatingPanelView({ panel, anchor = "viewport", containerSize, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange, onTogglePin, onBringToFront }: {
+export function FloatingPanelView({ panel, anchor = "viewport", containerSize, scope = ROOT_SCOPE, onUpdate, onChromeChange, onClose, onMinimize, onEdgeChange, onTogglePin, onBringToFront }: {
   panel: FloatingWindow | TabFloatingWindow;
   anchor?: "viewport" | "container";
+  /**
+   * 拖拽作用域（票 59 / Batch 26）：split 根 float 内容区直接渲染该 float 的布局树
+   * （`<LayoutNodeView node={split} scope={scope} />`），子组的拖拽/落点判定按它走。
+   * 缺省 `ROOT_SCOPE`（全局浮窗）；容器浮窗由所属标签的 `TabFloatsLayer` 传 `tabScope(tab.id)`。
+   */
+  scope?: DragScope;
   /** 容器尺寸（仅 anchor="container" 时需要，用于夹取） */
   containerSize?: { width: number; height: number };
   /**
@@ -284,18 +296,43 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     else updateFloatingChrome(panel.id, next);
   }, [panel.id, panel.chrome, chrome.titleBar, onChromeChange]);
   const group = panel.group;
+  // 票 59（Batch 26）：`tab.floats[].group` 可为 **split 根**（Batch 25 起 store 接受）——
+  // 那种 float 没有 `group.tabs`，`.tabs.find` 直接 TypeError。split 根走下面的专用分支：
+  // 标题/ghost 用 firstTabInNode 兜底，内容区直接渲染整棵 `LayoutNodeView`（各子组自带
+  // 标签条与菜单），不访问 flat 的 tabs / tab bar / compound bar / nested 分支。
+  const isSplitRoot = (group as { type?: string }).type === "split";
   // 兜底到第一个 tab：早期版本的浮窗可能存着对不上的 activeTabId（空串），
   // 那样标题与内容都解析不出来，整窗只剩「无内容」。
-  const activeTab = group.tabs.find((t) => t.id === group.activeTabId) ?? group.tabs[0];
+  const activeTab: TabInstance | undefined = isSplitRoot
+    ? (firstTabInNode(group as unknown as LayoutNode) ?? undefined)
+    : (group.tabs.find((t) => t.id === group.activeTabId) ?? group.tabs[0]);
 
   // 解析内容
   // 活动标签自带内部布局（nested）时递归渲染 `tab.layout`（票 29）——**不降级**成外层面板。
   // 非 nested（单面板 / 复合组）保持原有 resolveTabRender 路径。
   let contentRender: (() => React.ReactNode) | undefined;
   let nestedLayout: React.ReactNode | undefined;
+  let splitContent: React.ReactNode | undefined;
   let compoundTabs: TabInstance[] | undefined;
 
-  if (activeTab) {
+  if (isSplitRoot) {
+    splitContent = (
+      <div
+        data-float-split-root={group.id}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          height: "100%",
+          minWidth: 0,
+          minHeight: 0,
+          position: "relative",
+          overflow: "hidden",
+        }}
+      >
+        <LayoutNodeView node={group as unknown as LayoutNode} scope={scope} />
+      </div>
+    );
+  } else if (activeTab) {
     if (activeTab.children?.length) {
       compoundTabs = activeTab.children;
     }
@@ -316,7 +353,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
           <LayoutNodeView node={activeTab.layout} scope={tabScope(activeTab.id)} />
           {/* 票 35：标签内部浮窗（tab.floats）+ 最小化还原入口 —— 与主树 TabLayoutMount 共用
               同一层。groupId 传外层组 id：updateTabFloat 已跨根寻址。 */}
-          <TabFloatsLayer tab={activeTab} groupId={group.id} />
+          <TabFloatsLayer tab={activeTab} groupId={group.id} scope={tabScope(activeTab.id)} />
         </div>
       );
     } else {
@@ -463,7 +500,8 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
   };
 
   const HANDLE = 6;
-  const showTabBar = group.tabs.length > 1;
+  // split 根没有 flat 的 group.tabs（票 59）—— 恒不显示 flat tab bar
+  const showTabBar = !isSplitRoot && group.tabs.length > 1;
 
   // ── 贴边收缩 ──
   // 吸附边存在时：未悬停 = 渲染成一条 EDGE_STRIP_PX 宽的窄条（内容 display:none
@@ -482,6 +520,16 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
     : { x: panel.x, y: panel.y, width: panel.width, height: panel.height };
   /** 是否刚从吸附属态切过来（给过渡用，避免初次渲染就动画） */
   const wasEdge = !!panel.edge;
+
+  /**
+   * 标题栏 dock 手柄（拖拽入坞）要搬的标签清单：group 根 = `group.tabs`（原样）；
+   * split 根（票 59）= 递归收集各子组的标签（不能访问 `group.tabs`）。
+   */
+  const collectTabs = (node: LayoutNode): TabInstance[] =>
+    node.type === "split"
+      ? (node.children ?? []).flatMap(collectTabs)
+      : (node.tabs ?? []);
+  const allTabs: TabInstance[] = isSplitRoot ? collectTabs(group as unknown as LayoutNode) : group.tabs;
 
   return (
     <div
@@ -599,9 +647,9 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
                     const gid = resolveRootEdgeGroup(target.side);
                     if (!gid) return;
                     ensureGroupVisible(gid);
-                    group.tabs.forEach((t) => addTab(gid, newTab(t)));
+                    for (const t of allTabs) addTab(gid, newTab(t));
                   } else {
-                    group.tabs.forEach((t) => addTab(target.groupId, newTab(t)));
+                    for (const t of allTabs) addTab(target.groupId, newTab(t));
                   }
                   removeFloatingPanel(panel.id);
                 }
@@ -625,7 +673,7 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
                 label: t("desktop.dockToLayout"),
                 action: () => {
                   ensureGroupVisible(LAYOUT_GROUP_IDS.editorArea);
-                  group.tabs.forEach((t) => addTab(LAYOUT_GROUP_IDS.editorArea, newTab(t)));
+                  for (const t of allTabs) addTab(LAYOUT_GROUP_IDS.editorArea, newTab(t));
                   removeFloatingPanel(panel.id);
                 },
               },
@@ -642,7 +690,25 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
         </div>
         {/* Tab bar（嵌入标题栏，支持拖出回 layout） */}
         <div style={{ display: "flex", flex: 1, alignItems: "center", height: "100%", overflow: "hidden" }}>
-          {showTabBar ? (
+          {isSplitRoot ? (
+            // 票 59：split 根没有 flat 标签条 —— 显示 firstTabInNode 的单标签样式标题
+            // （不访问 group.tabs）；各子组自己的标签条由内容区的 LayoutNodeView 画。
+            <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (activeTab) showCtxMenu(e.clientX, e.clientY, floatingTabMenu(panel.id, activeTab));
+              }}
+              style={{
+                padding: "0 12px", fontSize: 11, color: "var(--fg-primary)",
+                whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+                display: "flex", alignItems: "center", gap: 4,
+              }}
+            >
+              {iconFor(activeTab?.icon)}
+              <span>{activeTab?.title ?? ""}</span>
+            </div>
+          ) : showTabBar ? (
             group.tabs.map((tab) => {
               const isActive = tab.id === group.activeTabId;
               return (
@@ -795,13 +861,14 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, o
 
       {/* 内容区 —— 收缩成条时 display:none 但**保持挂载**（同最小化，状态不丢）。
           nested 标签（自带内部布局）由 LayoutNodeView 递归渲染，高度靠内层包裹的
-          flex column + height:100% 撑满（FLOATING_CONTENT 自身是 flex:1 + minHeight:0）。 */}
+          flex column + height:100% 撑满（FLOATING_CONTENT 自身是 flex:1 + minHeight:0）。
+          split 根 float（票 59）直接渲染整棵 LayoutNodeView（splitContent）。 */}
       <div style={stripped ? { ...FLOATING_CONTENT, display: "none" } : FLOATING_CONTENT}>
-        {nestedLayout ? nestedLayout : contentRender ? contentRender() : (
+        {splitContent ?? (nestedLayout ? nestedLayout : contentRender ? contentRender() : (
           <div style={FLOATING_NO_CONTENT}>
             {t("floatingRenderer.noContent")}
           </div>
-        )}
+        ))}
       </div>
 
       {/* Resize 把手 (8 方向) */}

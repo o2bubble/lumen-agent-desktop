@@ -275,6 +275,43 @@ export function activeChildOf(tab: TabInstance): TabInstance | undefined {
 }
 
 /**
+ * 前序遍历布局树，取**第一个**标签（票 59 / Batch 26）。
+ *
+ * group：`activeTabId` 命中的标签，否则 tabs[0]（空组 → null）；
+ * split：按 children 顺序取第一个非 null 的结果。
+ *
+ * 为什么要它：`tab.floats[].group` 的 split 根（Batch 25 起 store 接受）没有 `.tabs`，
+ * 凡是按「浮窗 group 的首个/活动标签」取标题/图标的地方（FloatingPanelView 标题栏、
+ * TabFloatsLayer 最小化还原入口）都得走这棵递归，不能直接 `group.tabs.find`。
+ */
+export function firstTabInNode(node: LayoutNode | null | undefined): TabInstance | null {
+  if (!node) return null;
+  if (node.type === "split") {
+    for (const c of node.children ?? []) {
+      const t = firstTabInNode(c);
+      if (t) return t;
+    }
+    return null;
+  }
+  const tabs = node.tabs ?? [];
+  return tabs.find((t) => t.id === node.activeTabId) ?? tabs[0] ?? null;
+}
+
+/**
+ * 递归统计布局树里所有 group 的标签总数（票 59 / Batch 26）。
+ * `floatingTabMenu` 的「浮动标签」项 disabled 判定用 —— 对 split 根不能再 `group.tabs.length`。
+ */
+export function countTabsInNode(node: LayoutNode | null | undefined): number {
+  if (!node) return 0;
+  if (node.type === "split") {
+    let n = 0;
+    for (const c of node.children ?? []) n += countTabsInNode(c);
+    return n;
+  }
+  return node.tabs?.length ?? 0;
+}
+
+/**
  * 子树是否整体不可见 —— split 直接 hidden，或孩子全部 hidden。
  *
  * **单一实现**：渲染侧（LayoutRenderer 的 getVis）与 store 侧（折叠上移判定

@@ -1,7 +1,7 @@
 import React, { useRef, useCallback, useState, useEffect, useLayoutEffect } from "react";
 import { GripVertical, Split as SplitIcon, PictureInPicture2, X, MoreHorizontal, ChevronsLeftRight, ChevronsUpDown, Check } from "lucide-react";
 import type { LayoutNode, SplitNode, TabGroup as TabGroupType, FloatingWindow } from "../types/layout";
-import { isSubtreeHidden } from "../types/layout";
+import { isSubtreeHidden, firstTabInNode } from "../types/layout";
 import type { ContextMenuItem } from "./ContextMenu";
 import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
@@ -2417,7 +2417,13 @@ export function resolveTabContentMode(
  * `groupId` 是宿主组的 id（主树内 = 外层组 id；浮窗 nested 内 = `panel.group.id`），
  * `updateTabFloat(groupId, tab.id, ...)` 已跨根寻址，传外层组 id 即可生效。
  */
-export function TabFloatsLayer({ tab, groupId }: { tab: TabInstance; groupId: string }) {
+export function TabFloatsLayer({ tab, groupId, scope }: {
+  tab: TabInstance; groupId: string;
+  /** 票 59（Batch 26）：传给 split 根 float 的 `LayoutNodeView`（所属标签的 `tabScope(tab.id)`）。
+   *  缺省按 `tab.id` 推导 —— 容器浮窗 `anchor="container"` 嵌在哪个标签内容区，就属于哪个标签的作用域。 */
+  scope?: DragScope;
+}) {
+  const floatScope = scope ?? tabScope(tab.id);
   const hostRef = useRef<HTMLDivElement>(null);
   const [, tick] = useState(0);
   useEffect(() => {
@@ -2443,6 +2449,7 @@ export function TabFloatsLayer({ tab, groupId }: { tab: TabInstance; groupId: st
           key={fp.id}
           panel={fp}
           anchor="container"
+          scope={floatScope}
           containerSize={containerSize}
           onUpdate={(patch) => updateTabFloat(groupId, tab.id, fp.id, patch)}
           onChromeChange={(chrome) => updateTabFloat(groupId, tab.id, fp.id, { chrome })}
@@ -2457,8 +2464,9 @@ export function TabFloatsLayer({ tab, groupId }: { tab: TabInstance; groupId: st
           但 display:none），没有这个入口就再也点不回来（用户实测）。
           放左下角，避开右下角的 LayoutChip（布局模式胶囊）。 */}
       {tab.floats?.filter((fp) => fp.minimized === true).map((fp) => {
-        const fg = fp.group;
-        const ft = fg.tabs.find((t) => t.id === fg.activeTabId) ?? fg.tabs[0];
+        // 票 60（Batch 26）：`fp.group` 可为 split 根（tab.floats 契约，Batch 25）——
+        // 直接 `fg.tabs.find` 是 `undefined.find` 崩；改用 firstTabInNode（group 根语义同原式）。
+        const ft = firstTabInNode(fp.group as unknown as LayoutNode);
         return (
           <button
             key={`min-${fp.id}`}
@@ -2532,7 +2540,7 @@ function TabLayoutMount({ tab, active, groupId, probe }: {
       {/* 内部布局根是 split 时，其 children 由 SplitView 用 node.direction 传下去，
           折叠方向自然正确；根是单个 group 时没有父级可参考，按竖条处理。 */}
       <LayoutNodeView node={tab.layout!} probe={probe} scope={tabScope(tab.id)} />
-      <TabFloatsLayer tab={tab} groupId={groupId} />
+      <TabFloatsLayer tab={tab} groupId={groupId} scope={tabScope(tab.id)} />
     </div>
   );
 }
