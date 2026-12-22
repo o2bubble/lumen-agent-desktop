@@ -1841,6 +1841,33 @@ function isHiddenWithAncestors(nodeId: string): boolean {
   return false;
 }
 
+/**
+ * Batch 33 / 票 68：`isHiddenWithAncestors(nodeId)` 之外，再沿「内部组 → 所属外层标签所在组」
+ * 的 owner 链向上，任一层 owner 组（或其祖先 split）hidden → true。
+ *
+ * 背景：`tab.floats` 宿主位于 `tab.layout` 内（嵌套）时，`outerGroupId` 是内层 layout 组
+ * （如 `inner-a`）—— 它的父是宿主标签而非 split，`isHiddenWithAncestors(inner-a)` 的链里
+ * 没有更外层 `host-tab` 所在的组（`outer-g`）。整列/外层组隐藏时浮窗内容实则不可见，
+ * 只看 `isHiddenWithAncestors` 会把它误报成可见（隐藏为「已打开」）。
+ *
+ *  · `seen` 防环 + 最多 16 层（防御性上限，链正常 1~2 层）—— 与 `revealOuterChain` 同形。
+ *  · 不在任何 layout 里 → `findOwnerOfInnerGroupAnyRoot` 返回 null → 只查自身后 break。
+ */
+function isHiddenWithOwnerChain(nodeId: string): boolean {
+  if (isHiddenWithAncestors(nodeId)) return true;
+  let cur = nodeId;
+  const seen = new Set<string>();
+  for (let i = 0; i < 16; i++) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const owner = findOwnerOfInnerGroupAnyRoot(cur);
+    if (!owner) break;
+    if (isHiddenWithAncestors(owner.groupId)) return true;
+    cur = owner.groupId;
+  }
+  return false;
+}
+
 /** 树内命中 → 对外位置（算 hidden、挂 onReveal）。 */
 function toTreeLocation(inTree: LocatedTab): PanelLocation {
   // 隐藏判据 = **命中所在的组**（或内部布局命中的外层组）自身，**或其祖先 split**
@@ -1848,12 +1875,15 @@ function toTreeLocation(inTree: LocatedTab): PanelLocation {
   // split（整列隐藏）上时，命中所在组自己仍是 expanded，只看自身会漏。
   // 标签内部浮窗（票 36）挂在宿主标签上 —— 宿主组隐藏 = 浮窗不可见。
   // 直命中浮窗时 `outerGroupId` 就是宿主组（locateAllTabsInTree 传 `root.id`），下面
-  // `isHiddenWithAncestors(inTree.outerGroupId)` 已覆盖；票 49：命中浮窗内标签的 `tab.layout`
+  // `isHiddenWithOwnerChain(inTree.outerGroupId)` 已覆盖；票 49：命中浮窗内标签的 `tab.layout`
   // 时 `outerGroupId` 是内层 layout 宿主（`fg-1-group`），浮窗宿主在 `floatHostGroupId`。
+  // 票 68：floats 宿主位于 `tab.layout` 内时 `outerGroupId` 的父是宿主标签（非 split），
+  // 更外层隐藏组不在 `isHiddenWithAncestors` 的祖先链里 —— 三处都改用 `isHiddenWithOwnerChain`
+  // 沿 owner 链向上补查。
   const hidden =
-    isHiddenWithAncestors(inTree.groupId) ||
-    ("outerGroupId" in inTree ? isHiddenWithAncestors(inTree.outerGroupId) : false) ||
-    (inTree.floatHostGroupId ? isHiddenWithAncestors(inTree.floatHostGroupId) : false);
+    isHiddenWithOwnerChain(inTree.groupId) ||
+    ("outerGroupId" in inTree ? isHiddenWithOwnerChain(inTree.outerGroupId) : false) ||
+    (inTree.floatHostGroupId ? isHiddenWithOwnerChain(inTree.floatHostGroupId) : false);
   return {
     where: "tree",
     groupId: inTree.groupId,
