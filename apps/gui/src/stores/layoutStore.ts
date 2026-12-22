@@ -2213,6 +2213,9 @@ function revealTabFloat(
     parentGroupId = floatRoot.id;
   }
   if (parentGroupId) {
+    // 票 65：目标子组被 hideGroup / toggleGroupCollapse 过时先展开（对齐 revealTreeLocation
+    // 的 `ensureGroupVisible(hit.groupId)`）—— 否则激活后用户看不到浮窗里的目标标签。
+    ensureGroupVisible(parentGroupId);
     setActiveTab(parentGroupId, targetTabId);
     if (childTabId) setActiveChild(parentGroupId, targetTabId, childTabId);
   } else if (host) {
