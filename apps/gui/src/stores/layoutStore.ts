@@ -2107,6 +2107,39 @@ export function findPanelLocation(panelId: string): PanelLocation | null {
 }
 
 /**
+ * Batch 32 / 票 67：沿「内部组 → 所属外层标签所在组」的 owner 链向上，把外层组展开并切到
+ * 外层标签 —— **从最外层往内层**做。
+ *
+ * 背景：`tab.floats` 的宿主标签本身位于另一个标签的 `tab.layout` 里（内层再套 float）时，
+ * `locateAllTabsInTree` 的 floats 分支只登记最近一层 `outerTabId/outerGroupId`（内层 `ia/inner-a`），
+ * `revealTreeLocation` / `handlePanelDataUpdate` 也只激活这一层 —— 更外层的主树标签（`host-tab`）
+ * 不会切过去，内层内容 `display:none`。这里沿 `findOwnerOfInnerGroupAnyRoot` 把整条链补上。
+ *
+ *  · 不在任何 layout 里 → `findOwnerOfInnerGroupAnyRoot` 返回 null → no-op。
+ *  · `seen` 防环 + 最多 16 层（防御性上限，链正常只有 1~2 层）。
+ *  · 浮窗/原生窗口根里的宿主同样由 `findOwnerOfInnerGroupAnyRoot` 返回，`setActiveTab` 走
+ *    `changeGroupAcrossRoots` 跨根写回（既有语义不变）。
+ */
+function revealOuterChain(groupId: string): void {
+  let cur = groupId;
+  const seen = new Set<string>();
+  const chain: { groupId: string; tabId: string }[] = [];
+  for (let i = 0; i < 16; i++) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const owner = findOwnerOfInnerGroupAnyRoot(cur);
+    if (!owner) break;
+    chain.push(owner);
+    cur = owner.groupId;
+  }
+  // 最外层 → 内层
+  for (let i = chain.length - 1; i >= 0; i--) {
+    ensureGroupVisible(chain[i].groupId);
+    setActiveTab(chain[i].groupId, chain[i].tabId);
+  }
+}
+
+/**
  * 把焦点落到某处树内命中：展开所在组、切到对应标签。
  *
  * 内部布局：**先**展开外层组并切到外层标签，**再**激活内层组/标签 —— 顺序不能反：
@@ -2120,12 +2153,15 @@ function revealTreeLocation(hit: LocatedTab): void {
   //  1. 浮窗宿主层（带 floats 的标签 `host-tab` 所在组）
   //  2. 内层 layout 宿主层（浮窗 group 里的 `ft-host`，即 `outerTabId/outerGroupId`）
   //  3. 浮窗内目标标签（取消最小化 + 激活内层组/标签）
+  // 票 67：宿主层若本身位于另一标签的 `tab.layout` 里，先把更外层 owner 链激活。
   if (hit.tabFloatId && hit.floatHostTabId) {
     if (hit.floatHostGroupId) {
+      revealOuterChain(hit.floatHostGroupId);
       ensureGroupVisible(hit.floatHostGroupId);
       setActiveTab(hit.floatHostGroupId, hit.floatHostTabId);
     }
     if ("outerTabId" in hit) {
+      revealOuterChain(hit.outerGroupId);
       ensureGroupVisible(hit.outerGroupId);
       setActiveTab(hit.outerGroupId, hit.outerTabId);
     }
@@ -2133,6 +2169,8 @@ function revealTreeLocation(hit: LocatedTab): void {
     return;
   }
   if ("outerTabId" in hit) {
+    // 票 67：外层标签本身又位于更外层 layout 里时，先补 owner 链。
+    revealOuterChain(hit.outerGroupId);
     ensureGroupVisible(hit.outerGroupId);
     setActiveTab(hit.outerGroupId, hit.outerTabId);
   }
@@ -3395,15 +3433,19 @@ export function handlePanelDataUpdate(panelId: string): boolean {
       //  1. 浮窗宿主标签层（带 floats 的 `host-tab`）
       //  2. 内层 layout 宿主层（`outerGroupId` 里的 `ft-host`）
       //  3. 内层组/标签（下面 ensureGroupVisible + setActiveTab(group.id, ...)）
+      // 票 67：宿主本身位于更外层 layout 里时先补 owner 链。
       if (located.floatHostGroupId) {
+        revealOuterChain(located.floatHostGroupId);
         ensureGroupVisible(located.floatHostGroupId);
         setActiveTab(located.floatHostGroupId, located.floatHostTabId);
       }
       if ("outerTabId" in located) {
+        revealOuterChain(located.outerGroupId);
         ensureGroupVisible(located.outerGroupId);
         setActiveTab(located.outerGroupId, located.outerTabId);
       }
     } else if ("outerTabId" in located) {
+      revealOuterChain(located.outerGroupId);
       ensureGroupVisible(located.outerGroupId);
       setActiveTab(located.outerGroupId, located.outerTabId);
     }
