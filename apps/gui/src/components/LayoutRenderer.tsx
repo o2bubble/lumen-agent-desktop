@@ -2389,7 +2389,14 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
  */
 export function treeHasInnerLayout(node: LayoutNode): boolean {
   if (node.type === "group") {
-    return node.tabs.some((tab) => !!tab.layout || (tab.children ?? []).some((c) => !!c.layout));
+    return node.tabs.some(
+      (tab) =>
+        !!tab.layout ||
+        (tab.children ?? []).some((c) => !!c.layout) ||
+        // 票 63：内部布局也可能只在标签的浮窗（`tab.floats[].group`）里 ——
+        // 经 `dissolveTabLayout` 后 floats 仍留在标签上而宿主自己无 layout。
+        (tab.floats ?? []).some((fp) => treeHasInnerLayout(fp.group as unknown as LayoutNode)),
+    );
   }
   return node.children.some(treeHasInnerLayout);
 }

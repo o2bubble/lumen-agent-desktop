@@ -4209,6 +4209,13 @@ function removeTabFromFloatGroup(
   const nextActive = tabs.some((t) => t.id === root.activeTabId)
     ? root.activeTabId
     : (tabs[tabs.length - 1]?.id ?? null);
+  // 票 64：摘完之后空组要标 hidden（与主树 `removeTab` 的 hideGroup 语义对齐）——
+  // 否则 `serializeLayout` 的 `pruneEmptyGroups` 只清「hidden 空组」，空壳会留在持久化里。
+  // split 根下只剩空子组 + 另一侧有标签 → `nodeHasAnyTab(split)` 仍 true → 留 hidden 空壳由 prune 清；
+  // group 根 float 摘空 → `closeTabFloatPanel` 的 `!nodeHasAnyTab(res.node)` 仍走 removeTabFloat 删整 float。
+  if (tabs.length === 0) {
+    return { node: { ...root, tabs, activeTabId: null, visibility: "hidden" }, changed: true };
+  }
   return { node: { ...root, tabs, activeTabId: nextActive }, changed: true };
 }
 
