@@ -3701,6 +3701,25 @@ export function findOwnerOfInnerGroupAnyRoot(groupId: string): { groupId: string
 function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNode {
   const owner = findOwnerOfInnerGroup(root, innerGroupId);
   if (!owner) return root;
+  /**
+   * 票 62（Batch 28）：`tab.floats[].group` 自 Batch 25 起可以是 **split 根**（没有 `.tabs`）。
+   * 遍历 float group 找「带 layout 的 tab」必须递归 children —— 不能直接 `group.tabs`。
+   * 返回所在组与该 tab（写回时要知道改哪个子组的 tabs）。
+   */
+  const findTabWithLayout = (
+    node: LayoutNode,
+    targetGroupId: string,
+  ): { group: TabGroup; tab: TabInstance } | null => {
+    if (node.type === "split") {
+      for (const c of node.children) {
+        const f = findTabWithLayout(c, targetGroupId);
+        if (f) return f;
+      }
+      return null;
+    }
+    const t = node.tabs.find((x) => x.layout && findGroup(x.layout, targetGroupId));
+    return t ? { group: node, tab: t } : null;
+  };
   // 票 42：owner 也可能是 `tab.floats[].group` 里的宿主 —— 它的 layout 挂在 float 内的那份
   // tab 上、不是外层 t.layout；mirrorInnerMeta 只看 `t.layout`，所以这里先把实际
   // 带 layout 的 tab 取出来（外层优先，其次各 float group 里的 tabs）。
@@ -3717,12 +3736,12 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
     }
     // 票 42：宿主在 floats 里时 layout 挂在 float 内某份带 layout 的 tab 上（id 可能是
     // float 克隆出的 id），按「owner 组恰好就在这个 float 的 layout 里」来认。
+    // 票 62：float group 可能是 split 根 → 走 findTabWithLayout 递归。
     for (const t of node.tabs) {
       if (t.id !== owner.tabId) continue;
       for (const fp of t.floats ?? []) {
-        for (const ft of (fp.group as TabGroup).tabs) {
-          if (ft.layout && findGroup(ft.layout, innerGroupId)) return ft.layout;
-        }
+        const hit = findTabWithLayout(fp.group as unknown as LayoutNode, innerGroupId);
+        if (hit) return hit.tab.layout;
       }
     }
     return undefined;
@@ -3744,9 +3763,18 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
       // mirrorInnerMeta(t) 用 t.panelId / t.titleSource（宿主自身的）—— t 不带 layout
       // 时先借 float 内那份 tab 的 titleSource（它才是「跟活动内层」的那份）。
       const nextFloats = t.floats?.map((fp) => {
-        const fg = fp.group as TabGroup;
-        const ft = fg.tabs.find((x) => x.layout && findGroup(x.layout, innerGroupId)) ?? fg.tabs.find((x) => x.layout);
-        if (!ft) return fp;
+        const fg = fp.group as unknown as LayoutNode;
+        // 票 41/48：group 根 float（原逻辑）；票 62：split 根 float 走 findTabWithLayout 递归。
+        // 找不到带 layout 的 tab → 原样返回 fp；两分支的镜像计算共用下面同一份逻辑。
+        let hit: { group: TabGroup; tab: TabInstance } | null;
+        if (fg.type === "group") {
+          const t0 = fg.tabs.find((x) => x.layout && findGroup(x.layout, innerGroupId)) ?? fg.tabs.find((x) => x.layout);
+          hit = t0 ? { group: fg, tab: t0 } : null;
+        } else {
+          hit = findTabWithLayout(fg, innerGroupId);
+        }
+        if (!hit) return fp;
+        const ft = hit.tab;
         // 票 48：按 ft.titleSource 决定镜像源（与主树 mirrorInnerMeta 语义一致）：
         //  - undefined：不镜像内层，用 ft 自己的面板（registry 优先，幂等）；
         //  - "active"：innerGroupId 所在组的活动标签（按组内 activeTabId，不是启发式 ——
@@ -3767,7 +3795,14 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
           m = pm ? { title: pm.title, icon: ft.iconOverride ?? pm.icon } : mirrorInnerMeta({ ...ft, layout: undefined });
         }
         if (ft.title === m.title && ft.icon === m.icon) return fp;
-        return { ...fp, group: { ...fg, tabs: fg.tabs.map((x) => (x === ft ? { ...x, title: m.title, icon: m.icon } : x)) } };
+        // 票 62：写回只换命中 tab 所在的那个子组（split 根下其它子组/结构不动）。
+        const nextGroup: LayoutNode = fg.type === "group"
+          ? { ...fg, tabs: fg.tabs.map((x) => (x === ft ? { ...x, title: m.title, icon: m.icon } : x)) }
+          : mapGroup(fg, hit.group.id, (g) => ({
+              ...g,
+              tabs: g.tabs.map((x) => (x === ft ? { ...x, title: m.title, icon: m.icon } : x)),
+            }));
+        return { ...fp, group: nextGroup as unknown as typeof fp.group };
       });
       if (!nextFloats) return t;
       if (nextFloats.every((fp, i) => fp === t.floats![i])) return t;
