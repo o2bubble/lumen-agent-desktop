@@ -829,7 +829,8 @@ export function restoreLayout(data: any) {
     .filter((e): e is { fp: FloatingWindow; group: TabGroup } => e.group !== null)
     .map(({ fp, group }) => ({
       ...fp,
-      group: refreshTitles(group) as TabGroup,
+      // 票 61：与主树同样的包装列对账 —— 浮窗里「折叠活动栏组 + 展开包装列」也要修成列 collapsed
+      group: normalizeActivityWrappers(refreshTitles(group) as LayoutNode) as TabGroup,
     }));
   // 替换前先记下旧窗口的 label：替换后「旧有、新无」的原生窗口要关掉，
   // 否则切工作区（WORKSPACE_BOUND → restoreLayout）后旧窗留在屏幕上成为僵尸窗口（票 25）。
@@ -840,7 +841,8 @@ export function restoreLayout(data: any) {
     .filter((e): e is { tw: TauriWindow; group: TabGroup } => e.group !== null)
     .map(({ tw, group }) => ({
       ...tw,
-      group: refreshTitles(group) as TabGroup,
+      // 票 61：原生窗口同样对账（与 applyVisibility 的三根逐个 normalize 对齐）
+      group: normalizeActivityWrappers(refreshTitles(group) as LayoutNode) as TabGroup,
     }));
   // 再防御一次 Number.isFinite：deserializeFloating 已兜底，但浮窗数组里混进非数值
   // zIndex（或将来有别的入口绕过 deserializeFloating）时也不能让计数器变 NaN。
