@@ -862,12 +862,17 @@ export function restoreLayout(data: any) {
   for (const label of prevLabels) {
     if (!nextLabels.has(label)) void closeNativeWindow(label);
   }
-  for (const tw of tauriWindows) {
-    const tab = tw.group.tabs[0];
-    if (!tab) continue;
-    import("@tauri-apps/api/core").then(({ invoke }) => {
-      invoke("create_floating_window", { label: tw.label, panelId: tab.panelId, title: tab.title, width: tw.width, height: tw.height }).catch(() => {});
-    }).catch(() => {});
+  // 票 56：非 Tauri 环境（`__TAURI_INTERNALS__` 不存在）没有原生窗口可建 →
+  // 连动态 import / invoke 都不触发（否则 fire-and-forget 的 invoke 会在
+  // happy-dom / node 测试里 reject 并打 console 噪声）。
+  if (isTauriRuntime()) {
+    for (const tw of tauriWindows) {
+      const tab = tw.group.tabs[0];
+      if (!tab) continue;
+      import("@tauri-apps/api/core").then(({ invoke }) => {
+        invoke("create_floating_window", { label: tw.label, panelId: tab.panelId, title: tab.title, width: tw.width, height: tw.height }).catch(() => {});
+      }).catch(() => {});
+    }
   }
 }
 
@@ -1453,6 +1458,15 @@ export function getTauriWindowByLabel(label: string): TauriWindow | undefined {
   return tauriWindows.find((tw) => tw.label === label);
 }
 
+/** 是否处于 Tauri 运行时（判据与 `closeNativeWindowImpl` 一致）。
+ *  票 56：非 Tauri 环境（happy-dom / node 测试、浏览器 dev）里没有原生窗口可建，
+ *  调用 `@tauri-apps/api/core` 的 `invoke` 会抛 `Cannot read properties of undefined
+ *  (reading 'invoke')`——被 catch 吞掉后仍会异步落一条「新窗口打开失败」status，
+ *  污染后续用例的 status 断言（见 chatInputPanel.slashPanel.test.tsx 的既有 flake）。 */
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+}
+
 /** Create a Tauri native window from a tab and register it in the layout system.
  *  The CALLER is responsible for removing the tab from its source group/floating panel first.
  *  Returns the generated Tauri window label. */
@@ -1498,19 +1512,23 @@ export function createTauriWindowFromTab(tab: TabInstance): string {
   tauriWindows.push(tw);
   notifyTauriWindowsChange();
 
-  addStatusMessage(`正在打开新窗口：${tab.title}...`, "info");
+  // 票 56：非 Tauri 环境没有原生窗口可建 → 跳过动态 import / invoke，
+  // 也不发「正在打开新窗口 / 新窗口打开失败」status（注册表条目照常写入）。
+  if (isTauriRuntime()) {
+    addStatusMessage(`正在打开新窗口：${tab.title}...`, "info");
 
-  // Spawn the Tauri native window (async, fire-and-forget)
-  import("@tauri-apps/api/core").then(({ invoke }) => {
-    invoke("create_floating_window", { label, panelId: tab.panelId, title: tab.title, width: 600, height: 400 })
-      .then(() => addStatusMessage(`新窗口已打开：${tab.title}`, "success"))
-      .catch((e: unknown) => {
-        console.error("[layoutStore] create_floating_window failed:", e);
-        addStatusMessage(`新窗口打开失败：${e instanceof Error ? e.message : String(e)}`, "error");
-      });
-  }).catch((e: unknown) => {
-    console.error("[layoutStore] failed to load Tauri invoke:", e);
-  });
+    // Spawn the Tauri native window (async, fire-and-forget)
+    import("@tauri-apps/api/core").then(({ invoke }) => {
+      invoke("create_floating_window", { label, panelId: tab.panelId, title: tab.title, width: 600, height: 400 })
+        .then(() => addStatusMessage(`新窗口已打开：${tab.title}`, "success"))
+        .catch((e: unknown) => {
+          console.error("[layoutStore] create_floating_window failed:", e);
+          addStatusMessage(`新窗口打开失败：${e instanceof Error ? e.message : String(e)}`, "error");
+        });
+    }).catch((e: unknown) => {
+      console.error("[layoutStore] failed to load Tauri invoke:", e);
+    });
+  }
 
   return label;
 }
