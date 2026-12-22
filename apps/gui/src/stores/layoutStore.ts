@@ -260,11 +260,19 @@ function filterEphemeralTabInstance(t: TabInstance): TabInstance {
   if (t.floats?.length) {
     const floats: TabFloatingWindow[] = [];
     for (const fp of t.floats) {
+      // 票 57：float.group 兼容 split 根（`tab.floats[].group` 契约同 serializeNode /
+      // pruneEmptyGroups / removeTabFromFloatGroup）。filterEphemeralTab 对 split 递归
+      // children 返回 split、也可能返回原对象（无改动）。
       const cleaned = filterEphemeralTab(fp.group as LayoutNode);
-      // filterEphemeralTab 对 group 永远返回 group（不清空组本身），但 tabs 可能被剔空
-      const group = cleaned.type === "group" ? cleaned : fp.group;
-      if (!group || group.tabs.length === 0) continue; // 该 float 的标签全 ephemeral → 丢
-      floats.push({ ...fp, group: group as WindowTabGroup });
+      // 没有标签了（group 空 tabs / split 下全空）→ 丢该 float。
+      // 不能判 `group.tabs.length`：split 根没有 tabs 字段（票 57 的 TypeError 根源）。
+      if (!nodeHasAnyTab(cleaned)) continue;
+      // 无改动时 filterEphemeralTab 返回原引用 → 保留原 fp（幂等，不白造新对象）
+      if (cleaned === (fp.group as unknown as LayoutNode)) {
+        floats.push(fp);
+        continue;
+      }
+      floats.push({ ...fp, group: cleaned as unknown as WindowTabGroup });
     }
     if (floats.length) out = { ...out, floats };
     else {
@@ -316,8 +324,9 @@ export function pruneEmptyGroups(node: LayoutNode): LayoutNode | null {
         let floatsChanged = false;
         for (const fp of t.floats) {
           const pruned = pruneEmptyGroups(fp.group as LayoutNode);
-          // 内部浮窗为空壳（null）或（group 且）标签被清空 → 丢弃该 float（同 filterEphemeralTabInstance）
-          if (pruned === null || (pruned.type === "group" && pruned.tabs.length === 0)) {
+          // 内部浮窗为空壳（null）或无任何标签（group 空 tabs / split 下全空）→ 丢弃该 float
+          // （同 filterEphemeralTabInstance）。票 57：split 根也按 nodeHasAnyTab 判空。
+          if (pruned === null || !nodeHasAnyTab(pruned)) {
             floatsChanged = true;
             continue;
           }
@@ -480,7 +489,9 @@ function deserializeTabFloats(data: any): { floats?: TabFloatingWindow[] } {
   for (const fp of raw) {
     if (!fp || typeof fp !== "object" || !fp.group) continue;
     const group = deserializeNode(fp.group);
-    if (group.type !== "group" || group.tabs.length === 0) continue;
+    // 票 58：float.group 兼容 split 根（与 serializeNode / pruneEmptyGroups / filterEphemeralTabInstance
+    // 的契约一致）。group / split 根都接受，空 group / 空 split 才丢。
+    if (!nodeHasAnyTab(group)) continue;
     out.push({
       type: "floating", id: fp.id,
       x: Number.isFinite(fp.x) ? fp.x : 40,
@@ -493,7 +504,8 @@ function deserializeTabFloats(data: any): { floats?: TabFloatingWindow[] } {
       ...(fp.edge === "left" || fp.edge === "right" || fp.edge === "top" || fp.edge === "bottom"
         ? { edge: fp.edge as EdgeSide } : {}),
       ...(fp.pinned === true ? { pinned: true as const } : {}),
-      group,
+      // 类型面仍写 WindowTabGroup（票 58 Out of Scope：不改类型），值可能是 split 根
+      group: group as WindowTabGroup,
     });
   }
   return out.length ? { floats: out } : {};
