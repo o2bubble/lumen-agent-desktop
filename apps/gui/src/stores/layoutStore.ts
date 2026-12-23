@@ -2356,6 +2356,31 @@ function findTabFloatIdOfGroupInRoot(root: LayoutNode, groupId: string): string 
   return null;
 }
 
+/**
+ * Batch 43 / 票 88：从 floatId 沿浮窗宿主链向上，找「宿主组 === rootGroupId」的那一层的
+ * tabId（嵌套时是外层宿主，如 `win-group` 里的 `host-tab`；非嵌套时就是 `floatHostTabId`）。
+ *
+ * 背景：Batch 41 让 `findAllTabHitsInGroup` 保留**内层**宿主 `floatHostTabId`（供 label 用），
+ * `activateLocation` 的浮窗 / 原生窗口分支却拿它直接写窗口根组的 `activeTabId` —— 嵌套时
+ * 它是内层宿主（`ft-host` 在 `fg-1-group` 里），不在窗口根组，写进去 → 根组 activeTabId
+ * 指向不存在的 tab → 窗口空白。找不到 → null（调用方回退 `loc.floatHostTabId`）。seen + 16 层防环。
+ */
+function findRootTabFloatHostId(rootGroupId: string, floatId: string): string | null {
+  let cur = floatId;
+  const seen = new Set<string>();
+  for (let i = 0; i < 16; i++) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const host = findTabFloatHost(cur);
+    if (!host) return null;
+    if (host.groupId === rootGroupId) return host.tabId;
+    const outer = findTabFloatIdOfGroup(host.groupId);
+    if (!outer || outer === cur) return null;
+    cur = outer;
+  }
+  return null;
+}
+
 /** 激活/还原一个内部浮窗的目标 tab（票 36）。
  *  · 宿主的激活（外层组/外层标签）由调用方先做（树内 `revealTreeLocation` / 浮窗 / 原生窗口分支）。
  *  · 取消浮窗最小化（去掉 minimized 字段，与 `updateTabFloat({minimized:false})` 语义一致）。
@@ -2444,7 +2469,10 @@ function activateLocation(loc: PanelLocation): void {
       //  1. 浮窗外层组切到浮窗宿主标签 `floatHostTabId`
       //  2. 浮窗内（tab.layout）宿主 `outerGroupId` 切到 `outerTabId`（如 `fg-1-group` → `ft-host`）
       //  3. 内部浮窗（float.group）还原并切到目标内层组/标签
-      fp.group.activeTabId = loc.floatHostTabId;
+      // Batch 43 / 票 88：`floatHostTabId` 是「带 floats 的宿主标签」（嵌套时是内层宿主，如 `ft-host`
+      // 在 `fg-1-group` 里）；写窗口根组 activeTabId 必须用根组那一层的宿主 tab（`host-tab`）。
+      const rootHostTabId = findRootTabFloatHostId(fp.group.id, loc.tabFloatId) ?? loc.floatHostTabId;
+      fp.group.activeTabId = rootHostTabId;
       if (loc.outerTabId && loc.outerGroupId) {
         setActiveTab(loc.outerGroupId, loc.outerTabId);
       }
@@ -2452,8 +2480,8 @@ function activateLocation(loc: PanelLocation): void {
       // 票 50：`outerGroupId` 恰好就是浮窗外层组（浮窗宿主自己带 layout）时，上面的
       // setActiveTab 会把浮窗 group 的 activeTabId 覆盖成内层 layout 宿主 —— 重新钉回浮窗宿主。
       // 若浮窗宿主是「浮窗内标签带 floats」的内层标签（`outerGroupId` = `fg-1-group`），
-      // 两次写的是不同组，浮窗外层仍是 `floatHostTabId`。
-      if (loc.floatHostGroupId !== loc.outerGroupId) fp.group.activeTabId = loc.floatHostTabId;
+      // 两次写的是不同组，浮窗外层仍是 `rootHostTabId`。
+      if (loc.floatHostGroupId !== loc.outerGroupId) fp.group.activeTabId = rootHostTabId;
     } else if (loc.outerTabId) {
       // 内部布局命中：先把外层标签设为活动（内层 id 写进外层 activeTabId 会把浮窗切空，
       // 票 28），再经多根寻址激活内层组/标签（组可能就在浮窗组里 —— 早先只改 tree 没效果）。
@@ -2498,12 +2526,14 @@ function activateLocation(loc: PanelLocation): void {
     //  1. 窗口外层组切到浮窗宿主标签（`floatHostTabId`）
     //  2. 窗口内 float 的 layout 宿主组切到 `outerTabId`（如 `fg-1-group` → `ft-host`）
     //  3. 内部浮窗（float.group）还原并切到目标内层组/标签
-    tw.group.activeTabId = loc.floatHostTabId;
+    // Batch 43 / 票 88：同 floating 分支 —— 写窗口根组 activeTabId 用根组那一层的宿主 tab。
+    const rootHostTabId = findRootTabFloatHostId(tw.group.id, loc.tabFloatId) ?? loc.floatHostTabId;
+    tw.group.activeTabId = rootHostTabId;
     if (loc.outerTabId && loc.outerGroupId) {
       setActiveTab(loc.outerGroupId, loc.outerTabId);
     }
     revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
-    if (loc.floatHostGroupId !== loc.outerGroupId) tw.group.activeTabId = loc.floatHostTabId;
+    if (loc.floatHostGroupId !== loc.outerGroupId) tw.group.activeTabId = rootHostTabId;
     notifyTauriWindowsChange();
     return;
   }
