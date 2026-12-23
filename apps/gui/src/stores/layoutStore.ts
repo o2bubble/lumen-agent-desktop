@@ -4215,6 +4215,18 @@ function layoutTabCount(node: LayoutNode): number {
   return node.children.reduce((s, c) => s + layoutTabCount(c), 0);
 }
 
+/**
+ * 票 83（Batch 40）：只数 node 自己（递归 split）各组 tabs.length 之和 —— 不递归 t.layout / t.floats。
+ *
+ * `layoutTabCount` 会把子 layout 的标签也递归进来（含嵌套重复计，公开语义不变），
+ * 保护判据（最后内部标签 / 最后非空内部组）要的是「这块布局自己还剩几个标签」，
+ * 用 shallow 版本才不会被嵌套子 layout 灌大。
+ */
+function shallowLayoutTabCount(node: LayoutNode): number {
+  if (node.type === "group") return node.tabs.length;
+  return node.children.reduce((s, c) => s + shallowLayoutTabCount(c), 0);
+}
+
 // ── 标签内部浮窗（Tab-scoped floats）──
 //
 // 坐标相对**所属标签的内容区**（不是视口），渲染在内容区的定位上下文里并被它裁切。
@@ -4569,6 +4581,11 @@ function blockIfEmptiesInnerLayout(wouldEmpty: boolean): boolean {
  */
 function isLastInnerTab(groupId: string, tabId: string): boolean {
   if (!isInnerGroupId(groupId)) return false;
+  // 票 83（Batch 40）：保护判据要数「直接宿主 layout 里」的标签数（不递归 `t.layout`）。
+  // 嵌套下 `getInnerLayoutTabCount` 取数沿 owner 链到最外层布局、`layoutTabCount` 又递归子
+  // layout → 被子 layout 标签灌大、恒 > 1（删最后一个内部标签不拦）。取不到直接宿主才回退旧逻辑。
+  const direct = nearestInnerLayoutOfGroup(groupId);
+  if (direct) return shallowLayoutTabCount(direct) <= 1;
   const n = getInnerLayoutTabCount(groupId, tabId);
   return n !== null && n <= 1;
 }
@@ -4658,7 +4675,9 @@ function isLastNonEmptyInnerGroup(groupId: string): boolean {
     const direct = nearestInnerLayoutOfGroup(groupId);
     if (direct) {
       const n = tabCountOfGroup(direct, groupId);
-      if (n > 0) return layoutTabCount(direct) - n <= 0;
+      // 票 83（Batch 40）：判据只数直接宿主 layout 自己的标签（不递归子 `t.layout`），
+      // 否则嵌套子 layout 的标签把总数灌大 → 关掉唯一非空组不拦。
+      if (n > 0) return shallowLayoutTabCount(direct) - n <= 0;
     }
   }
   let result = false;
@@ -4669,7 +4688,8 @@ function isLastNonEmptyInnerGroup(groupId: string): boolean {
       const checkInner = (inner: LayoutNode) => {
         const n = tabCountOfGroup(inner, groupId);
         if (n > 0) {
-          result = layoutTabCount(inner) - n <= 0;
+          // 票 83（Batch 40）：fallback 同一判据也换 shallow（与直接宿主分支一致）。
+          result = shallowLayoutTabCount(inner) - n <= 0;
         } else visit(inner);
       };
       for (const t of node.tabs) {
