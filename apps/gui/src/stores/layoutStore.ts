@@ -1802,14 +1802,18 @@ function* locateAllTabsInTree(
     for (const fp of t.floats ?? []) {
       for (const inner of locateAllTabsInTree(fp.group, panelId)) {
         if ("outerTabId" in inner) {
+          // Batch 41 / 票 85：`inner` 自带更近的 `tabFloatId`（嵌套浮窗）时不覆盖；
+          // `floatHostTabId/floatHostGroupId` 也只在未设置时补。
           yield {
             ...inner,
-            tabFloatId: fp.id,
-            floatHostTabId: t.id,
-            floatHostGroupId: root.id,
+            tabFloatId: inner.tabFloatId ?? fp.id,
+            floatHostTabId: inner.floatHostTabId ?? t.id,
+            floatHostGroupId: inner.floatHostGroupId ?? root.id,
           };
         } else {
-          yield { ...inner, outerTabId: t.id, outerGroupId: root.id, tabFloatId: fp.id };
+          // `else` 意味着 `inner` 无 `outerTabId`；它可能自带内层 `tabFloatId`（直命中内层
+          // 浮窗 group 的标签）→ 同样不覆盖。
+          yield { ...inner, outerTabId: t.id, outerGroupId: root.id, tabFloatId: inner.tabFloatId ?? fp.id };
         }
       }
     }
@@ -1936,14 +1940,16 @@ function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<L
     for (const fp of t.floats ?? []) {
       for (const inner of findAllTabHitsInGroup(fp.group, panelId)) {
         if ("outerTabId" in inner) {
+          // Batch 41 / 票 85：同 `locateAllTabsInTree` —— 内层已带更近的 `tabFloatId`
+          // （嵌套浮窗）时不覆盖；`floatHost*` 也只在未设置时补。
           yield {
             ...inner,
-            tabFloatId: fp.id,
-            floatHostTabId: t.id,
-            floatHostGroupId: group.id,
+            tabFloatId: inner.tabFloatId ?? fp.id,
+            floatHostTabId: inner.floatHostTabId ?? t.id,
+            floatHostGroupId: inner.floatHostGroupId ?? group.id,
           };
         } else {
-          yield { ...inner, outerTabId: t.id, outerGroupId: group.id, tabFloatId: fp.id };
+          yield { ...inner, outerTabId: t.id, outerGroupId: group.id, tabFloatId: inner.tabFloatId ?? fp.id };
         }
       }
     }
@@ -2269,6 +2275,12 @@ function findTabFloatHostInRoot(root: LayoutNode, floatId: string): {
       const f = findTabFloatHostInRoot(t.layout, floatId);
       if (f) return f;
     }
+    // Batch 41 / 票 84：嵌套内部浮窗（浮窗里的标签又带 floats）—— 递归进 `fp.group`
+    // 的自身树找：返回直接持有该 float 的宿主 `(groupId, tabId)`（如 `nfg-1` → `fg-1-group/ft-host`）。
+    for (const fp of t.floats ?? []) {
+      const f = findTabFloatHostInRoot(fp.group as unknown as LayoutNode, floatId);
+      if (f) return f;
+    }
   }
   return null;
 }
@@ -2295,6 +2307,31 @@ export function findTabFloatIdOfGroup(groupId: string): string | null {
   return null;
 }
 
+/**
+ * Batch 41 / 票 84：只在 `node` 的**自身作用域**里按 id 找组 —— group 自身 id 匹配，
+ * 递归 split children 与 `t.layout`；**不**递归 `t.floats[].group`。
+ *
+ * `findGroup` 走 `walkChildren` 会穿进 `tab.floats`（票 36 起），用它判断「这个组是不是
+ * 直接属于当前 float」时，嵌套浮窗里的组（`nfg-1-group`，位于 `fg-1` 的 `ft-host.floats`
+ * 内）也会在 `fg-1` 的 `fp.group` 里命中 → `findTabFloatIdOfGroup` 误返回外层 `fg-1`。
+ */
+function findGroupOwn(node: LayoutNode, groupId: string): TabGroup | null {
+  if (node.type === "group" && node.id === groupId) return node;
+  if (node.type === "split") {
+    for (const c of node.children) {
+      const found = findGroupOwn(c, groupId);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const t of node.tabs) {
+    if (!t.layout) continue;
+    const found = findGroupOwn(t.layout, groupId);
+    if (found) return found;
+  }
+  return null;
+}
+
 function findTabFloatIdOfGroupInRoot(root: LayoutNode, groupId: string): string | null {
   if (root.type === "split") {
     for (const c of root.children) {
@@ -2305,7 +2342,11 @@ function findTabFloatIdOfGroupInRoot(root: LayoutNode, groupId: string): string 
   }
   for (const t of root.tabs) {
     for (const fp of t.floats ?? []) {
-      if (findGroup(fp.group as unknown as LayoutNode, groupId)) return fp.id;
+      // Batch 41 / 票 84：先判「groupId 是否在 fp.group 的自身作用域」（不穿内层 t.floats）
+      // —— 命中返回这一层 float id；否则再递归 fp.group，找里面嵌套的 floats。
+      if (findGroupOwn(fp.group as unknown as LayoutNode, groupId)) return fp.id;
+      const innerId = findTabFloatIdOfGroupInRoot(fp.group as unknown as LayoutNode, groupId);
+      if (innerId) return innerId;
     }
     if (t.layout) {
       const id = findTabFloatIdOfGroupInRoot(t.layout, groupId);
