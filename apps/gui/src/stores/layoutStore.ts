@@ -3824,8 +3824,14 @@ export function findOwnerOfInnerGroup(
     return null;
   }
   for (const t of root.tabs) {
+    // 票 77（Batch 37）：嵌套 `tab.layout`（内层标签自己也带 layout）时，`findGroup` 会一路
+    // 递归进深层组而把「最近宿主」误判成眼前的外层标签 —— 先递归找更近的宿主，找到就返回它，
+    // 否则才归到眼前这层（`root.id / t.id`）。单层 `tab.layout` 时递归返回 null，行为不变。
+    if (t.layout && findGroup(t.layout, groupId)) {
+      const nearer = findOwnerOfInnerGroup(t.layout, groupId);
+      return nearer ?? { groupId: root.id, tabId: t.id };
+    }
     // 票 42：`tab.floats` 也是树的一部分 —— 内部浮窗里的 layout 同样属于宿主标签
-    if (t.layout && findGroup(t.layout, groupId)) return { groupId: root.id, tabId: t.id };
     for (const fp of t.floats ?? []) {
       if (findGroup(fp.group as unknown as LayoutNode, groupId)) return { groupId: root.id, tabId: t.id };
     }
