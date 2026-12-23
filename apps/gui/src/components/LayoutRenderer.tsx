@@ -7,7 +7,7 @@ import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup, findFloatHostOfInnerGroup, isInnerGroupId } from "../stores/layoutStore";
+import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, isLastInnerTab, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup, findFloatHostOfInnerGroup, isInnerGroupId } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1437,9 +1437,10 @@ function executeDrop(explicitTarget?: DropTarget) {
       // 票 14：内部布局只剩 1 个标签时不能「拖到空白 → 变内部浮窗」——
       // 先判再建（`removeTab` 的保护在创建之后，建完再被拦 = 复制一份）。
       // compound 子标签的浮出不在本保护适用范围（走 removeChildFromCompound，不清空内部布局）。
+      // 票 89（Batch 44）：判据与 store 的 `isLastInnerTab`（直接宿主浅计数）统一，
+      // 不再用 `getInnerLayoutTabCount`（最外层布局含嵌套递归总数，嵌套下恒 > 1）。
       if (!dragState.compoundParentId) {
-        const innerN = getInnerLayoutTabCount(dragState.sourceGroupId, tab.id);
-        if (innerN !== null && innerN <= 1) {
+        if (isLastInnerTab(dragState.sourceGroupId, tab.id)) {
           addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
           dragState.tab = null;
           return;
@@ -1830,8 +1831,9 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 外层标签自己带内部布局时，`getInnerLayoutTabCount` 也会返回内层数量，
   // 但如果拿它来拦外层标签，就会出现「内部只剩 1 个标签 → 外层标签也关不掉」
   // （用户实测：关外层标签是整块拿掉，不该被拦）。
-  const innerCount = getInnerLayoutTabCount(groupId, tab.id);
-  const lastInnerTab = !tabInGroup && innerCount !== null && innerCount <= 1;
+  // 票 89（Batch 44）：直接用 store 的 `isLastInnerTab`（直接宿主 layout 浅计数），
+  // 不再用 `getInnerLayoutTabCount`（最外层布局含嵌套递归总数，嵌套下恒 > 1 → 菜单不 disabled）。
+  const lastInnerTab = !tabInGroup && isLastInnerTab(groupId, tab.id);
 
   // 内部布局里的标签：额外给一个「浮到本标签内」。内部布局的 split 铺满内容区、
   // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
@@ -1855,8 +1857,8 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
         action: () => {
           // 兜底：disabled 拦不住直接调用 action；且菜单建好到点击之间布局可能变过
           // （用户又往内部布局里拖了一个标签）→ 点击时按此刻的树重新判。
-          const n = getInnerLayoutTabCount(groupId, tab.id);
-          if (n !== null && n <= 1) {
+          // 票 89（Batch 44）：判据与 store / 菜单 disabled 统一走 `isLastInnerTab`。
+          if (isLastInnerTab(groupId, tab.id)) {
             addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
             return;
           }
@@ -2310,8 +2312,8 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
       if (owner) {
         // 票 14：先判再建 —— 内部布局只剩 1 个标签时，`removeTab` 的保护会拦下移除，
         // 但浮窗已经建好了 → 复制一份。这里提前拒绝，不建浮窗、不调 removeTab。
-        const n = getInnerLayoutTabCount(groupId, dragTab.id);
-        if (n !== null && n <= 1) {
+        // 票 89（Batch 44）：判据统一走 store 的 `isLastInnerTab`（直接宿主浅计数）。
+        if (isLastInnerTab(groupId, dragTab.id)) {
           addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
           return;
         }

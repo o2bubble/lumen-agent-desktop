@@ -4685,7 +4685,7 @@ function blockIfEmptiesInnerLayout(wouldEmpty: boolean): boolean {
  * 「整块拿掉外层标签」，不该被拦 —— `getInnerLayoutTabCount` 对「外层标签」也返回
  * 内部标签数（菜单查询用，语义不变），所以这里先用 `isInnerGroupId` 门控。
  */
-function isLastInnerTab(groupId: string, tabId: string): boolean {
+export function isLastInnerTab(groupId: string, tabId: string): boolean {
   if (!isInnerGroupId(groupId)) return false;
   // 票 83（Batch 40）：保护判据要数「直接宿主 layout 里」的标签数（不递归 `t.layout`）。
   // 嵌套下 `getInnerLayoutTabCount` 取数沿 owner 链到最外层布局、`layoutTabCount` 又递归子
