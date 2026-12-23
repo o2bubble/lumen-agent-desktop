@@ -1951,11 +1951,18 @@ function toWindowLocation<T extends { where: "floating" | "tauri" }>(
   tabId: string; childTabId?: string; hidden: boolean; outerTabId?: string; outerGroupId?: string;
   innerGroupId?: string; tabFloatId?: string; floatHostTabId?: string; floatHostGroupId?: string;
 } {
+  // Batch 34 / 票 71：`hidden` 与 `toTreeLocation` 同一组判据（沿 owner 链查命中组 / 外层组 /
+  // 浮窗宿主组）。窗口根组自身没有 visibility 状态 → 外层直命中仍恒 false。
+  // 早先写死 `false`：浮窗 / 原生窗口里 `inner-a`（或外层组）hidden 时面板下拉误显示「已打开」。
+  const hidden =
+    isHiddenWithOwnerChain(hit.groupId) ||
+    ("outerTabId" in hit ? isHiddenWithOwnerChain(hit.outerGroupId) : false) ||
+    (hit.floatHostGroupId ? isHiddenWithOwnerChain(hit.floatHostGroupId) : false);
   return {
     ...base,
     tabId: hit.tabId,
     childTabId: hit.childTabId,
-    hidden: false,
+    hidden,
     ...("outerTabId" in hit
       ? {
           outerTabId: hit.outerTabId,
@@ -2707,26 +2714,16 @@ export function findTabByPanelIdAnyRoot(panelId: string): { groupId: string; tab
  * 与 `activatePanel` 不同：**找不到时只返回 false，不 addTab**（调用方要报「面板未找到」/
  * 「面板未打开」）。
  *
- * · 命中标签内部浮窗（`tab.floats`）：走 `findPanelLocation` + `activatePanelLocation`
- *   → `revealTabFloat`（取消 minimized + 浮窗 group.activeTabId 指向目标标签 + 激活宿主）。
- *   `findTabByPanelId` 的返回形状不带 tabFloatId，所以这里用 `findPanelLocation` 判定。
- * · 其它命中（主树 / 复合子标签 / `tab.layout` / 浮窗 / 原生窗口）：走原来的
- *   `findTabByPanelIdAnyRoot` + `ensureGroupVisible / setActiveTab / setActiveChild`
- *   （Batch 11 多根寻址、Batch 13 any-root 语义不变）。
+ * Batch 34 / 票 69：统一走 `findPanelLocation` + `activatePanelLocation`——
+ * `activateLocation` 的 tree（`onReveal` → `revealTreeLocation`，内含 `revealOuterChain`）/
+ * floating / tauri 三条分支已覆盖原 fallback（`findTabByPanelIdAnyRoot` +
+ * `ensureGroupVisible / setActiveTab / setActiveChild`）的全部行为，并补上外层链
+ * （命中 `tab.layout` 内层时把外层标签一并激活 —— 旧逻辑不会切外层，内层仍不可见）。
  */
 export function activateTabByPanelId(panelId: string): boolean {
   const loc = findPanelLocation(panelId);
-  if (loc && loc.tabFloatId) {
+  if (loc) {
     activatePanelLocation(loc);
-    return true;
-  }
-  const found = findTabByPanelIdAnyRoot(panelId);
-  if (found) {
-    ensureGroupVisible(found.groupId);
-    setActiveTab(found.groupId, found.tabId);
-    if (found.childTabId) {
-      setActiveChild(found.groupId, found.tabId, found.childTabId);
-    }
     return true;
   }
   return false;

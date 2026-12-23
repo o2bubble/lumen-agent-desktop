@@ -2752,17 +2752,62 @@ function TabGroupView({ node, probe, scope }: {
     contentRender = resolveTabRender(activeTab);
   }
 
+  // 票 70（Batch 34，方案 2）：floats 语义独立于 layout —— 单面板 / 复合标签也可能带
+  // `tab.floats`（如「解散内部布局」后 layout 清掉、floats 仍挂在标签上）。
+  // 仅当活动标签是非 nested 且带 floats 时才包一层宿主容器并挂 `TabFloatsLayer`；
+  // 无 floats / 无活动标签 → 输出与原样完全一致（不回归）。
+  const singleWithFloats = activeTab
+    && resolveTabContentMode(activeTab) !== "nested"
+    && (activeTab.floats?.length ?? 0) > 0;
+
   const renderTabContent = () => {
     const layoutTabs = node.tabs.filter((t) => resolveTabContentMode(t) === "nested");
-    if (layoutTabs.length === 0) return contentRender ? contentRender() : null;
+    const renderSingle = () => contentRender ? contentRender() : null;
+    if (layoutTabs.length === 0) {
+      if (!singleWithFloats) return renderSingle();
+      return (
+        <div
+          data-tab-floats-host=""
+          style={{
+            position: "relative",
+            overflow: "hidden",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          {renderSingle()}
+          <TabFloatsLayer tab={activeTab!} groupId={node.id} scope={tabScope(activeTab!.id)} />
+        </div>
+      );
+    }
     const mounts = layoutTabs.map((t) => {
       probe?.(t, "layout");
       return <TabLayoutMount key={t.id} tab={t} active={t.id === node.activeTabId} groupId={node.id} probe={probe} />;
     });
     // 活动标签是单面板/复合时才渲染它的内容；带布局的由其挂载层渲染
-    const activeContent = activeTab && resolveTabContentMode(activeTab) !== "nested" && contentRender
-      ? contentRender()
-      : null;
+    let activeContent: React.ReactNode = null;
+    if (activeTab && resolveTabContentMode(activeTab) !== "nested" && contentRender) {
+      activeContent = singleWithFloats ? (
+        <div
+          data-tab-floats-host=""
+          style={{
+            position: "relative",
+            overflow: "hidden",
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          {contentRender()}
+          <TabFloatsLayer tab={activeTab} groupId={node.id} scope={tabScope(activeTab.id)} />
+        </div>
+      ) : contentRender();
+    }
     // 探针只在测试里传 —— 不传时返回数组，生产路径不额外包一层 Fragment
     return probe ? <>{mounts}{activeContent}</> : [...mounts, activeContent];
   };

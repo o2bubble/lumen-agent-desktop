@@ -23,23 +23,27 @@ export interface IconChoices {
   builtin: IconChoice[];
 }
 
-/** 带内部布局或复合子面板的标签，图标是**自动推导**的 —— 也只有它们需要手动指定。 */
+/** 带内部布局或复合子面板的标签，图标是**自动推导**的 —— 也只有它们需要手动指定。
+ *  票 70（Batch 34，方案 2）：floats 语义独立于 layout —— 只带 `tab.floats`（如解散内部布局后）
+ *  的标签同样自动推导图标，也要能手动指定。 */
 export function canOverrideIcon(tab: TabInstance): boolean {
-  return !!tab.layout || (tab.children?.length ?? 0) > 0;
+  return !!tab.layout || (tab.children?.length ?? 0) > 0 || (tab.floats?.length ?? 0) > 0;
 }
 
 function collectInnerPanels(tab: TabInstance): TabInstance[] {
   const out: TabInstance[] = [];
-  if (tab.layout) {
-    const walk = (n: LayoutNode) => {
-      if (n.type === "group") {
-        // 与外层同面板的那份跳过 —— 它就是「自身」
-        out.push(...n.tabs.filter((t) => t.panelId !== tab.panelId));
-        return;
-      }
-      n.children.forEach(walk);
-    };
-    walk(tab.layout);
+  /** 沿 group/split 递归收集内层标签；与外层同 panelId 的那份跳过 —— 它就是「自身」。 */
+  const walk = (n: LayoutNode) => {
+    if (n.type === "group") {
+      out.push(...n.tabs.filter((t) => t.panelId !== tab.panelId));
+      return;
+    }
+    n.children.forEach(walk);
+  };
+  if (tab.layout) walk(tab.layout);
+  // 票 70：`tab.floats[].group` 可为 split 根（Batch 25 起）—— 用同一个 walk 递归 group/split。
+  for (const fp of tab.floats ?? []) {
+    walk(fp.group as unknown as LayoutNode);
   }
   if (tab.children?.length) out.push(...tab.children);
   return out;

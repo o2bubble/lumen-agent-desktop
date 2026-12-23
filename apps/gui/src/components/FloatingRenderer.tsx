@@ -358,6 +358,30 @@ export function FloatingPanelView({ panel, anchor = "viewport", containerSize, s
       );
     } else {
       contentRender = resolveTabRender(activeTab);
+      // 票 70（Batch 34，方案 2）：非 nested 的活动标签也可能带 `tab.floats`（floats 语义
+      // 独立于 layout，如解散内部布局后）—— 与主树 TabGroupView 同款：包一层定位宿主并挂
+      // `TabFloatsLayer`（groupId 传外层组 id；updateTabFloat 已跨根寻址）。
+      if ((activeTab.floats?.length ?? 0) > 0) {
+        const renderFloatContent = contentRender;
+        const floatTab = activeTab;
+        contentRender = () => (
+          <div
+            data-tab-floats-host=""
+            style={{
+              position: "relative",
+              overflow: "hidden",
+              display: "flex",
+              flexDirection: "column",
+              height: "100%",
+              minWidth: 0,
+              minHeight: 0,
+            }}
+          >
+            {renderFloatContent?.()}
+            <TabFloatsLayer tab={floatTab} groupId={group.id} scope={tabScope(floatTab.id)} />
+          </div>
+        );
+      }
     }
   }
 
