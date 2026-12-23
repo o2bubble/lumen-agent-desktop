@@ -2100,15 +2100,18 @@ function formatTabFloatLabel(
   return loc.hidden ? `${body}${t("toolbar.panelLocationHidden")}` : body;
 }
 
-/** 浮窗/原生窗口的位置标签：外层命中 → `浮窗 · 外层标签`；内层命中（有 outerTabId）→ `浮窗 · 外层标签 › 内层标签`。 */
+/** 浮窗/原生窗口的位置标签：外层命中 → `浮窗 · 外层标签`；内层命中（有 outerTabId）→ `浮窗 · 外层标签 › 内层标签`。
+ *  Batch 35 / 票 73：`hidden` 时在末尾拼「（隐藏）」（与 `toTreeLocation` / `formatTabFloatLabel` 对齐）；
+ *  `tabFloatId` 分支走 `formatTabFloatLabel`（它自己已拼 hidden），不重复拼。 */
 function formatWindowLabel(
-  loc: { where: "floating" | "tauri"; floatingId?: string; label?: string; tabId: string; childTabId?: string; outerTabId?: string; outerGroupId?: string; innerGroupId?: string; tabFloatId?: string },
+  loc: { where: "floating" | "tauri"; floatingId?: string; label?: string; tabId: string; childTabId?: string; outerTabId?: string; outerGroupId?: string; innerGroupId?: string; tabFloatId?: string; hidden?: boolean },
   prefix: string,
   windowKey: string,
 ): string {
   if (loc.tabFloatId) {
     return formatTabFloatLabel({ ...loc, where: loc.where }, prefix);
   }
+  const hiddenSuffix = loc.hidden ? t("toolbar.panelLocationHidden") : "";
   const group = loc.where === "floating"
     ? floatingPanels.find((f) => f.id === windowKey)?.group
     : tauriWindows.find((w) => w.label === windowKey)?.group;
@@ -2118,9 +2121,9 @@ function formatWindowLabel(
   if (loc.outerTabId) {
     const outerTitle = group?.tabs.find((t) => t.id === loc.outerTabId)?.title;
     const inner = `${outerTitle ?? ""}${outerTitle ? " › " : ""}${ownTitle}`;
-    return `${prefix} · ${inner}`;
+    return `${prefix} · ${inner}${hiddenSuffix}`;
   }
-  return ownTitle ? `${prefix} · ${ownTitle}` : prefix;
+  return ownTitle ? `${prefix} · ${ownTitle}${hiddenSuffix}` : `${prefix}${hiddenSuffix}`;
 }
 
 /**
@@ -2390,6 +2393,9 @@ function activateLocation(loc: PanelLocation): void {
         // 票 36：直命中浮窗外层标签的内部浮窗 —— 还原最小化并切到浮窗里的目标标签
         revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
       } else if (loc.innerGroupId) {
+        // Batch 35 / 票 72：内层组可能 hidden / collapsed —— 先展开（对齐主树 revealTreeLocation
+        // 的 ensureGroupVisible(hit.groupId)），否则激活后用户仍看不到目标标签。
+        ensureGroupVisible(loc.innerGroupId);
         setActiveTab(loc.innerGroupId, loc.tabId);
         if (loc.childTabId) setActiveChild(loc.innerGroupId, loc.tabId, loc.childTabId);
       }
@@ -2432,6 +2438,8 @@ function activateLocation(loc: PanelLocation): void {
   if (loc.outerTabId) {
     tw.group.activeTabId = loc.outerTabId;
     if (loc.innerGroupId) {
+      // Batch 35 / 票 72：同 floating 分支 —— 内层组 hidden / collapsed 时先展开。
+      ensureGroupVisible(loc.innerGroupId);
       setActiveTab(loc.innerGroupId, loc.tabId);
       if (loc.childTabId) setActiveChild(loc.innerGroupId, loc.tabId, loc.childTabId);
     }
