@@ -1915,9 +1915,16 @@ function* findAllTabHitsInGroup(group: LayoutNode, panelId: string): Generator<L
       if (c.panelId === panelId) yield { groupId: group.id, tabId: t.id, childTabId: c.id };
     }
     // 内部布局：外层标签 = 眼前的标签（内层命中的 `groupId` 就是内层标签所在的组）
+    // 票 74（Batch 36）：内层标签自己也带 `tab.layout`（双层嵌套）时，`inner` 已自带
+    // `outerTabId/outerGroupId`（内层宿主，如 `ih/mid-g`）—— **保留**它（与 `locateAllTabsInTree`
+    // 的票 49 及下面 floats 分支同形），不能覆盖成眼前的外层（`host-tab/win-group`）。
     if (t.layout) {
       for (const inner of findAllTabHitsInGroup(t.layout, panelId)) {
-        yield { ...inner, outerTabId: t.id, outerGroupId: group.id };
+        if ("outerTabId" in inner) {
+          yield inner;
+        } else {
+          yield { ...inner, outerTabId: t.id, outerGroupId: group.id };
+        }
       }
     }
     // 标签内部浮窗（票 36）：浮窗/原生窗口里的外层标签同样可能带 `floats`。
@@ -2119,7 +2126,12 @@ function formatWindowLabel(
     ?? (loc.innerGroupId ? findGroupAnyRoot(loc.innerGroupId)?.tabs.find((t) => t.id === loc.tabId)?.title : undefined)
     ?? loc.tabId;
   if (loc.outerTabId) {
-    const outerTitle = group?.tabs.find((t) => t.id === loc.outerTabId)?.title;
+    // 票 76（Batch 36）：双层嵌套时 `outerTabId` 指向内层 layout 宿主（如 `ih`），不在窗口根组
+    // `group.tabs` 里 —— 按 `outerGroupId` 跨根取（与 `formatTabFloatLabel`/主树同款），
+    // 取不到再回退窗口根组。
+    const outerGroup = loc.outerGroupId ? findGroupAnyRoot(loc.outerGroupId) : null;
+    const outerTitle = outerGroup?.tabs.find((t) => t.id === loc.outerTabId)?.title
+      ?? group?.tabs.find((t) => t.id === loc.outerTabId)?.title;
     const inner = `${outerTitle ?? ""}${outerTitle ? " › " : ""}${ownTitle}`;
     return `${prefix} · ${inner}${hiddenSuffix}`;
   }
@@ -2388,7 +2400,17 @@ function activateLocation(loc: PanelLocation): void {
     } else if (loc.outerTabId) {
       // 内部布局命中：先把外层标签设为活动（内层 id 写进外层 activeTabId 会把浮窗切空，
       // 票 28），再经多根寻址激活内层组/标签（组可能就在浮窗组里 —— 早先只改 tree 没效果）。
-      fp.group.activeTabId = loc.outerTabId;
+      // 票 75（Batch 36）：双层嵌套时 `outerGroupId` 是内层 layout 组（如 `mid-g`），不是窗口
+      // 根组 —— 与主树 `revealTreeLocation` 同形：先补更外层 owner 链，再展开/激活外层组到
+      // `outerTabId`。单层时 `outerGroupId` 就是窗口根组，等价于原 `fp.group.activeTabId = ...`。
+      if (loc.outerGroupId) {
+        revealOuterChain(loc.outerGroupId);
+        ensureGroupVisible(loc.outerGroupId);
+        setActiveTab(loc.outerGroupId, loc.outerTabId);
+      } else {
+        // 缺 outerGroupId（手造/旧 location）→ 回退原行为：直接写窗口根组
+        fp.group.activeTabId = loc.outerTabId;
+      }
       if (loc.tabFloatId) {
         // 票 36：直命中浮窗外层标签的内部浮窗 —— 还原最小化并切到浮窗里的目标标签
         revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
@@ -2436,7 +2458,16 @@ function activateLocation(loc: PanelLocation): void {
     return;
   }
   if (loc.outerTabId) {
-    tw.group.activeTabId = loc.outerTabId;
+    // 票 75（Batch 36）：同 floating 分支 —— 双层嵌套时外层组是内层 layout 组（`mid-g`），
+    // 先补 owner 链再展开/激活外层组；单层时 `outerGroupId` 就是窗口根组（等价原直接赋值）。
+    if (loc.outerGroupId) {
+      revealOuterChain(loc.outerGroupId);
+      ensureGroupVisible(loc.outerGroupId);
+      setActiveTab(loc.outerGroupId, loc.outerTabId);
+    } else {
+      // 缺 outerGroupId → 回退原行为：直接写窗口根组
+      tw.group.activeTabId = loc.outerTabId;
+    }
     if (loc.innerGroupId) {
       // Batch 35 / 票 72：同 floating 分支 —— 内层组 hidden / collapsed 时先展开。
       ensureGroupVisible(loc.innerGroupId);
