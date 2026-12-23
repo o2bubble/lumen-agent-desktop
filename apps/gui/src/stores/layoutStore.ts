@@ -3782,7 +3782,7 @@ function findTabHits(tabId: string): TabHit[] {
 }
 
 /** 组 id 是否只出现在某个标签的 layout 里（即内部组） */
-function isInnerGroupId(groupId: string): boolean {
+export function isInnerGroupId(groupId: string): boolean {
   let inLayout = false;
   const visit = (node: LayoutNode, inside: boolean) => {
     if (inLayout) return;
@@ -3994,8 +3994,12 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
 }
 
 export function findOuterTabRef(groupId: string, tabId: string): TabInstance | null {
+  const t = findGroupAnyRoot(groupId)?.tabs.find((x) => x.id === tabId) ?? null;
+  // 票 82（Batch 39）：内部组里自带 layout 的标签是「嵌套宿主」—— 它虽是内层标签，
+  // 但也算自己那块 layout 的外层标签（能挂 floats / dissolve 等）；无 layout 的内层标签仍 null。
+  if (t && t.layout) return t;
   if (isInnerGroupId(groupId)) return null;
-  return findGroupAnyRoot(groupId)?.tabs.find((t) => t.id === tabId) ?? null;
+  return t;
 }
 
 /**
@@ -4240,6 +4244,13 @@ export function findOuterGroupOfTabId(root: LayoutNode, tabId: string): { groupI
       if (f) return f;
     }
   }
+  // 票 82（Batch 39）：嵌套宿主（内部组里自带 layout 的标签）也要能找到 —— 对每个
+  // `t.layout` 递归（顶层命中优先，上面已先查；`!!t.layout` 条件保证内层副本不会被误认）。
+  for (const t of root.tabs) {
+    if (!t.layout) continue;
+    const f = findOuterGroupOfTabId(t.layout, tabId);
+    if (f) return f;
+  }
   return null;
 }
 
@@ -4478,9 +4489,9 @@ export function floatTabInsideHost(
   hostTabId: string,
   tab: TabInstance,
 ): string | null {
-  // 票 80（Batch 38）：入口硬护栏 —— 内部组上没有可挂 `tab.floats` 的外层标签（`addTabFloat`
-  // 里 `findOuterTabRef` 也会返回 null，但先判一道，保证「不改树」是显式契约）。
-  if (isInnerGroupId(hostGroupId)) return null;
+  // 票 82（Batch 39）：删掉 Batch 38 的 `isInnerGroupId(hostGroupId)` 硬护栏 —— 内部组里
+  // 自带 layout 的「嵌套宿主」标签现在也能挂 floats（由 `addTabFloat` 里的 `findOuterTabRef`
+  // 兜底：宿主接不住时仍返回 null 且不改树）。
   return addTabFloat(hostGroupId, hostTabId, buildFloatGroup(tab), 40, 40, 420, 320);
 }
 

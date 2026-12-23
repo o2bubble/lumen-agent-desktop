@@ -250,20 +250,22 @@ afterEach(() => {
 // ════════════════════════════════════════════════════════════════════════
 
 describe("票 80 — findFloatHostOfInnerGroup 沿 owner 链实测找到真正能挂 floats 的外层标签", () => {
-  it("主树双层嵌套 → { win-group, host-tab }（跳过中层 mid-g/ih）", () => {
+  // 票 82（Batch 39）语义细化：嵌套宿主 `ih` 现在也算「能挂 floats 的外层标签」
+  // （`findOuterTabRef("mid-g","ih")` 非 null）→ 沿 owner 链**最近**层 = `{ mid-g, ih }`。
+  it("主树双层嵌套 → { mid-g, ih }（最近宿主，票 82 语义细化）", () => {
     setTree(treeWith(nestedLayoutTabGroup()));
     expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "mid-g", tabId: "ih" });
-    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "win-group", tabId: "host-tab" });
+    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "mid-g", tabId: "ih" });
   });
 
-  it("浮窗双层嵌套 → { tw-win-group, tw-host-tab }", () => {
+  it("浮窗双层嵌套 → { tw-mid-g, tw-ih }（票 82 语义细化）", () => {
     makeFloating(nestedLayoutTabGroup, "tw-");
-    expect(findFloatHostOfInnerGroup("tw-inner-a")).toEqual({ groupId: "tw-win-group", tabId: "tw-host-tab" });
+    expect(findFloatHostOfInnerGroup("tw-inner-a")).toEqual({ groupId: "tw-mid-g", tabId: "tw-ih" });
   });
 
-  it("原生窗口双层嵌套 → { tw-win-group, tw-host-tab }", () => {
+  it("原生窗口双层嵌套 → { tw-mid-g, tw-ih }（票 82 语义细化）", () => {
     makeTauriWindow();
-    expect(findFloatHostOfInnerGroup("tw-inner-a")).toEqual({ groupId: "tw-win-group", tabId: "tw-host-tab" });
+    expect(findFloatHostOfInnerGroup("tw-inner-a")).toEqual({ groupId: "tw-mid-g", tabId: "tw-ih" });
   });
 
   it("单层对照 → { win-group, host-tab }（不回归）", () => {
@@ -288,20 +290,27 @@ describe("票 80 — findFloatHostOfInnerGroup 沿 owner 链实测找到真正�
   });
 });
 
-describe("票 80 — floatTabInsideHost 入口硬护栏（内部组 → null 且不改树）", () => {
-  it("hostGroupId 是内部组 inner-a → 返回 null；floats 0 / tabs 不变", () => {
+describe("票 80 — floatTabInsideHost 入口硬护栏（票 82 语义细化：嵌套宿主可用 / 无 layout 内层标签仍 null）", () => {
+  // 票 82（Batch 39）：`isInnerGroupId(hostGroupId)` 硬护栏已删 —— 内部组里带 layout 的
+  // 嵌套宿主 `ih` 能挂 floats（`findOuterTabRef("mid-g","ih")` 非 null）。
+  it("嵌套宿主 mid-g/ih → 成功建 float（ih.floats 1、host-tab.floats 0）", () => {
+    setTree(treeWith(nestedLayoutTabGroup()));
+    const id = floatTabInsideHost("mid-g", "ih", tab("x", "sk-c"));
+    expect(id).toBeTruthy();
+    const ih = (findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!.layout as TabGroup)
+      .tabs.find((t) => t.id === "ih")!;
+    expect(ih.floats).toHaveLength(1);
+    expect(findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!.floats ?? []).toHaveLength(0);
+  });
+
+  it("无 layout 的内层标签作宿主（inner-a/ia）→ 返回 null；floats 0 / tabs 不变", () => {
     setTree(treeWith(nestedLayoutTabGroup()));
     const before = findGroup(getTree(), "inner-a")!.tabs.map((t) => t.id);
     const ia = findGroup(getTree(), "inner-a")!.tabs.find((t) => t.id === "ia")!;
 
+    // 票 82 后由 `addTabFloat` 的 `findOuterTabRef` 兜底：ia 无 layout、在内部组 → 接不住
     expect(floatTabInsideHost("inner-a", "ia", ia)).toBeNull();
     expect(findGroup(getTree(), "inner-a")!.tabs.map((t) => t.id)).toEqual(before);
-    expect(findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!.floats ?? []).toHaveLength(0);
-  });
-
-  it("hostGroupId 是中间层内部组 mid-g（含 ih）→ 返回 null（不建浮窗）", () => {
-    setTree(treeWith(nestedLayoutTabGroup()));
-    expect(floatTabInsideHost("mid-g", "ih", tab("x", "sk-c"))).toBeNull();
     expect(findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!.floats ?? []).toHaveLength(0);
   });
 
@@ -312,18 +321,20 @@ describe("票 80 — floatTabInsideHost 入口硬护栏（内部组 → null 且
     expect(findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!.floats).toHaveLength(1);
   });
 
-  it("源码契约：floatTabInsideHost 入口有 isInnerGroupId(hostGroupId) 硬护栏（行为与 addTabFloat 的 findOuterTabRef 等价，但要求显式）", async () => {
-    const src = await import("node:fs").then((fs) =>
-      fs.readFileSync(new URL("./layoutStore.ts", import.meta.url), "utf8"),
-    );
-    const m = src.match(/export function floatTabInsideHost\([\s\S]*?\n\}/);
-    expect(m, "layoutStore.ts 里找不到 floatTabInsideHost").toBeTruthy();
-    expect(m![0]).toContain("if (isInnerGroupId(hostGroupId)) return null;");
+  it("无 layout 的内层标签（mid-g/plain-m）→ 返回 null 且不改树（findOuterTabRef 兜底）", () => {
+    setTree(treeWith(nestedLayoutTabGroup()));
+    const snapshot = JSON.stringify(findGroup(getTree(), "win-group")!.tabs.map((t) => ({ id: t.id, floats: t.floats?.length ?? 0 })));
+
+    expect(floatTabInsideHost("mid-g", "plain-m", tab("x", "sk-c"))).toBeNull();
+
+    expect(JSON.stringify(findGroup(getTree(), "win-group")!.tabs.map((t) => ({ id: t.id, floats: t.floats?.length ?? 0 })))).toBe(snapshot);
   });
 });
 
 describe("票 80 — buildTabMenu「浮到本标签内」嵌套下不再静默吃标签", () => {
-  it("嵌套：action → 最外层 host-tab.floats +1、inner-a.tabs 少 ia、ih.floats 仍 0", () => {
+  // 票 82（Batch 39）语义细化：owner = `findFloatHostOfInnerGroup("inner-a")` = `{ mid-g, ih }`
+  // → action 落到 `ih.floats`。
+  it("嵌套：action → ih.floats 1、host-tab.floats 0、inner-a.tabs 少 ia", () => {
     setTree(treeWith(nestedLayoutTabGroup()));
     const ia = findGroup(getTree(), "inner-a")!.tabs.find((t) => t.id === "ia")!;
     const item = findItem(buildTabMenu("inner-a", ia), "浮到本标签内");
@@ -334,16 +345,16 @@ describe("票 80 — buildTabMenu「浮到本标签内」嵌套下不再静默�
 
     const host = findGroup(getTree(), "win-group")!.tabs.find((t) => t.id === "host-tab")!;
     const ih = (host.layout as TabGroup).tabs.find((t) => t.id === "ih")!;
-    expect(host.floats).toHaveLength(1);
-    expect(ih.floats ?? []).toHaveLength(0);
+    expect(ih.floats).toHaveLength(1);
+    expect(host.floats ?? []).toHaveLength(0);
     expect(findGroup(getTree(), "inner-a")!.tabs.map((t) => t.id)).toEqual(["other-i", "ib"]);
     expect(warnCount()).toBe(0);
   });
 
-  it("嵌套：菜单项的 owner 是 { win-group, host-tab }（findFloatHostOfInnerGroup）", () => {
+  it("嵌套：菜单项的 owner 是 { mid-g, ih }（findFloatHostOfInnerGroup，票 82 语义细化）", () => {
     setTree(treeWith(nestedLayoutTabGroup()));
     const ia = findGroup(getTree(), "inner-a")!.tabs.find((t) => t.id === "ia")!;
-    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "win-group", tabId: "host-tab" });
+    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "mid-g", tabId: "ih" });
     expect(findItem(buildTabMenu("inner-a", ia), "浮到本标签内")).toBeDefined();
   });
 
@@ -360,22 +371,29 @@ describe("票 80 — buildTabMenu「浮到本标签内」嵌套下不再静默�
     expect(warnCount()).toBe(0);
   });
 
-  it("失败路径：action 里 floatTabInsideHost 返回 null（菜单建好后宿主被换掉）→ warn 1 条、不删源标签", () => {
+  it("失败路径：菜单建好后 mid-g 被整体移除 → owner `{ mid-g, ih }` 失效 → warn 1 条、不删源标签", () => {
     setTree(treeWith(nestedLayoutTabGroup()));
     const ia = findGroup(getTree(), "inner-a")!.tabs.find((t) => t.id === "ia")!;
     const item = findItem(buildTabMenu("inner-a", ia), "浮到本标签内")!;
-    // 点击前把 tree 换成一个「host-tab 不在 win-group 里」的树：把 host-tab 挪进另一个组 `other-g`，
-    // 原 `win-group` 只剩 plain；inner-a 仍在（挂在 host-tab 的 layout 里）。
-    // → 菜单 owner 已固化为 { win-group, host-tab } → floatTabInsideHost(win-group, host-tab) → null。
-    const nested = nestedLayoutTabGroup();
-    const hostTab = nested.tabs[0];
+    // 点击前用 setTree 换树：win-group 只剩 plain（host-tab 不带 layout 了，**mid-g 整体消失**）；
+    // inner-a 仍挂在另一个组 `other-g` 的 ih 下面（但那一份没有 layout 的父链）。
+    // → 菜单 owner 已固化为 { mid-g, ih } → floatTabInsideHost("mid-g","ih") 找不回 → null。
     setTree({
       type: "split", id: "root", direction: "horizontal", sizes: [100],
       children: [
         { type: "group", id: "win-group", activeTabId: "plain", tabs: [tab("plain", "other")] },
-        { type: "group", id: "other-g", activeTabId: "host-tab", tabs: [hostTab] },
+        {
+          type: "group", id: "other-g", activeTabId: "ih",
+          tabs: [{
+            id: "ih", panelId: "sk-d", title: "Inner Host",
+            layout: {
+              type: "group", id: "inner-a", activeTabId: "other-i",
+              tabs: [tab("other-i", "sk-c", "Other I"), tab("ia", "sk-a", "Inner A"), tab("ib", "sk-b", "Inner B")],
+            },
+          } as unknown as TabInstance],
+        },
       ],
-    } as LayoutNode);
+    } as unknown as LayoutNode);
     const innerTabsBefore = findGroup(getTree(), "inner-a")!.tabs.map((t) => t.id);
 
     item.action!();
@@ -383,17 +401,7 @@ describe("票 80 — buildTabMenu「浮到本标签内」嵌套下不再静默�
     // 关键：返回 null → 给 warn、**不**调 `removeTab`（旧实现无条件删 → 标签消失）
     expect(warnCount()).toBe(1);
     expect(findGroup(getTree(), "inner-a")!.tabs.map((t) => t.id)).toEqual(innerTabsBefore);
-    expect(findGroup(getTree(), "other-g")!.tabs.find((t) => t.id === "host-tab")!.floats ?? []).toHaveLength(0);
-  });
-
-  it("失败路径：floatTabInsideHost 对内部组返回 null 且不改树", () => {
-    setTree(treeWith(nestedLayoutTabGroup()));
-    const ia = findGroup(getTree(), "inner-a")!.tabs.find((t) => t.id === "ia")!;
-    const snapshot = JSON.stringify(findGroup(getTree(), "win-group")!.tabs.map((t) => ({ id: t.id, floats: t.floats?.length ?? 0 })));
-
-    expect(floatTabInsideHost("mid-g", "ih", ia)).toBeNull();
-
-    expect(JSON.stringify(findGroup(getTree(), "win-group")!.tabs.map((t) => ({ id: t.id, floats: t.floats?.length ?? 0 })))).toBe(snapshot);
+    expect(findGroup(getTree(), "other-g")!.tabs.find((t) => t.id === "ih")!.floats ?? []).toHaveLength(0);
   });
 });
 

@@ -7,7 +7,7 @@ import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup, findFloatHostOfInnerGroup } from "../stores/layoutStore";
+import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup, findFloatHostOfInnerGroup, isInnerGroupId } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1839,7 +1839,10 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 票 80（Batch 38）：嵌套 `tab.layout` 下用 `findFloatHostOfInnerGroup` —— 取链上真正
   // 能挂 `tab.floats` 的那层（`findOwnerOfInnerGroupAnyRoot` 的最近宿主可能是内部组，接不住
   // floats）；单层结果相同。
-  const owner = tabInGroup ? null : findFloatHostOfInnerGroup(groupId);
+  // 票 82（Batch 39）：嵌套宿主 `ih` 现在 `tabInGroup=true`（`findOuterTabRef` 放宽），但它仍是
+  // 内层标签、应能「浮到本标签内」→ 用 `isInnerGroupId(groupId)` 门控（tab.floats 里的组
+  // `inside=false` 不出该项）。
+  const owner = isInnerGroupId(groupId) ? findFloatHostOfInnerGroup(groupId) : null;
   // ⚠️ 「浮到本标签内」的语义是「从内部布局搬进浮窗」—— 内部布局只剩 1 个标签时
   // 搬走会让内部布局清空：`removeTab` 的「最后内部标签保护」会拦下它，但浮窗已经
   // 建好了 → 同一面板同时出现在内部布局和浮窗里（票 14：实测 floats=1 且 inner-a
