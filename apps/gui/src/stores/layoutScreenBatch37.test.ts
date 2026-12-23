@@ -304,10 +304,12 @@ describe("票 77 — findOwnerOfInnerGroup 嵌套 tab.layout 返回最近宿主"
     expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "win-group", tabId: "host-tab" });
   });
 
-  it("floats 内层对照 → 仍返回带 floats 的外层宿主 { outer-g, host-tab }（票 42 语义不回归）", () => {
+  // Batch 42 / 票 86（方案 A）：floats 内层 layout 归最近宿主（floats 里带 layout 的 ft-host），
+  // 与 Batch 37 的 `tab.layout` 分支同语义 —— 不再归带 floats 的外层标签 host-tab。
+  it("floats 内层对照 → 最近宿主 { fg-1-group, ft-host }（Batch 42 方案 A）", () => {
     setTree(floatsInnerLayoutTree());
 
-    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
+    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "fg-1-group", tabId: "ft-host" });
   });
 
   it("主树 ih.titleSource='active' + setActiveTab('inner-a','ib') → ih.title = sk-b registry 标题、icon 同步；外层 host-tab 不变", () => {

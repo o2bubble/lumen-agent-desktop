@@ -257,10 +257,10 @@ describe("票 62 — split 根 float 宿主 titleSource:'active' 镜像", () => 
       children: [{ type: "group", id: "outer-g", activeTabId: "host-tab", tabs: [hostTab] }],
     } as LayoutNode);
 
-    // 宿主在 split 根 float 里也能找到：outer-g/host-tab 持有该 float（票 42 语义 —— 任何在
-    // `fp.group` 下的内层组都归宿主标签；findGroup 递归 walkChildren 找到 t2.layout 里的 inner-a）。
-    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
-    expect(findOwnerOfInnerGroup(getTree(), "inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
+    // 宿主在 split 根 float 里也能找到：Batch 42 / 票 86 方案 A —— 归**最近宿主**
+    // （split 子组 fg-b 里带 layout 的 t2），不再归带 floats 的外层标签 host-tab。
+    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "fg-b", tabId: "t2" });
+    expect(findOwnerOfInnerGroup(getTree(), "inner-a")).toEqual({ groupId: "fg-b", tabId: "t2" });
 
     // 初始 title 冻在 "FT-HOST"
     expect(findGroup(floatGroupRoot(), "fg-b")!.tabs[0].title).toBe("FT-HOST");
@@ -328,7 +328,8 @@ describe("票 62 — split 根 float 宿主 titleSource:'active' 镜像", () => 
 describe("票 42/48 回归 — group 根 float 镜像不回归", () => {
   it("group 根 float（titleSource:'active'）：内层切换 → float 内宿主 title/icon 镜像", () => {
     setTree(groupRootFloatTree("active"));
-    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
+    // Batch 42 / 票 86 方案 A：floats 内 host 的 layout → 最近宿主（fg-1-group/ft-host）。
+    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "fg-1-group", tabId: "ft-host" });
 
     setActiveTab("inner-b", "ib");
     const ft = findGroup(getTree(), "fg-1-group")!.tabs[0];

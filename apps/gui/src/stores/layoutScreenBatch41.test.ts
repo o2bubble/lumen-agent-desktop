@@ -262,8 +262,8 @@ describe("票 85 — nfg-1.minimized=true 时 activatePanel('nt2') 清内层最�
     expect(nfg.minimized).toBeUndefined();
     expect(nfg.group.activeTabId).toBe("nt2");
 
-    // 外层 fg-1：minimized 仍是 true（不被误清）
-    expect(fg1After.minimized).toBe(true);
+    // Batch 42 / 票 87：外层 fg-1 也被一并取消最小化（否则外层仍 display:none，用户看不到）。
+    expect(fg1After.minimized).toBeUndefined();
     // fg-1-group：被激活到 ft-host（revealTreeLocation 的 floatHost 层），而不是保持 ft-other
     expect(fg1After.group.activeTabId).toBe("ft-host");
   });

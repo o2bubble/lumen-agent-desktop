@@ -2372,6 +2372,22 @@ function revealTabFloat(
   const host = findTabFloatHost(floatId);
   // 1) 取消最小化（字段删除，不是置 false）
   if (host) updateTabFloat(host.groupId, host.tabId, floatId, { minimized: false });
+  // 票 87（Batch 42）：嵌套浮窗双最小化 —— host 所在组自身若也在某个 tab.floats 里
+  // （即它自己就是外层浮窗的 group），沿宿主链把外层浮窗一并取消最小化（否则外层仍
+  // display:none，用户仍然看不到）。seen 防环 + 16 层上限。
+  {
+    const seen = new Set<string>([floatId]);
+    let curHost = host;
+    for (let i = 0; curHost && i < 16; i++) {
+      const outerFloatId = findTabFloatIdOfGroup(curHost.groupId);
+      if (!outerFloatId || seen.has(outerFloatId)) break;
+      seen.add(outerFloatId);
+      const outerHost = findTabFloatHost(outerFloatId);
+      if (!outerHost) break;
+      updateTabFloat(outerHost.groupId, outerHost.tabId, outerFloatId, { minimized: false });
+      curHost = outerHost;
+    }
+  }
 
   // 2) 目标标签所在组：优先用命中时记录的 innerGroupId（浮窗 group 里的组）
   let parentGroupId: string | null = null;
@@ -3873,8 +3889,14 @@ export function findOwnerOfInnerGroup(
       return nearer ?? { groupId: root.id, tabId: t.id };
     }
     // 票 42：`tab.floats` 也是树的一部分 —— 内部浮窗里的 layout 同样属于宿主标签
+    // 票 86（Batch 42）：先找更近的宿主（与 Batch 37 的 `t.layout` 分支对齐）——
+    // 浮窗 group 里嵌套的 `tab.layout` / 内层 `tab.floats` 归到更近的外层标签；
+    // 找不到更近宿主才归到眼前这层（split 根 float 的直子组等既有语义保留）。
     for (const fp of t.floats ?? []) {
-      if (findGroup(fp.group as unknown as LayoutNode, groupId)) return { groupId: root.id, tabId: t.id };
+      const g = fp.group as unknown as LayoutNode;
+      const inner = findOwnerOfInnerGroup(g, groupId);
+      if (inner) return inner;
+      if (findGroup(g, groupId)) return { groupId: root.id, tabId: t.id };
     }
   }
   return null;
@@ -3976,7 +3998,20 @@ function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNod
       if (t.id !== owner.tabId) return t;
       // mirrorInnerMeta 只看 t.layout → 宿主不带 layout 时（layout 在 floats 里）补上
       if (t.layout) {
-        const m = mirrorInnerMeta(t);
+        // 票 86 连带：owner 变近（floats 内带 layout 的宿主）后只能落这条分支 ——
+        // `mirrorInnerMeta` 的 "active" 用的是 `guessActiveInnerTab` 启发式（最右非空组），
+        // 与 floats 分支按 innerGroupId 所在组 activeTabId 精确取值不一致；对 floats 内
+        // 宿主（owner.groupId 也在某个 tab.floats 里）改用与 floats 分支同一套精确逻辑，
+        // 主树/浮窗对照（owner 不在 floats 内）保持原 mirrorInnerMeta 路径不变。
+        let m: { title: string; icon?: IconSpec };
+        if (t.titleSource === "active" && findTabFloatIdOfGroup(owner.groupId) !== null) {
+          const g = findGroup(t.layout, innerGroupId);
+          const active = g ? (g.tabs.find((x) => x.id === g.activeTabId) ?? g.tabs[0]) : null;
+          const pm = active ? panelMetaOf(active) : null;
+          m = pm ? { title: pm.title, icon: t.iconOverride ?? pm.icon } : mirrorInnerMeta(t);
+        } else {
+          m = mirrorInnerMeta(t);
+        }
         if (m.title === t.title && m.icon === t.icon) return t; // 幂等：没变就不造新引用
         return { ...t, title: m.title, icon: m.icon };
       }

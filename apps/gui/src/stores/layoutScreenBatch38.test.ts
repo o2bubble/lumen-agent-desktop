@@ -273,9 +273,11 @@ describe("票 80 — findFloatHostOfInnerGroup 沿 owner 链实测找到真正�
     expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "win-group", tabId: "host-tab" });
   });
 
-  it("floats 内层 layout → 其外层标签 { outer-g, host-tab }（layoutTabFloats Batch18 语义）", () => {
+  // Batch 42 / 票 86（方案 A）：floats 内层 layout 的最近宿主是 `fg-1-group/ft-host`
+  // （findOuterTabRef 对带 layout 的内层标签也非 null，票 82 准入）→ 链上最近层就是它。
+  it("floats 内层 layout → 其外层标签 { fg-1-group, ft-host }（Batch 42 方案 A）", () => {
     setTree(floatsInnerLayoutTree());
-    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
+    expect(findFloatHostOfInnerGroup("inner-a")).toEqual({ groupId: "fg-1-group", tabId: "ft-host" });
   });
 
   it("不存在的组 → null", () => {

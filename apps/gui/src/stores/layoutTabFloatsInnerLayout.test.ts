@@ -239,10 +239,12 @@ describe("票 41 — 内部组/标签命中探测递归 tab.floats", () => {
 // ════════════════════════════════════════════════════════════════════════
 
 describe("票 42 — 外层标签归属与标题镜像递归 tab.floats", () => {
-  it("floats 内层 findOwnerOfInnerGroupAnyRoot = {groupId:'outer-g', tabId:'host-tab'}", () => {
+  // Batch 42 / 票 86（方案 A）：floats 内层 layout 归**最近宿主**（与 Batch 37 的 `tab.layout`
+  // 一致）—— 宿主是 floats 里带 layout 的 `ft-host`（group: fg-1-group），不再是带 floats 的外层标签。
+  it("floats 内层 findOwnerOfInnerGroupAnyRoot = {groupId:'fg-1-group', tabId:'ft-host'}", () => {
     setTree(floatsInnerTree());
-    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
-    expect(findOwnerOfInnerGroupAnyRoot("inner-b")).toEqual({ groupId: "outer-g", tabId: "host-tab" });
+    expect(findOwnerOfInnerGroupAnyRoot("inner-a")).toEqual({ groupId: "fg-1-group", tabId: "ft-host" });
+    expect(findOwnerOfInnerGroupAnyRoot("inner-b")).toEqual({ groupId: "fg-1-group", tabId: "ft-host" });
     expect(findOwnerOfInnerGroupAnyRoot("nope")).toBeNull();
   });
 
