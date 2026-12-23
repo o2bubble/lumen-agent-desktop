@@ -591,6 +591,7 @@ const en: Locale = {
     emptyLayoutTop: "Empty layout ↑ (split up)",
     dissolveTabLayout: "Merge to Single Panel",
     lastInnerTabBlocked: "Can't close the last tab of an inner layout",
+    floatInsideFailed: "Couldn't float this tab inside this level",
     layoutModeTitle: "Layout Mode",
     dragPanel: "Drag panel",
     splitPanel: "Split",

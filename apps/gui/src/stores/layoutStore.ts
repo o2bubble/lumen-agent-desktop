@@ -3852,6 +3852,29 @@ export function findOwnerOfInnerGroupAnyRoot(groupId: string): { groupId: string
 }
 
 /**
+ * 票 80（Batch 38）：内部组真正能挂 `tab.floats` 的外层标签。
+ *
+ * 沿 `findOwnerOfInnerGroupAnyRoot` 的 owner 链逐层**实测** `findOuterTabRef(groupId, tabId)` 非 null
+ * 的那一层 —— 单层 → `{ outer-g, host-tab }`；双层嵌套 → 最外层 `{ win-group, host-tab }`
+ * （中层 `mid-g/ih` 是内部组，`findOuterTabRef` 返回 null 接不住 floats）；
+ * floats 内层 → 其外层标签（与 `findOuterTabRef` 一致）。
+ * `seen` + 16 层防环；链断或找不到 → null。
+ */
+export function findFloatHostOfInnerGroup(innerGroupId: string): { groupId: string; tabId: string } | null {
+  const seen = new Set<string>();
+  let cur: { groupId: string; tabId: string } | null = findOwnerOfInnerGroupAnyRoot(innerGroupId);
+  for (let depth = 0; cur && depth < 16; depth++) {
+    const key = `${cur.groupId}\u0000${cur.tabId}`;
+    if (seen.has(key)) break;
+    seen.add(key);
+    if (findOuterTabRef(cur.groupId, cur.tabId)) return { groupId: cur.groupId, tabId: cur.tabId };
+    // 这一层是内部组（接不住 floats）→ 对 owner 再取 owner，往上找一层
+    cur = findOwnerOfInnerGroupAnyRoot(cur.groupId);
+  }
+  return null;
+}
+
+/**
  * 内部组换了活动标签后，把它所属外层标签的 title/icon 同步过来。
  *
  * **panelId 不动**（原因见 mirrorInnerMeta）。不是内部组 → 原样返回（零成本）。
@@ -4455,6 +4478,9 @@ export function floatTabInsideHost(
   hostTabId: string,
   tab: TabInstance,
 ): string | null {
+  // 票 80（Batch 38）：入口硬护栏 —— 内部组上没有可挂 `tab.floats` 的外层标签（`addTabFloat`
+  // 里 `findOuterTabRef` 也会返回 null，但先判一道，保证「不改树」是显式契约）。
+  if (isInnerGroupId(hostGroupId)) return null;
   return addTabFloat(hostGroupId, hostTabId, buildFloatGroup(tab), 40, 40, 420, 320);
 }
 
@@ -4560,8 +4586,70 @@ function tabCountOfGroup(node: LayoutNode, groupId: string): number {
   return 0;
 }
 
+/** 子树里是否含某组（找直接宿主 layout 用；递归 `t.layout` 与 `t.floats`） */
+function layoutContainsGroup(node: LayoutNode, groupId: string): boolean {
+  if (node.type === "group") {
+    if (node.id === groupId) return true;
+    for (const t of node.tabs) {
+      if (t.layout && layoutContainsGroup(t.layout, groupId)) return true;
+      for (const fp of t.floats ?? []) {
+        if (layoutContainsGroup(fp.group as unknown as LayoutNode, groupId)) return true;
+      }
+    }
+    return false;
+  }
+  return node.children.some((c) => layoutContainsGroup(c, groupId));
+}
+
+/**
+ * 票 81（Batch 38）：`groupId` 的**直接宿主 layout**（最内层那个包含它的 `tab.layout` 根）的标签个数。
+ * 找不到 → null。
+ *
+ * 嵌套下 `findOwnerOfInnerGroupAnyRoot(groupId)` 返回最近宿主 `{ mid-g, ih }`（Batch 37），但 `mid-g`
+ * 是内部组、没有 `.tabs` —— 直接 `findGroupAnyRoot(owner.groupId)?.tabs.find(...)` 找不到 tab；
+ * 需沿 owner 链逐层回退（对 owner 再取 owner），直到某层 tab 的 `layout` 真的包含 `groupId`。
+ * 也兜住「owner 命中落在 floats 里」的情形（`findTabHits` 从内到外第一个带 ownerTabId 的命中）。
+ * `seen` + 16 层防环。
+ */
+function nearestInnerLayoutOfGroup(groupId: string): LayoutNode | null {
+  // 1) `tab.layout`（主树/原生窗口/浮窗 group 上的带 layout 的 tab）
+  const seen = new Set<string>();
+  let cur: { groupId: string; tabId: string } | null = findOwnerOfInnerGroupAnyRoot(groupId);
+  for (let depth = 0; cur && depth < 16; depth++) {
+    const key = `${cur.groupId}\u0000${cur.tabId}`;
+    if (seen.has(key)) break;
+    seen.add(key);
+    const cat = findGroupAnyRoot(cur.groupId);
+    if (cat) {
+      const t = cat.tabs.find((x) => x.id === cur!.tabId);
+      if (t?.layout && layoutContainsGroup(t.layout, groupId)) return t.layout;
+    }
+    cur = findOwnerOfInnerGroupAnyRoot(cur.groupId);
+  }
+  // 2) floats 内层：owner 链可能只到外层标签（票 42 语义）→ 用 hits 里最内层的 ownerTabId
+  //    （即携带 layout 的那份宿主 tab）补查。
+  const hits = findTabHits(groupId);
+  for (const h of hits) {
+    if (!h.ownerTabId) continue;
+    const cat = findGroupAnyRoot(h.groupId);
+    const t = cat?.tabs.find((x) => x.id === h.ownerTabId);
+    if (t?.layout && layoutContainsGroup(t.layout, groupId)) return t.layout;
+  }
+  return null;
+}
+
 /** 该组是否是内部布局「唯一剩下的非空组」（关掉它会让内部布局变空） */
 function isLastNonEmptyInnerGroup(groupId: string): boolean {
+  // 票 81（Batch 38）＋ 票 51 根范围：沿 owner 链取「直接宿主 layout」（嵌套下是 `ih.layout`，
+  // 而非外层 `host-tab.layout`）算 `tabCountOfGroup` / `layoutTabCount` —— 单层/浮窗/原生窗口
+  // 仍与原 `checkInner` 同。floats 内层也走这里（`findTabHits` 兜底）。
+  if (isInnerGroupId(groupId)) {
+    const direct = nearestInnerLayoutOfGroup(groupId);
+    if (direct) {
+      const n = tabCountOfGroup(direct, groupId);
+      if (n > 0) return layoutTabCount(direct) - n <= 0;
+    }
+  }
   let result = false;
   const visit = (node: LayoutNode) => {
     if (result) return;

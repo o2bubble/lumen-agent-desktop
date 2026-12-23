@@ -590,6 +590,7 @@ const zh = {
     emptyLayoutTop: "空白布局 ↑（向上分割）",
     dissolveTabLayout: "合并为单面板",
     lastInnerTabBlocked: "不能关闭内部布局的最后一个标签",
+    floatInsideFailed: "没法把这个标签浮到这层内部",
     layoutModeTitle: "布局模式",
     dragPanel: "拖动面板",
     splitPanel: "分割",

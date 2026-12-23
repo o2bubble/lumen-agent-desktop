@@ -7,7 +7,7 @@ import { showCtxMenu, peekCtxMenu } from "./ContextMenu";
 import { t } from "../i18n";
 import { getPanel, resolveTabRender } from "../stores/panelRegistry";
 import { visibilitySignature, shouldAnimateFlex, flexKeyframes, prefersReducedMotion, COLLAPSE_ANIM_MS, COLLAPSE_ANIM_EASING } from "./layoutFlip";
-import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup } from "../stores/layoutStore";
+import { getTree, findSplit, findSplitAnyRoot, findParentSplitAnyRoot, findOwnerOfInnerGroup, findOwnerOfInnerGroupAnyRoot, isRightmostColumn, isRightmostColumnAnyRoot, createEmptyTabLayout, setGroupHoverExpand, handlePanelDataUpdate, setGroupAutoExpandOnUpdate, setGroupTabStyle, isGroupBarVertical, setGroupAlwaysShowTabBar, setTabIconOverride, setTabTitleSource, listTitleSourceCandidates, findOuterGroupOfTabIdAnyRoot, createTabFloatFromTab, floatTabInsideHost, updateTabFloat, bringTabFloatToFront, removeTabFloat, updateSizes, setActiveTab, addTab, removeTab, splitGroup, setActiveChild, mergeIntoTab, removeChildFromCompound, ensureGroupVisible, moveTab, moveChild, moveChildBetweenTabs, findGroup, findGroupAnyRoot, splitGroupEmpty, closeGroup, hideGroup, toggleGroupCollapse, PINNED_GROUPS, getFloatingPanels, removeTabFromFloating, removeChildFromFloatingTab, createFloatingFromTab, createTauriWindowFromTab, dissolveCompoundGroup, createTabLayout, dissolveTabLayout, getTabLayoutCandidates, getInnerLayoutTabCount, findOuterTabRef, resolveRootEdgeGroup, findTabFloatIdOfGroup, findFloatHostOfInnerGroup } from "../stores/layoutStore";
 import { useEventHandler } from "../services/useService";
 import { Events, type LayoutTreeChangedPayload, type PanelRegistryChangedPayload, type PanelUpdatedPayload } from "../services/events";
 import type { Visibility } from "../types/layout";
@@ -1420,7 +1420,16 @@ function executeDrop(explicitTarget?: DropTarget) {
     const ownerTabId = dragState.sourceScope?.startsWith("tab:")
       ? dragState.sourceScope.slice("tab:".length)
       : null;
-    const owner = ownerTabId ? findOuterGroupOfTabIdAnyRoot(ownerTabId) : null;
+    // 票 80（Batch 38）：同 `LayoutChip.floatAction` —— 嵌套下回退 `findFloatHostOfInnerGroup`
+    // （`findOuterGroupOfTabIdAnyRoot` 在嵌套宿主上返回 null → 旧实现落到「飞出全局」分支）。
+    // `findFloatHostOfInnerGroup` 返回 `{ groupId, tabId }` → 归一成 `{ groupId, tab }`。
+    const owner = (ownerTabId ? findOuterGroupOfTabIdAnyRoot(ownerTabId) : null)
+      ?? (() => {
+        const h = ownerTabId ? findFloatHostOfInnerGroup(ownerTabId) : null;
+        if (!h) return null;
+        const t = findGroupAnyRoot(h.groupId)?.tabs.find((x) => x.id === h.tabId);
+        return t ? { groupId: h.groupId, tab: t } : null;
+      })();
     const hostEl = ownerTabId
       ? (document.querySelector(`[data-tab-layout="${ownerTabId}"]`) as HTMLElement | null)
       : null;
@@ -1827,7 +1836,10 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
   // 内部布局里的标签：额外给一个「浮到本标签内」。内部布局的 split 铺满内容区、
   // 没有空白处可拖，拖拽当入口等于没有 —— 菜单必须给一条明确的路。
   // （owner 是它所属的外层标签，浮窗挂在那里、跟着那个标签一起隐藏/恢复。）
-  const owner = tabInGroup ? null : findOwnerOfInnerGroupAnyRoot(groupId);
+  // 票 80（Batch 38）：嵌套 `tab.layout` 下用 `findFloatHostOfInnerGroup` —— 取链上真正
+  // 能挂 `tab.floats` 的那层（`findOwnerOfInnerGroupAnyRoot` 的最近宿主可能是内部组，接不住
+  // floats）；单层结果相同。
+  const owner = tabInGroup ? null : findFloatHostOfInnerGroup(groupId);
   // ⚠️ 「浮到本标签内」的语义是「从内部布局搬进浮窗」—— 内部布局只剩 1 个标签时
   // 搬走会让内部布局清空：`removeTab` 的「最后内部标签保护」会拦下它，但浮窗已经
   // 建好了 → 同一面板同时出现在内部布局和浮窗里（票 14：实测 floats=1 且 inner-a
@@ -1845,7 +1857,13 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
             addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
             return;
           }
-          floatTabInsideHost(owner.groupId, owner.tabId, tab);
+          // 票 80：`floatTabInsideHost` 返回 null（宿主接不住 / 树变过）→ 给 warn、**不**删源标签
+          // （旧实现无条件 removeTab → 标签凭空消失，实测 host.floats=0）。
+          const id = floatTabInsideHost(owner.groupId, owner.tabId, tab);
+          if (!id) {
+            addStatusMessage(t("layout.floatInsideFailed"), "warn");
+            return;
+          }
           removeTab(groupId, tab.id);
         },
       }]
@@ -2275,7 +2293,17 @@ function LayoutChip({ nodeId, groupId, singleTab, activeTab, scope, bottom }: {
     // 在这里「浮到窗口」的语义应该是「浮到这个标签内部」，而不是飞到全局。
     if (scope !== ROOT_SCOPE) {
       const hostTabId = scope.slice("tab:".length);
-      const owner = findOuterGroupOfTabIdAnyRoot(hostTabId);
+      // 票 80（Batch 38）：嵌套下 `findOuterGroupOfTabIdAnyRoot` 找不到带 layout 的外层宿主
+      // （它只认顶层组里的带 layout 标签）→ 回退 `findFloatHostOfInnerGroup` 取链上能挂 floats 的那层，
+      // 否则下方会落到 `createFloatingFromTab` 飞出全局（实测嵌套下胶囊浮动飞出全局）。
+      // `findFloatHostOfInnerGroup` 返回 `{ groupId, tabId }` → 归一成 `{ groupId, tab }`。
+      const owner = findOuterGroupOfTabIdAnyRoot(hostTabId)
+        ?? (() => {
+          const h = findFloatHostOfInnerGroup(hostTabId);
+          if (!h) return null;
+          const t = findGroupAnyRoot(h.groupId)?.tabs.find((x) => x.id === h.tabId);
+          return t ? { groupId: h.groupId, tab: t } : null;
+        })();
       if (owner) {
         // 票 14：先判再建 —— 内部布局只剩 1 个标签时，`removeTab` 的保护会拦下移除，
         // 但浮窗已经建好了 → 复制一份。这里提前拒绝，不建浮窗、不调 removeTab。
