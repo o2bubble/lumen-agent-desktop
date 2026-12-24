@@ -2955,10 +2955,19 @@ function findOwnerTabOfNode(root: LayoutNode, nodeId: string): { groupId: string
     return null;
   }
   for (const t of root.tabs) {
-    if (t.layout && nodeContainsId(t.layout, nodeId)) return { groupId: root.id, tabId: t.id };
+    if (t.layout && nodeContainsId(t.layout, nodeId)) {
+      // 票 90（Batch 45）：嵌套 `tab.layout` 时先递归找更近的宿主（与 Batch 37 的
+      // `findOwnerOfInnerGroup` 同族），找不到才回退眼前这一层。不递归会让折叠上移
+      // 跳过中间层、直接折叠最外层宿主组（兄弟组一起被藏掉）。
+      const nearer = findOwnerTabOfNode(t.layout, nodeId);
+      return nearer ?? { groupId: root.id, tabId: t.id };
+    }
     // 票 44：内部浮窗里的 layout 节点，宿主仍是外层标签
     for (const fp of t.floats ?? []) {
-      if (nodeContainsId(fp.group as unknown as LayoutNode, nodeId)) return { groupId: root.id, tabId: t.id };
+      if (nodeContainsId(fp.group as unknown as LayoutNode, nodeId)) {
+        const nearer = findOwnerTabOfNode(fp.group as unknown as LayoutNode, nodeId);
+        return nearer ?? { groupId: root.id, tabId: t.id };
+      }
     }
   }
   return null;
