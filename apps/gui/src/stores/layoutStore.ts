@@ -3258,11 +3258,19 @@ export function removeTab(groupId: string, tabId: string) {
     return { ...g, tabs: next, activeTabId: active };
   });
   // Auto-hide group if last tab was removed (except editor-area)
-  // ⚠️ 浮窗/原生窗口组（WindowTabGroup）没有 visibility 字段 —— 不要 hideGroup（票 28 验收）。
-  if (groupId !== G.editorArea && rootKindOfId(groupId) === "tree") {
-    const g = findGroup(tree, groupId);
-    if (g && g.tabs.length === 0) {
-      hideGroup(groupId);
+  // ⚠️ 浮窗/原生窗口根组（WindowTabGroup）没有 visibility 字段 —— 不要 hideGroup（票 28 验收）。
+  // 票 98（Batch 53）：窗口（floating / tauri）内 `tab.layout` 的内部组同样是普通 TabGroup
+  // （有 visibility），摘空后也要 hideGroup —— 旧判据 `rootKindOfId === "tree"` 把窗口
+  // 这一支整个漏了，内部空组在渲染层留成「空组」占位块。只排除窗口**根组**本身，
+  // 内部组一律按 tabs 空 → hideGroup。
+  if (groupId !== G.editorArea) {
+    const isWindowRoot = floatingPanels.some((f) => f.group.id === groupId)
+      || tauriWindows.some((w) => w.group.id === groupId);
+    if (!isWindowRoot) {
+      const g = findGroupAnyRoot(groupId);
+      if (g && g.tabs.length === 0) {
+        hideGroup(groupId);
+      }
     }
   }
 }
