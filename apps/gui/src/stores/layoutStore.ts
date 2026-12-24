@@ -1032,25 +1032,31 @@ export function findParentSplitAnyRoot(targetId: string): { split: SplitNode; in
  * across-roots 版的 mapGroup：按 groupId 找到所属根 → 只改那棵根 → 写回并通知。
  * 找不到任何根含该组 → 原样返回（调用方不要触发通知，避免无谓事件）。
  * 返回是否发生了写回。
+ *
+ * 票 91（Batch 46）：与 `changeGroupAcrossRoots` 对齐 —— 三个分支的写回都套
+ * `withSyncedOwnerTitle(..., groupId)`。经本函数改内层组的操作（removeTab / addTab /
+ * mergeIntoTab / removeChildFromCompound …）在活动内层标签变化后，外层宿主标签
+ * （`titleSource: "active"` / 指定内层 id）的 title/icon 才会镜像；不套就停在旧值。
+ * （`withSyncedOwnerTitle` 内部调的是 `mapGroup` 不是本函数，不会递归。）
  */
 function mapGroupAcrossRoots(groupId: string, fn: (g: TabGroup) => LayoutNode): boolean {
   const kind = rootKindOfId(groupId);
   if (!kind) return false;
   if (kind === "tree") {
     if (!findGroup(tree, groupId)) return false;
-    setTree(mapGroup(tree, groupId, fn));
+    setTree(withSyncedOwnerTitle(mapGroup(tree, groupId, fn), groupId));
     return true;
   }
   if (kind === "floating") {
     const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
     if (!fp) return false;
-    fp.group = mapGroup(fp.group as LayoutNode, groupId, fn) as WindowTabGroup;
+    fp.group = withSyncedOwnerTitle(mapGroup(fp.group as LayoutNode, groupId, fn), groupId) as WindowTabGroup;
     notifyFloatingChange();
     return true;
   }
   const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
   if (!tw) return false;
-  tw.group = mapGroup(tw.group as LayoutNode, groupId, fn) as WindowTabGroup;
+  tw.group = withSyncedOwnerTitle(mapGroup(tw.group as LayoutNode, groupId, fn), groupId) as WindowTabGroup;
   notifyTauriWindowsChange();
   return true;
 }
