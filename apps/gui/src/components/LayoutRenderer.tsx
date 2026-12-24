@@ -1478,6 +1478,20 @@ function executeDrop(explicitTarget?: DropTarget) {
 
   if (!tab) return;
 
+  // 票 94（Batch 49）：有落点的跨组/边界路径都是「先建目标、再 cleanSource()」——
+  // 内部布局只剩这一个标签时 removeTab 被 isLastInnerTab 拦，目标已建好 → 复制一份。
+  // 先判后建：目标「离开源组」直接拦下（同组 bar reorder / 同组 content 不动源组 → 不拦）。
+  if (!dragState.sourceFloatingId && !dragState.compoundParentId && isLastInnerTab(dragState.sourceGroupId, tab.id)) {
+    const leavesSource = target.kind === "root-edge"
+      || target.groupId !== dragState.sourceGroupId
+      || target.zone.startsWith("edge-");
+    if (leavesSource) {
+      addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+      dragState.tab = null;
+      return;
+    }
+  }
+
   // ── cleanSource: 区分 tree 和 floating 源 ──
   const cleanSource = () => {
     if (dragState.sourceFloatingId) {
