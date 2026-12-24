@@ -898,6 +898,21 @@ export function restoreLayout(data: any) {
 export function refreshAllTitles() {
   tree = refreshTitles(tree);
   windowBus.emit(Events.LAYOUT_TREE_CHANGED, { tree }, { sticky: true });
+  // 票 99（Batch 54）：refreshTitles 本身已递归 tab.layout / tab.floats，restoreLayout 也刷过
+  // 浮窗 / 原生窗口，但 App.tsx 在插件面板注册晚于恢复时调的这个入口此前只刷主树 →
+  // 浮窗/原生窗口里的标签停在持久化旧标题。这里补刷，`!==` 才写回（幂等：不造新引用/不通知）。
+  let floatingChanged = false;
+  for (const fp of floatingPanels) {
+    const g = refreshTitles(fp.group as LayoutNode);
+    if (g !== (fp.group as unknown as LayoutNode)) { fp.group = g as unknown as WindowTabGroup; floatingChanged = true; }
+  }
+  let tauriChanged = false;
+  for (const tw of tauriWindows) {
+    const g = refreshTitles(tw.group as LayoutNode);
+    if (g !== (tw.group as unknown as LayoutNode)) { tw.group = g as unknown as WindowTabGroup; tauriChanged = true; }
+  }
+  if (floatingChanged) notifyFloatingChange();
+  if (tauriChanged) notifyTauriWindowsChange();
 }
 
 // ── Debounced auto-save flag (save I/O is in App.tsx hook) ──
