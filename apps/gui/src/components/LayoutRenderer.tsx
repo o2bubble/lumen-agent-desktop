@@ -2078,11 +2078,19 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
   const group = findGroupAnyRoot(groupId);
   const tabCount = group?.tabs.length ?? 0;
   const isPinned = PINNED_GROUPS.has(groupId);
+  // 票 96（Batch 51）：复合标签是内部布局最后标签时，「浮动标签」先建浮窗、removeTab 被拦 = 复制；
+  // 「关闭标签」应同 buildTabMenu 一致 disabled。
+  const lastInnerTab = isLastInnerTab(groupId, tab.id);
 
   return [
     {
       label: t("layout.floatTab"),
+      disabled: lastInnerTab,
       action: () => {
+        if (lastInnerTab) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
         removeTab(groupId, tab.id);
         createFloatingFromTab(tab);
       },
@@ -2110,7 +2118,7 @@ function buildCompoundGroupMenu(groupId: string, tab: TabInstance): ContextMenuI
       action: () => {
         removeTab(groupId, tab.id);
       },
-      disabled: isPinned && tabCount <= 1,
+      disabled: lastInnerTab || (isPinned && tabCount <= 1),
     },
   ];
 }
