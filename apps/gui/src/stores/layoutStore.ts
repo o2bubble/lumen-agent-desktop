@@ -4577,6 +4577,13 @@ function closeTabFloatPanel(loc: PanelLocation): void {
     if (!innerGroupId) return;
     if (loc.childTabId) removeChildFromCompound(innerGroupId, loc.tabId, loc.childTabId);
     else removeTab(innerGroupId, loc.tabId);
+    // Batch 48 / 票 93：内层 layout 的标签摘空后，该内部浮窗自身还挂在宿主标签的 floats 里
+    // （空 group + hidden 残留 → TabFloatsLayer 仍挂空白 FloatingPanelView）。与普通分支
+    // （removeTabFromFloatGroup 摘空 → removeTabFloat）对齐：group 里没有任何标签 → 删整 float。
+    const floatHost = findTabFloatHost(floatId);
+    if (floatHost && !nodeHasAnyTab(floatHost.float.group as LayoutNode)) {
+      removeTabFloat(floatHost.groupId, floatHost.tabId, floatId);
+    }
     return;
   }
   const host = findTabFloatHost(floatId);
