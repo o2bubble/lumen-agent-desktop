@@ -1930,7 +1930,14 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
       : []),
     {
       label: t("layout.floatTab"),
+      // 票 95（Batch 50）：内部布局最后标签不能「先建浮窗、再 removeTab（被拦）」→ 同一面板
+      // 同时在浮窗和原组 = 复制（票 14 同款）。disabled 只是 UI 层，action 里再兜底。
+      disabled: lastInnerTab,
       action: () => {
+        if (lastInnerTab) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
         if (isCompoundChild && compoundParentId) {
           removeChildFromCompound(groupId, compoundParentId, tab.id);
         } else {
@@ -1941,7 +1948,13 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
     },
     {
       label: t("layout.openInNewWindow"),
+      // 票 95（Batch 50）：同「浮动标签」——内部布局最后标签时先建窗口、removeTab 被拦 = 复制。
+      disabled: isCompoundChild || lastInnerTab,
       action: () => {
+        if (lastInnerTab) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
         if (isCompoundChild && compoundParentId) {
           removeChildFromCompound(groupId, compoundParentId, tab.id);
         } else {
@@ -1949,7 +1962,6 @@ export function buildTabMenu(groupId: string, tab: TabInstance, compoundParentId
         }
         createTauriWindowFromTab(tab);
       },
-      disabled: isCompoundChild,
     },
     {
       label: t("layout.closeTab"),
@@ -2042,8 +2054,17 @@ export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
     // ── 标签级动作 ──
     {
       label: t("layout.openInNewWindow"),
-      action: () => { if (dragTab) { removeTab(groupId, dragTab.id); createTauriWindowFromTab(dragTab); } },
-      disabled: !dragTab,
+      // 票 95（Batch 50）：内部布局最后标签时同款 —— 先建窗口、removeTab 被拦 = 复制。
+      disabled: !dragTab || isLastInnerTab(groupId, dragTab.id),
+      action: () => {
+        if (!dragTab) return;
+        if (isLastInnerTab(groupId, dragTab.id)) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
+        removeTab(groupId, dragTab.id);
+        createTauriWindowFromTab(dragTab);
+      },
     },
     {
       label: t("layout.closeTab"),
