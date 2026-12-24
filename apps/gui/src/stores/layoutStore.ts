@@ -3991,6 +3991,22 @@ export function findFloatHostOfInnerGroup(innerGroupId: string): { groupId: stri
 function withSyncedOwnerTitle(root: LayoutNode, innerGroupId: string): LayoutNode {
   const owner = findOwnerOfInnerGroup(root, innerGroupId);
   if (!owner) return root;
+  return syncOwnerTitleFor(root, owner, innerGroupId);
+}
+
+/**
+ * 票 92（Batch 47）：`withSyncedOwnerTitle` 的后半段 —— owner 由调用方显式传入，不再现场找。
+ *
+ * 为什么拆：`closeGroup` 删的是 `innerGroupId` 本身 → 删完后 `innerGroupId` 已不在树里，
+ * `findOwnerOfInnerGroup(root, 被删组 id)` 恒返回 null（旧写法 `withSyncedOwnerTitle(removeAndMerge(tree, groupId), groupId)`
+ * 从来没起过作用）。所以 `closeGroup` 要在**删之前**取 owner，删完再把 owner 传进来；
+ * `innerGroupId` 此时是宿主 layout 里**幸存**的组 id（由调用方从宿主 layout 先序取第一个组）。
+ */
+function syncOwnerTitleFor(
+  root: LayoutNode,
+  owner: { groupId: string; tabId: string },
+  innerGroupId: string,
+): LayoutNode {
   /**
    * 票 62（Batch 28）：`tab.floats[].group` 自 Batch 25 起可以是 **split 根**（没有 `.tabs`）。
    * 遍历 float group 找「带 layout 的 tab」必须递归 children —— 不能直接 `group.tabs`。
@@ -4898,20 +4914,35 @@ export function closeGroup(groupId: string) {
   // 票 27：按所属根写（浮窗/原生窗口里的内部组也能被关闭）
   const kind = rootKindOfId(groupId);
   if (!kind) return;
+  // 票 92（Batch 47）：外层宿主标题/图标同步要**删之前**先取 owner（删完组就没法再从被删 id
+  // 反查了）—— 删完后、写回前把 owner 传给 syncOwnerTitleFor（三分支统一）。
+  // 包装成闭包：拿到「删完后的本根」与 owner 宿主 tab 当前那份 layout，从它先序取第一个
+  // 幸存组的 id 当 innerGroupId（旧的 withSyncedOwnerTitle(…, groupId) 传的是被删 id，
+  // owner 恒 null，那个包装从来没起过作用）。
+  const owner = findOwnerOfInnerGroupAnyRoot(groupId);
+  const syncFor = (nextRoot: LayoutNode): LayoutNode => {
+    if (!owner) return nextRoot;
+    // 从「删完后的根」里取宿主 tab 的那份 layout（不是 findGroupAnyRoot 跨根，免拿错根）
+    const hostTab = findGroup(nextRoot, owner.groupId)?.tabs.find((t) => t.id === owner.tabId);
+    if (!hostTab?.layout) return nextRoot;
+    const firstGroup = findFirstGroup(hostTab.layout);
+    if (!firstGroup) return nextRoot;
+    return syncOwnerTitleFor(nextRoot, owner, firstGroup.id);
+  };
   if (kind === "tree") {
-    setTree(withSyncedOwnerTitle(removeAndMerge(tree, groupId), groupId));
+    setTree(syncFor(removeAndMerge(tree, groupId)));
     return;
   }
   if (kind === "floating") {
     const fp = floatingPanels.find((f) => findGroup(f.group as LayoutNode, groupId));
     if (!fp) return;
-    fp.group = removeAndMerge(fp.group as LayoutNode, groupId) as WindowTabGroup;
+    fp.group = syncFor(removeAndMerge(fp.group as LayoutNode, groupId)) as WindowTabGroup;
     notifyFloatingChange();
     return;
   }
   const tw = tauriWindows.find((w) => findGroup(w.group as LayoutNode, groupId));
   if (!tw) return;
-  tw.group = removeAndMerge(tw.group as LayoutNode, groupId) as WindowTabGroup;
+  tw.group = syncFor(removeAndMerge(tw.group as LayoutNode, groupId)) as WindowTabGroup;
   notifyTauriWindowsChange();
 }
 
