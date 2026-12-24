@@ -2543,13 +2543,6 @@ function activateLocation(loc: PanelLocation): void {
     notifyTauriWindowsChange();
     return;
   }
-  if (loc.tabFloatId && loc.outerTabId) {
-    // 票 36：原生窗口外层标签的内部浮窗命中 —— 先切外层标签，再激活内部浮窗里的目标标签
-    tw.group.activeTabId = loc.outerTabId;
-    revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
-    notifyTauriWindowsChange();
-    return;
-  }
   if (loc.outerTabId) {
     // 票 75（Batch 36）：同 floating 分支 —— 双层嵌套时外层组是内层 layout 组（`mid-g`），
     // 先补 owner 链再展开/激活外层组；单层时 `outerGroupId` 就是窗口根组（等价原直接赋值）。
@@ -2561,7 +2554,12 @@ function activateLocation(loc: PanelLocation): void {
       // 缺 outerGroupId → 回退原行为：直接写窗口根组
       tw.group.activeTabId = loc.outerTabId;
     }
-    if (loc.innerGroupId) {
+    if (loc.tabFloatId) {
+      // 票 36：原生窗口外层标签的内部浮窗命中 —— 外层标签已激活，再还原内部浮窗 / 切到其目标标签。
+      // Batch 52 / 票 97：并入 `if (loc.outerTabId)` 统一分流（删掉早先的提前分支 —— 它直接把
+      // `loc.outerTabId` 写进窗口根组 activeTabId；嵌套内部布局下 outerTabId 是内层 id，不在根组 → 窗口空白）。
+      revealTabFloat(loc.tabFloatId, loc.innerGroupId, loc.tabId, loc.childTabId);
+    } else if (loc.innerGroupId) {
       // Batch 35 / 票 72：同 floating 分支 —— 内层组 hidden / collapsed 时先展开。
       ensureGroupVisible(loc.innerGroupId);
       setActiveTab(loc.innerGroupId, loc.tabId);
