@@ -5126,6 +5126,34 @@ export function findCollapsibleWrapper(root: LayoutNode, groupId: string): strin
   return topColumn === groupId ? null : topColumn;
 }
 
+/**
+ * Batch 63 / 票 108：`node`（某个 `tab.floats[].group` 的自身组树）里是否含 `groupId`。
+ * 只看 group / split 结构 —— **不**进 float 里标签的 `layout`（那一层由 `isInFloatOwnTree`
+ * 的 `t.layout` 分支处理，是「floats 内层 layout」，既有测试锁定上移折宿主 outer-g）。
+ */
+function groupInFloatOwnTree(node: LayoutNode, groupId: string): boolean {
+  if (node.type === "split") return node.children.some((c) => groupInFloatOwnTree(c, groupId));
+  return node.id === groupId;
+}
+
+/**
+ * Batch 63 / 票 108：组是否位于某个 `tab.floats[].group` **自己的组树**里
+ * （内部浮窗的组 / split 根 float 的子组；不含 floats 内标签的 `layout`）。
+ */
+function isInFloatOwnTree(groupId: string): boolean {
+  const visit = (node: LayoutNode): boolean => {
+    if (node.type === "split") return node.children.some(visit);
+    for (const t of node.tabs) {
+      for (const fp of t.floats ?? []) {
+        if (groupInFloatOwnTree(fp.group as unknown as LayoutNode, groupId)) return true;
+      }
+      if (t.layout && visit(t.layout)) return true;
+    }
+    return false;
+  };
+  return allLayoutRoots().some(visit);
+}
+
 /** Activity Bar 图标点击: expanded ↔ collapsed，hidden → collapsed。
  *  内部切割的包装层存在时连带收缩整列(见 findCollapsibleWrapper)——否则
  *  「收缩」只压窄 activity 自己, 包装列在上层仍占宽度, 空间收不回来(用户实测)。 */
@@ -5138,6 +5166,14 @@ export function toggleGroupCollapse(groupId: string) {
   const next: Visibility = cur === "collapsed" ? "expanded" : "collapsed";
 
   if (next === "collapsed") {
+    // Batch 63 / 票 108：`tab.floats[].group` 自身组树里的组**只折自己**、不做折叠上移
+    // —— 否则唯一可见子组 / group 根 float 会经 computeCollapsePath 沿 owner 链折到主树
+    // 宿主组 outer-g（浮窗里的组没折，主窗口编辑器反倒折起来）。与 Batch 56 的
+    // setGroupCollapsed 对 floats 组不上移对齐。
+    if (isInFloatOwnTree(groupId)) {
+      applyVisibility(groupId, "collapsed");
+      return;
+    }
     /**
      * 折叠上移：唯一可见子节点的折叠交还宿主处理（见 computeCollapsePath）。
      *
