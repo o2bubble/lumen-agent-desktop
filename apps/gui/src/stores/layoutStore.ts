@@ -3872,7 +3872,7 @@ export function dissolveCompoundGroup(groupId: string, tabId: string) {
       if (idx === -1) return g;
       const comp = g.tabs[idx];
       if (!comp.children?.length) return g;
-      const singles: TabInstance[] = comp.children.map((c) => ({
+      let singles: TabInstance[] = comp.children.map((c) => ({
         id: `tab-${c.panelId}-${crypto.randomUUID().slice(0, 8)}`,
         panelId: c.panelId,
         title: c.title,
@@ -3883,6 +3883,16 @@ export function dissolveCompoundGroup(groupId: string, tabId: string) {
         singles.find((s) => s.panelId === activeChild?.panelId)?.id ??
         singles[0]?.id ??
         null;
+      // 票 103（Batch 58）：复合标签自带的 `tab.floats` 随 children 拆成 singles 后只剩
+      // 新建标签（只复制 panelId/title/icon）→ floats 静默丢、`findPanelLocation` 变 null。
+      // 与 mergeIntoTab（Batch 57）/ createFloatingFromTab 同一语义：不丢 → 搬到活动 single 上。
+      if (comp.floats?.length) {
+        const activeIdx = singles.findIndex((s) => s.id === newActiveId);
+        const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+        if (targetIdx >= 0 && singles[targetIdx]) {
+          singles = singles.map((s, i) => (i === targetIdx ? { ...s, floats: comp.floats } : s));
+        }
+      }
       const tabs = [...g.tabs];
       tabs.splice(idx, 1, ...singles);
       return {
