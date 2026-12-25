@@ -3672,6 +3672,25 @@ export function handlePanelDataUpdate(panelId: string): boolean {
 export function setGroupCollapsed(groupId: string) {
   const group = findGroupAnyRoot(groupId);
   if (!group) return;
+  // Batch 56 / 票 101：与前文注释「规则与 toggleGroupCollapse 一致」对齐 ——
+  // 折叠上移（computeCollapsePath）原先只存在于 toggleGroupCollapse 的折叠分支，
+  // 走这里的 scheduleAutoCollapse 收回会留下「内部布局只剩一条折叠条 + 空白」。
+  // `tab.floats` 里的组（内部浮窗的组）**不**上移：它的 collapsed 是自身收成条，
+  // 不涉外部空间（票 54 锁定 fg-1-group 自动收回后 visibility === "collapsed"）。
+  if (findTabFloatIdOfGroup(groupId) === null) {
+    const path = computeCollapsePath(groupId);
+    const target = path[path.length - 1];
+    const targetIsGroup = !!findGroupAnyRoot(target);
+    if (path.length > 1 && targetIsGroup) {
+      // 宿主分支：路径上的中间组恢复展开，只折宿主
+      for (const id of path.slice(0, -1)) setVisibility(id, "expanded");
+    } else if (path.length > 1) {
+      // 包装列分支：组保持折叠、整列折叠
+      setVisibility(groupId, "collapsed");
+    }
+    applyVisibility(target, "collapsed");
+    if (path.length > 1) return;
+  }
   applyVisibility(groupId, "collapsed");
   const isActivityStyle = group.tabStyle === "activity" || group.tabStyle === "activity-right";
   const wrapper = isActivityStyle ? findCollapsibleWrapperAnyRoot(groupId) : null;
