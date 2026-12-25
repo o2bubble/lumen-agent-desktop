@@ -3808,15 +3808,19 @@ export function moveChildBetweenTabs(groupId: string, sourceParentId: string, ch
 
 /** 将 source 标签合并为 target 标签的复合子组
  *
- *  互斥守卫：**目标标签或来源标签带内部布局（`layout`）时整次调用不改树、直接返回**。
+ *  互斥守卫：**目标标签带内部布局（`layout`）或来源标签带 `layout` / `floats` 时
+ *  整次调用不改树、直接返回**。
  *  · 目标带 layout：合并会把 children 加到带 layout 的标签上，破坏互斥不变量；
- *  · 来源带 layout：把来源整个并进别人的 children 会丢掉它自己的内部布局。
+ *  · 来源带 layout：把来源整个并进别人的 children 会丢掉它自己的内部布局；
+ *  · 来源带 floats：把来源整个并进别人的 children 会丢掉它自己的内部浮窗
+ *    （`floats` 随来源对象一起被丢弃，静默消失）。目标带 floats 仍允许 ——
+ *    目标的 floats 保留在目标标签上，与 children 并存是合法形态（Batch 34）。
  *  守卫必须在**移除来源之前**完成 —— 早先先 `mapGroup` 摘掉来源、再回头合并，
  *  拒绝路径下源已被摘掉，树被破坏。 */
 export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId: string, sourceTabId: string) {
   const targetTab = findGroupAnyRoot(groupId)?.tabs.find((t) => t.id === targetTabId);
   const sourceTab = findGroupAnyRoot(sourceGroupId)?.tabs.find((t) => t.id === sourceTabId);
-  if (targetTab?.layout || sourceTab?.layout) return;
+  if (targetTab?.layout || sourceTab?.layout || (sourceTab?.floats?.length ?? 0) > 0) return;
   if (!sourceTab) return;
   if (!targetTab) return;
 
