@@ -3824,6 +3824,14 @@ export function mergeIntoTab(groupId: string, targetTabId: string, sourceGroupId
   if (!sourceTab) return;
   if (!targetTab) return;
 
+  // 票 104（Batch 59）：内部布局的最后一个标签不能合并走 —— 本函数直接从源组 filter 摘标签
+  // （不走 removeTab），会绕过 removeTab 开头的 `isLastInnerTab` 保护 → 内部布局被摘空。
+  // 与 removeTab 同一语义：warn + 不改树。
+  if (isLastInnerTab(sourceGroupId, sourceTabId)) {
+    addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+    return;
+  }
+
   // 从源组取出（source 与 target 可能属于不同的根 —— 票 27：各自按所属根写回）
   mapGroupAcrossRoots(sourceGroupId, (g) => {
     const next = g.tabs.filter((t) => t.id !== sourceTabId);
