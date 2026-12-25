@@ -2068,8 +2068,18 @@ export function buildChipMoreMenu({ groupId, dragTab, isPinned, singleTab }: {
     },
     {
       label: t("layout.closeTab"),
-      action: () => { if (dragTab) removeTab(groupId, dragTab.id); },
-      disabled: !dragTab || (isPinned && !!singleTab),
+      // 票 100（Batch 55）：内部布局最后标签不能关（`removeTab` 的 `isLastInnerTab` 会拦），
+      // 与 `buildTabMenu` / 同菜单「在新窗口打开」一致 disabled；disabled 只是 UI 层，
+      // action 里再兜底按此刻的树重判。
+      action: () => {
+        if (!dragTab) return;
+        if (isLastInnerTab(groupId, dragTab.id)) {
+          addStatusMessage(t("layout.lastInnerTabBlocked"), "warn");
+          return;
+        }
+        removeTab(groupId, dragTab.id);
+      },
+      disabled: !dragTab || isLastInnerTab(groupId, dragTab.id) || (isPinned && !!singleTab),
     },
   ];
 }
