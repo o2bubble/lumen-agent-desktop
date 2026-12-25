@@ -12,11 +12,11 @@ import type { LayoutNode, TabInstance, SplitNode, TabGroup, TabFloatingWindow } 
  *  返回 `null` 表示该 tab 应被移除。 */
 function removeTab(tab: TabInstance, panelIds: string[]): TabInstance | null {
   if (tab.layout) {
-    let out: TabInstance | null = null;
+    // 票 106：宿主标签自己的 panelId 被卸载 → 整条删（不论 layout 是否同时变化）
+    if (panelIds.includes(tab.panelId)) return null;
     const layout = cleanNode(tab.layout, panelIds);
-    if (layout !== tab.layout) out = { ...tab, layout: layout ?? undefined };
-    else out = panelIds.includes(tab.panelId) ? null : tab;
-    return out && cleanTabFloats(out, panelIds);
+    const out: TabInstance = layout !== tab.layout ? { ...tab, layout: layout ?? undefined } : tab;
+    return cleanTabFloats(out, panelIds);
   }
   if (tab.children?.length) {
     const remaining: TabInstance[] = [];
