@@ -4283,14 +4283,17 @@ export function createTabLayout(groupId: string, tabId: string, panelId: string)
     title: panel.title,
     icon: panel.icon,
   };
-  const original = { ...ref };
+  // Batch 60 / 票 105：内部布局里的副本**不带** `floats` —— 浮窗归外层标签（外层那份已保留），
+  // 否则 `findAllPanelLocations` 会把同一个 float 算两处（内部副本 + 外层）。
+  const { floats: _f, ...original } = ref;
+  void _f;
   const originalId = ref.id;
   const layout: SplitNode = {
     type: "split",
     id: `split-${crypto.randomUUID()}`,
     direction: "horizontal",
     children: [
-      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [original], activeTabId: originalId },
+      { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [original as TabInstance], activeTabId: originalId },
       { type: "group", id: `group-${crypto.randomUUID()}`, tabs: [newTab], activeTabId: newTab.id },
     ],
     sizes: [50, 50],
@@ -4321,7 +4324,9 @@ export function createEmptyTabLayout(
   if (ref.children?.length) return false;   // 复合标签与内部布局互斥
   if (ref.layout) return false;             // 已有内部布局：不重建（与 createTabLayout 一致）
 
-  const original = { ...ref };
+  // Batch 60 / 票 105：同 createTabLayout —— 内部布局里的副本不带 `floats`（浮窗归外层标签）。
+  const { floats: _f2, ...original } = ref;
+  void _f2;
   const emptyGroup: TabGroup = {
     type: "group",
     id: `group-${crypto.randomUUID()}`,
@@ -4331,7 +4336,7 @@ export function createEmptyTabLayout(
   const originalGroup: TabGroup = {
     type: "group",
     id: `group-${crypto.randomUUID()}`,
-    tabs: [original],
+    tabs: [original as TabInstance],
     activeTabId: original.id,
   };
   const horizontal = side === "left" || side === "right";
