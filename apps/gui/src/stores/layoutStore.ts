@@ -3487,9 +3487,19 @@ export function setTabIconOverride(groupId: string, tabId: string, icon: IconSpe
        * 要等下一次标题刷新才生效（实测：菜单已显示 ✓、标签还是旧图标）。
        */
       if (icon) return { ...next, icon };
-      // 清除覆盖 → 回到镜像：带内部布局的标签重新取内层活动面板的图标
-      const mirrored = t.layout && !t.children?.length ? mirrorInnerMeta({ ...t, iconOverride: undefined }) : null;
-      return mirrored ? { ...next, icon: mirrored.icon } : next;
+      // ── 清除覆盖（票 107 / Batch 62）→ 按标签形状回到各自的「自动图标」──
+      // 只看 `icon` 有没有在前一轮被写成覆盖值不够：`iconFor(t.icon)` 渲染的是
+      // `icon`，只删 `iconOverride` 字段、不动 `icon` 的话界面上「跟随自动」后
+      // 图标仍是上次选的那个（floats-only / 复合 / 普通单面板都中招）。
+      //  · 带内部布局 → 回到镜像（内层活动面板的图标，既有行为）；
+      //  · 复合标签 → `compoundGroup`（`mergeIntoTab` / `moveChildBetweenTabs` 建复合时设的自动值）；
+      //  · 其余（floats-only / 普通单面板）→ 自己面板的 registry 图标，取不到再留原 icon。
+      if (t.layout && !t.children?.length) {
+        const mirrored = mirrorInnerMeta({ ...t, iconOverride: undefined });
+        return { ...next, icon: mirrored.icon };
+      }
+      if (t.children?.length) return { ...next, icon: "compoundGroup" };
+      return { ...next, icon: getPanel(t.panelId)?.icon ?? t.icon };
     }),
   }));
 }
